@@ -431,6 +431,231 @@ def short_rsi_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | No
 
 
 # ------------------------------------------------------------------
+# SEÑAL DE ENTRADA: VWAP Bounce
+# ------------------------------------------------------------------
+
+def vwap_bounce_signal(df: pd.DataFrame, bid: float, ask: float,
+                       params: dict | None = None, direction: str = "long") -> EntrySignal:
+    """
+    VWAP Bounce: precio toca el VWAP y rebota con volumen.
+    El VWAP actúa como imán/soporte/resistencia dinámico.
+
+    LONG: precio cae al VWAP, rebota con volumen → compra
+    SHORT: precio sube al VWAP, rechaza con volumen → venta
+    """
+    p = merged_params(params)
+    d = prepare(df).iloc[:-1]
+    if len(d) < 120:  # necesitamos 2h de datos para VWAP
+        return EntrySignal(False, "datos insuficientes para VWAP")
+    if bid <= 0 or ask <= 0:
+        return EntrySignal(False, "sin cotización")
+
+    close = d["close"]
+    high = d["high"]
+    low = d["low"]
+    volume = d["volume"]
+    last_close = float(close.iloc[-1])
+    ts = d["ts"].iloc[-1].isoformat()
+
+    a = float(atr(d).iloc[-1])
+    atr_pct = a / last_close if last_close > 0 else 0
+    if atr_pct < p["min_atr_pct"]:
+        return EntrySignal(False, f"ATR {atr_pct * 100:.3f}% muy bajo para VWAP bounce", ts)
+
+    # Calcular VWAP de las últimas 2 horas (120 velas de 1m)
+    w = d.iloc[-120:]
+    typical = (w["high"] + w["low"] + w["close"]) / 3
+    cum_tp_vol = (typical * w["volume"]).cumsum()
+    cum_vol = w["volume"].cumsum()
+    vwap_series = cum_tp_vol / cum_vol.replace(0, np.nan)
+    vwap = float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else last_close
+
+    # Distance to VWAP
+    dist_to_vwap = (last_close - vwap) / vwap if vwap > 0 else 0
+
+    # Volume confirmation
+    avg_vol = float(volume.iloc[-21:-1].mean())
+    last_vol = float(volume.iloc[-1])
+    vol_ratio = last_vol / avg_vol if avg_vol > 0 else 1
+
+    # Spread check
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid if mid > 0 else 0
+    if spread > p["max_spread_pct"]:
+        return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
+
+    if direction == "long":
+        # LONG bounce: precio cerca o debajo del VWAP, última vela bullish, con volumen
+        if dist_to_vwap > 0.001:  # precio >0.1% arriba del VWAP
+            return EntrySignal(False, f"precio {dist_to_vwap*100:.2f}% arriba del VWAP — sin rebote", ts)
+
+        # La vela actual debe ser alcista (rebote)
+        is_bounce = float(d["close"].iloc[-1]) > float(d["open"].iloc[-1])
+        # Previous candle touched or crossed below VWAP
+        prev_low = float(low.iloc[-2])
+        touched_vwap = prev_low <= vwap * 1.001
+
+        if not (touched_vwap and is_bounce):
+            return EntrySignal(False, f"sin rebote del VWAP ({vwap:.6g})", ts)
+        if vol_ratio < 1.2:
+            return EntrySignal(False, f"rebote sin volumen ({vol_ratio:.1f}× < 1.2×)", ts)
+
+        entry = ask
+        stop = min(float(low.iloc[-3:].min()), vwap) - a * 0.3
+        risk_pct = (entry - stop) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target = entry + (entry - stop) * float(p["target_rr"])
+
+        return EntrySignal(True, f"VWAP bounce alcista (VWAP={vwap:.6g}, vol {vol_ratio:.1f}×)", ts,
+                           entry, stop, target, risk_pct, {
+                               "vwap": vwap, "dist_pct": dist_to_vwap, "vol_ratio": vol_ratio,
+                               "mode": "vwap_bounce", "side": "LONG",
+                           })
+
+    else:  # SHORT bounce
+        if not p.get("allow_short", False):
+            return EntrySignal(False, "shorts deshabilitados")
+        if dist_to_vwap < -0.001:  # precio >0.1% debajo del VWAP
+            return EntrySignal(False, f"precio {abs(dist_to_vwap)*100:.2f}% debajo del VWAP — sin rechazo", ts)
+
+        is_rejection = float(d["close"].iloc[-1]) < float(d["open"].iloc[-1])
+        prev_high = float(high.iloc[-2])
+        touched_vwap = prev_high >= vwap * 0.999
+
+        if not (touched_vwap and is_rejection):
+            return EntrySignal(False, f"sin rechazo del VWAP ({vwap:.6g})", ts)
+        if vol_ratio < 1.2:
+            return EntrySignal(False, f"rechazo sin volumen ({vol_ratio:.1f}× < 1.2×)", ts)
+
+        entry = bid
+        stop = max(float(high.iloc[-3:].max()), vwap) + a * 0.3
+        risk_pct = (stop - entry) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target = entry - (stop - entry) * float(p["target_rr"])
+
+        return EntrySignal(True, f"SHORT VWAP rechazo (VWAP={vwap:.6g}, vol {vol_ratio:.1f}×)", ts,
+                           entry, stop, target, risk_pct, {
+                               "vwap": vwap, "dist_pct": dist_to_vwap, "vol_ratio": vol_ratio,
+                               "mode": "vwap_bounce_short", "side": "SHORT",
+                           })
+
+
+# ------------------------------------------------------------------
+# SEÑAL DE ENTRADA: Bollinger Band Scalp
+# ------------------------------------------------------------------
+
+def bollinger_scalp_signal(df: pd.DataFrame, bid: float, ask: float,
+                           params: dict | None = None, direction: str = "long") -> EntrySignal:
+    """
+    Bollinger Band scalp: precio toca la banda y revierte.
+
+    LONG: precio toca banda inferior + RSI < 35 → compra
+    SHORT: precio toca banda superior + RSI > 65 → venta
+    """
+    p = merged_params(params)
+    d = prepare(df).iloc[:-1]
+    if len(d) < 60:
+        return EntrySignal(False, "datos insuficientes para Bollinger")
+    if bid <= 0 or ask <= 0:
+        return EntrySignal(False, "sin cotización")
+
+    close = d["close"]
+    last_close = float(close.iloc[-1])
+    ts = d["ts"].iloc[-1].isoformat()
+
+    a = float(atr(d).iloc[-1])
+    atr_pct = a / last_close if last_close > 0 else 0
+    if atr_pct < p["min_atr_pct"]:
+        return EntrySignal(False, f"ATR {atr_pct * 100:.3f}% muy bajo para Bollinger", ts)
+
+    # Bollinger Bands (20, 2)
+    sma20 = close.rolling(20).mean()
+    std20 = close.rolling(20).std()
+    upper = sma20 + 2 * std20
+    lower = sma20 - 2 * std20
+
+    bb_upper = float(upper.iloc[-1])
+    bb_lower = float(lower.iloc[-1])
+    bb_mid = float(sma20.iloc[-1])
+
+    if pd.isna(bb_upper) or pd.isna(bb_lower):
+        return EntrySignal(False, "datos insuficientes para Bollinger bands", ts)
+
+    # RSI
+    rsi_val = float(_rsi(close, int(p["rsi_period"])).iloc[-1])
+
+    # Spread check
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid if mid > 0 else 0
+    if spread > p["max_spread_pct"]:
+        return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
+
+    # Volume
+    avg_vol = float(d["volume"].iloc[-21:-1].mean())
+    last_vol = float(d["volume"].iloc[-1])
+    vol_ratio = last_vol / avg_vol if avg_vol > 0 else 1
+
+    if direction == "long":
+        # Precio tocó o cruzó la banda inferior Y está rebotando
+        prev_low = float(d["low"].iloc[-2])
+        touched_lower = prev_low <= bb_lower * 1.002  # within 0.2% of lower band
+        is_bounce = last_close > float(d["open"].iloc[-1])  # vela alcista
+
+        if not touched_lower:
+            return EntrySignal(False, f"precio no tocó banda inferior ({bb_lower:.6g})", ts)
+        if rsi_val > 35:
+            return EntrySignal(False, f"RSI {rsi_val:.0f} > 35 — sin sobreventa", ts)
+        if not is_bounce:
+            return EntrySignal(False, "sin rebote (vela no es alcista)", ts)
+
+        entry = ask
+        stop = min(float(d["low"].iloc[-3:].min()), bb_lower) - a * 0.2
+        risk_pct = (entry - stop) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        # Target: midline (SMA20) — conservative but high probability
+        target_bb = bb_mid
+        target_rr = entry + (entry - stop) * float(p["target_rr"])
+        target = min(target_bb, target_rr)  # whichever is closer
+
+        return EntrySignal(True, f"Bollinger bounce inferior (RSI={rsi_val:.0f}, vol {vol_ratio:.1f}×)", ts,
+                           entry, stop, target, risk_pct, {
+                               "bb_lower": bb_lower, "bb_mid": bb_mid, "bb_upper": bb_upper,
+                               "rsi": rsi_val, "vol_ratio": vol_ratio,
+                               "mode": "bollinger_long", "side": "LONG",
+                           })
+
+    else:  # SHORT
+        if not p.get("allow_short", False):
+            return EntrySignal(False, "shorts deshabilitados")
+
+        prev_high = float(d["high"].iloc[-2])
+        touched_upper = prev_high >= bb_upper * 0.998
+        is_rejection = last_close < float(d["open"].iloc[-1])  # vela bajista
+
+        if not touched_upper:
+            return EntrySignal(False, f"precio no tocó banda superior ({bb_upper:.6g})", ts)
+        if rsi_val < 65:
+            return EntrySignal(False, f"RSI {rsi_val:.0f} < 65 — sin sobrecompra", ts)
+        if not is_rejection:
+            return EntrySignal(False, "sin rechazo (vela no es bajista)", ts)
+
+        entry = bid
+        stop = max(float(d["high"].iloc[-3:].max()), bb_upper) + a * 0.2
+        risk_pct = (stop - entry) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target_bb = bb_mid
+        target_rr = entry - (stop - entry) * float(p["target_rr"])
+        target = max(target_bb, target_rr)
+
+        return EntrySignal(True, f"SHORT Bollinger rechazo superior (RSI={rsi_val:.0f}, vol {vol_ratio:.1f}×)", ts,
+                           entry, stop, target, risk_pct, {
+                               "bb_lower": bb_lower, "bb_mid": bb_mid, "bb_upper": bb_upper,
+                               "rsi": rsi_val, "vol_ratio": vol_ratio,
+                               "mode": "bollinger_short", "side": "SHORT",
+                           })
+
+
+# ------------------------------------------------------------------
 # VENTANAS HORARIAS
 # ------------------------------------------------------------------
 
@@ -593,35 +818,55 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
     allow_short = p.get("allow_short", False)
 
     def _try_longs() -> EntrySignal | None:
-        if mode == "both":
+        # 1. VWAP bounce (highest probability)
+        vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="long")
+        if vwap_sig.ok:
+            return vwap_sig
+
+        # 2. Bollinger band bounce
+        bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="long")
+        if bb_sig.ok:
+            return bb_sig
+
+        # 3. RSI oversold reversal
+        if mode in ("both", "rsi"):
             rsi_sig = rsi_entry_signal(df, bid, ask, p)
             if rsi_sig.ok:
                 return rsi_sig
-            p_conservative = {**p, "target_rr": max(1.5, p.get("target_rr", 2) * 0.75)}
-            mom_sig = entry_signal(df, bid, ask, p_conservative)
+
+        # 4. Momentum breakout
+        if mode in ("both", "momentum"):
+            mom_sig = entry_signal(df, bid, ask, p)
             if mom_sig.ok:
-                return EntrySignal(
-                    True, f"[fear-momentum] {mom_sig.reason}", mom_sig.candle_ts,
-                    mom_sig.entry, mom_sig.stop, mom_sig.target, mom_sig.risk_pct,
-                    {**(mom_sig.extra or {}), "mode": "fear_momentum", "side": "LONG"},
-                )
+                return mom_sig
             return mom_sig  # rejection reason
-        elif mode == "rsi":
-            sig = rsi_entry_signal(df, bid, ask, p)
-            return sig if sig.ok else sig
-        else:
-            sig = entry_signal(df, bid, ask, p)
-            return sig if sig.ok else sig
+
+        return EntrySignal(False, "sin señal LONG (VWAP/BB/RSI/momentum)")
 
     def _try_shorts() -> EntrySignal | None:
         if not allow_short:
             return None
+
+        # 1. VWAP rejection (highest probability)
+        vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="short")
+        if vwap_sig.ok:
+            return vwap_sig
+
+        # 2. Bollinger band rejection
+        bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="short")
+        if bb_sig.ok:
+            return bb_sig
+
+        # 3. Short breakdown (momentum down)
         short_mom = short_breakdown_signal(df, bid, ask, p)
         if short_mom.ok:
             return short_mom
+
+        # 4. Short RSI overbought reversal
         short_rsi = short_rsi_signal(df, bid, ask, p)
         if short_rsi.ok:
             return short_rsi
+
         return short_mom  # rejection reason
 
     # Route by bias direction — try the favored direction FIRST
