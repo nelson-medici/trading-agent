@@ -136,6 +136,11 @@ export default function Shell({ current, children }: { current: View; children: 
     setAlerts((prev) => prev.map((a) => unreadIds.includes(a.id) ? { ...a, acknowledged: true } : a));
   }
 
+  async function deleteAlert(id: string) {
+    await supabase.from("alerts").delete().eq("id", id);
+    setAlerts((prev) => prev.filter((a) => a.id !== id));
+  }
+
   const unreadAlerts = alerts.filter((a) => !a.acknowledged);
   // Bell only counts warn + critical (info goes to activity log)
   const importantAlerts = unreadAlerts.filter((a) => a.severity === "warn" || a.severity === "critical");
@@ -276,7 +281,7 @@ export default function Shell({ current, children }: { current: View; children: 
                         if (filtered.length === 0) {
                           return <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas pendientes.</div>;
                         }
-                        return filtered.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ackAlert(a.id)} />);
+                        return filtered.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ackAlert(a.id)} onDelete={() => deleteAlert(a.id)} />);
                       })()}
                     </div>
                     <div className="px-3 py-2 border-t border-zinc-900 flex items-center justify-between text-[10px]">
@@ -402,7 +407,7 @@ export default function Shell({ current, children }: { current: View; children: 
   );
 }
 
-function AlertRow({ alert, onAck }: { alert: Alert; onAck: () => void }) {
+function AlertRow({ alert, onAck, onDelete }: { alert: Alert; onAck: () => void; onDelete: () => void }) {
   const severityIcon = {
     critical: <AlertOctagon className="w-3 h-3 text-red-400" />,
     warn: <AlertTriangle className="w-3 h-3 text-amber-400" />,
@@ -440,9 +445,12 @@ function AlertRow({ alert, onAck }: { alert: Alert; onAck: () => void }) {
             {alert.href && (
               <Link href={alert.href} className="text-[9px] uppercase tracking-wider text-lime-400 hover:underline">abrir →</Link>
             )}
-            {!alert.acknowledged && (
-              <button onClick={onAck} className="ml-auto text-[9px] uppercase tracking-wider text-violet-400/80 hover:text-violet-300">marcar leída</button>
-            )}
+            <div className="ml-auto flex items-center gap-2">
+              {!alert.acknowledged && (
+                <button onClick={onAck} className="text-[9px] uppercase tracking-wider text-violet-400/80 hover:text-violet-300">leída</button>
+              )}
+              <button onClick={onDelete} className="text-[9px] uppercase tracking-wider text-zinc-600 hover:text-red-400">×</button>
+            </div>
           </div>
         </div>
       </div>
