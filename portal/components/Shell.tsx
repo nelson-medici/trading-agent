@@ -5,32 +5,32 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { Activity, Wallet, Brain, Settings as SettingsIcon, Shield, Terminal, LogOut, User, Zap, CandlestickChart, History, Bell, Timer, AlertTriangle, AlertOctagon, Info, Menu, X, Eye } from "lucide-react";
 
-type View = "overview" | "portfolio" | "decisions" | "charts" | "triggers" | "strategies" | "scalper" | "history" | "alerts" | "config" | "control";
+type View = "overview" | "portfolio" | "mercado" | "scalper" | "sistema"
+  | "decisions" | "charts" | "triggers" | "strategies" | "history" | "alerts" | "config" | "control";
 
-// Configuración y Control no están en la nav: Config es un CTA del header,
-// Control vive en el menú de usuario (operación sensible, no navegación diaria)
+// 5 nav items — sub-pages accessible via tabs within each section
 const NAV: { id: View; label: string; icon: any; href: string }[] = [
-  { id: "overview", label: "Overview", icon: Activity, href: "/" },
+  { id: "overview", label: "Dashboard", icon: Activity, href: "/" },
   { id: "portfolio", label: "Portafolio", icon: Wallet, href: "/portfolio" },
-  { id: "decisions", label: "Decisiones", icon: Brain, href: "/decisions" },
-  { id: "charts", label: "Charts", icon: CandlestickChart, href: "/charts" },
-  { id: "triggers", label: "Triggers", icon: Eye, href: "/triggers" },
+  { id: "mercado", label: "Mercado", icon: CandlestickChart, href: "/decisions" },
   { id: "scalper", label: "Scalper", icon: Timer, href: "/scalper" },
-  { id: "history", label: "Histórico", icon: History, href: "/history" },
+  { id: "sistema", label: "Sistema", icon: SettingsIcon, href: "/config" },
 ];
 
-const VIEW_META: Record<View, { label: string }> = {
-  overview: { label: "Overview" },
-  portfolio: { label: "Portafolio" },
-  decisions: { label: "Decisiones" },
-  charts: { label: "Charts" },
-  triggers: { label: "Triggers" },
-  strategies: { label: "Strategies" },
-  scalper: { label: "Scalper manual" },
-  history: { label: "Histórico de trades" },
-  alerts: { label: "Alertas" },
-  config: { label: "Configuración" },
-  control: { label: "Control" },
+const VIEW_META: Record<View, { label: string; nav: View }> = {
+  overview:   { label: "Dashboard",         nav: "overview" },
+  portfolio:  { label: "Portafolio",        nav: "portfolio" },
+  mercado:    { label: "Mercado",           nav: "mercado" },
+  decisions:  { label: "Mercado",           nav: "mercado" },
+  charts:     { label: "Mercado",           nav: "mercado" },
+  triggers:   { label: "Mercado",           nav: "mercado" },
+  scalper:    { label: "Scalper",           nav: "mercado" },
+  sistema:    { label: "Sistema",           nav: "sistema" },
+  strategies: { label: "Sistema",           nav: "sistema" },
+  history:    { label: "Portafolio",        nav: "portfolio" },
+  alerts:     { label: "Sistema",           nav: "sistema" },
+  config:     { label: "Sistema",           nav: "sistema" },
+  control:    { label: "Sistema",           nav: "sistema" },
 };
 
 interface HeaderKPIs {
@@ -168,6 +168,7 @@ export default function Shell({ current, children }: { current: View; children: 
   })();
 
   const currentMeta = VIEW_META[current];
+  const activeNav = currentMeta.nav;
 
   return (
     <div className="min-h-screen bg-black text-zinc-200 font-mono">
@@ -305,21 +306,6 @@ export default function Shell({ current, children }: { current: View; children: 
                     <div className="px-3 py-2 text-[10px] text-zinc-500 border-b border-zinc-900">
                       <div className="truncate">{email}</div>
                     </div>
-                    <Link href="/control" onClick={() => setMenuOpen(false)}
-                      className={`px-3 py-2 text-xs flex items-center gap-2 border-b border-zinc-900 ${current === "control" ? "text-lime-400 bg-lime-950/20" : "text-zinc-300 hover:bg-zinc-900"}`}>
-                      <Shield className="w-3 h-3" />
-                      Control
-                    </Link>
-                    <Link href="/strategies" onClick={() => setMenuOpen(false)}
-                      className={`px-3 py-2 text-xs flex items-center gap-2 border-b border-zinc-900 ${current === "strategies" ? "text-lime-400 bg-lime-950/20" : "text-zinc-300 hover:bg-zinc-900"}`}>
-                      <Zap className="w-3 h-3" />
-                      Strategies
-                    </Link>
-                    <Link href="/config" onClick={() => setMenuOpen(false)}
-                      className={`px-3 py-2 text-xs flex items-center gap-2 border-b border-zinc-900 ${current === "config" ? "text-lime-400 bg-lime-950/20" : "text-zinc-300 hover:bg-zinc-900"}`}>
-                      <SettingsIcon className="w-3 h-3" />
-                      Configuración
-                    </Link>
                     <button onClick={handleLogout}
                       className="w-full text-left px-3 py-2 text-xs text-zinc-300 hover:bg-red-950/30 hover:text-red-300 flex items-center gap-2">
                       <LogOut className="w-3 h-3" />
@@ -335,7 +321,7 @@ export default function Shell({ current, children }: { current: View; children: 
         <nav className="hidden md:flex border-t border-zinc-900 px-4">
           {NAV.map((v) => (
             <Link key={v.id} href={v.href}
-              className={`flex items-center gap-2 px-4 py-2.5 text-[11px] uppercase tracking-[0.15em] border-r border-zinc-900 transition-colors ${current === v.id ? "text-lime-400 bg-zinc-950" : "text-zinc-500 hover:text-zinc-200"}`}>
+              className={`flex items-center gap-2 px-4 py-2.5 text-[11px] uppercase tracking-[0.15em] border-r border-zinc-900 transition-colors ${activeNav === v.id ? "text-lime-400 bg-zinc-950" : "text-zinc-500 hover:text-zinc-200"}`}>
               <v.icon className="w-3.5 h-3.5" />
               {v.label}
             </Link>
@@ -359,28 +345,11 @@ export default function Shell({ current, children }: { current: View; children: 
             <nav className="md:hidden border-t border-zinc-900 bg-zinc-950 relative z-40">
               {NAV.map((v) => (
                 <Link key={v.id} href={v.href} onClick={() => setMobileNavOpen(false)}
-                  className={`flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider border-b border-zinc-900 transition-colors ${current === v.id ? "text-lime-400 bg-lime-950/20" : "text-zinc-400"}`}>
+                  className={`flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider border-b border-zinc-900 transition-colors ${activeNav === v.id ? "text-lime-400 bg-lime-950/20" : "text-zinc-400"}`}>
                   <v.icon className="w-4 h-4" />
                   {v.label}
                 </Link>
               ))}
-              {/* Opciones extra en el drawer mobile */}
-              <Link href="/control" onClick={() => setMobileNavOpen(false)}
-                className={`flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider border-b border-zinc-900 ${current === "control" ? "text-lime-400 bg-lime-950/20" : "text-zinc-400"}`}>
-                <Shield className="w-4 h-4" /> Control
-              </Link>
-              <Link href="/strategies" onClick={() => setMobileNavOpen(false)}
-                className={`flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider border-b border-zinc-900 ${current === "strategies" ? "text-lime-400 bg-lime-950/20" : "text-zinc-400"}`}>
-                <Zap className="w-4 h-4" /> Strategies
-              </Link>
-              <Link href="/alerts" onClick={() => setMobileNavOpen(false)}
-                className={`flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider border-b border-zinc-900 ${current === "alerts" ? "text-violet-300 bg-violet-950/20" : "text-zinc-400"}`}>
-                <Bell className="w-4 h-4" /> Alertas
-              </Link>
-              <Link href="/config" onClick={() => setMobileNavOpen(false)}
-                className={`flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider border-b border-zinc-900 ${current === "config" ? "text-lime-400 bg-lime-950/20" : "text-zinc-400"}`}>
-                <SettingsIcon className="w-4 h-4" /> Configuración
-              </Link>
               {/* Logout en el drawer */}
               <button onClick={() => { handleLogout(); setMobileNavOpen(false); }}
                 className="w-full flex items-center gap-3 px-4 py-3 text-xs uppercase tracking-wider text-zinc-400 hover:text-red-300 border-b border-zinc-900">
@@ -416,7 +385,7 @@ export default function Shell({ current, children }: { current: View; children: 
 
       <div className="px-4 pt-3 md:pt-4 pb-2 md:pb-3">
         <div className="flex items-baseline gap-3 flex-wrap">
-          <h1 className="text-2xl md:text-3xl text-zinc-100" style={{ fontFamily: "Fraunces, serif", fontWeight: 300 }}>{currentMeta.label}</h1>
+          <h1 className="text-2xl md:text-3xl text-zinc-100" style={{ fontFamily: "Fraunces, serif", fontWeight: 300 }}>{VIEW_META[activeNav]?.label || currentMeta.label}</h1>
           <span className="text-[10px] text-zinc-600 font-mono" title={`Build time: ${process.env.NEXT_PUBLIC_BUILD_TIME}`}>
             build {process.env.NEXT_PUBLIC_COMMIT_SHA || "dev"}
           </span>

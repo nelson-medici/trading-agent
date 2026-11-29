@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
+import SubNav from "@/components/SubNav";
 import { formatUsd, formatPct } from "@/lib/utils";
 
 interface Position {
@@ -177,6 +178,10 @@ export default function PortfolioPage() {
 
   return (
     <Shell current="portfolio">
+      <SubNav tabs={[
+        { id: "portfolio", label: "Posiciones", href: "/portfolio" },
+        { id: "history", label: "Historial", href: "/history" },
+      ]} current="portfolio" />
       <div className="space-y-6">
 
         {/* Selector de pool */}

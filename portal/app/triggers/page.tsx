@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
+import SubNav from "@/components/SubNav";
 import { Eye, Zap, Clock, XCircle, CheckCircle2, AlertTriangle, Trash2, ExternalLink } from "lucide-react";
 
 interface Trigger {
@@ -135,6 +136,11 @@ export default function TriggersPage() {
 
   return (
     <Shell current="triggers">
+      <SubNav tabs={[
+        { id: "decisions", label: "Scoring", href: "/decisions" },
+        { id: "charts", label: "Charts", href: "/charts" },
+        { id: "triggers", label: "Triggers", href: "/triggers" },
+      ]} current="triggers" />
       <div className="space-y-4">
         {/* KPIs */}
         <div className="grid grid-cols-3 gap-3">

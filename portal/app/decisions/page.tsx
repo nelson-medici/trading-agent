@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
+import SubNav from "@/components/SubNav";
 import { formatUsd } from "@/lib/utils";
 import { ArrowUpDown, ChevronRight } from "lucide-react";
 
@@ -110,6 +111,11 @@ export default function DecisionsPage() {
 
   return (
     <Shell current="decisions">
+      <SubNav tabs={[
+        { id: "decisions", label: "Scoring", href: "/decisions" },
+        { id: "charts", label: "Charts", href: "/charts" },
+        { id: "triggers", label: "Triggers", href: "/triggers" },
+      ]} current="decisions" />
       <div className="space-y-6">
 
         {/* TABLA DE SCORES */}

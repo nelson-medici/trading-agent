@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase";
 import Shell from "@/components/Shell";
+import SubNav from "@/components/SubNav";
 import { Bell, AlertTriangle, AlertOctagon, Info, CheckCheck, Filter as FilterIcon, Trash2 } from "lucide-react";
 
 interface Alert {
@@ -121,6 +122,12 @@ export default function AlertsPage() {
 
   return (
     <Shell current="alerts">
+      <SubNav tabs={[
+        { id: "config", label: "Configuración", href: "/config" },
+        { id: "strategies", label: "Estrategias", href: "/strategies" },
+        { id: "control", label: "Control", href: "/control" },
+        { id: "alerts", label: "Alertas", href: "/alerts" },
+      ]} current="alerts" />
       <div className="space-y-5">
 
         {/* Resumen */}
