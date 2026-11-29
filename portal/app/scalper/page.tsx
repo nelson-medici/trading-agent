@@ -61,6 +61,9 @@ interface Scan {
   price: number | null;
   note: string | null;
   updated_at: string;
+  consecutive_hits: number;
+  anticipation_boost: number;
+  anticipation_signals: string[];
 }
 
 interface Opp { id: string; symbol: string; score: number; detected_at: string }
@@ -404,10 +407,24 @@ export default function ScalperPage() {
                           <span className="text-[10px] text-zinc-600">/ {threshold}</span>
                           {isHot && <span className="text-[9px] text-lime-500 animate-pulse">● listo para operar</span>}
                           {isWarm && <span className="text-[9px] text-amber-500">a {(threshold - score).toFixed(0)} pts</span>}
+                          {Number(r.consecutive_hits || 0) >= 2 && <span className="text-[9px] text-violet-400">🔁 persistente ({r.consecutive_hits}×)</span>}
                         </div>
                         <div className="h-1.5 bg-zinc-900 w-full overflow-hidden">
                           <div className={`h-full ${barColor} transition-all duration-500`} style={{ width: `${pct}%` }} />
                         </div>
+                        {/* Anticipation signals */}
+                        {r.anticipation_signals && r.anticipation_signals.length > 0 && (
+                          <div className="flex items-center gap-1.5 mt-1">
+                            {r.anticipation_signals.map((s: string) => (
+                              <span key={s} className="text-[8px] uppercase tracking-wider px-1.5 py-0.5 border border-cyan-800 text-cyan-400 bg-cyan-950/20">
+                                {s === "accumulation" ? "⚡ squeeze" : s === "ema_cross" ? "✕ EMA cross" : s === "divergence" ? "↗ divergencia" : s === "btc_lead" ? "₿ BTC lead" : s}
+                              </span>
+                            ))}
+                            {Number(r.anticipation_boost || 0) > 0 && (
+                              <span className="text-[9px] text-cyan-500">+{Number(r.anticipation_boost).toFixed(0)}pts</span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Key metrics */}

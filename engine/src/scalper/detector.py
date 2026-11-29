@@ -12,8 +12,12 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import structlog
 from src.scalper.indicators import merged_params, scalp_score
+from src.scalper.anticipator import run_all_detectors, anticipation_score_boost
 
 log = structlog.get_logger()
+
+# Cache BTC candles for correlation detection (refreshed each scan cycle)
+_btc_cache: pd.DataFrame | None = None
 
 AUTO_DEFAULTS = {
     "enabled": True, "duration_min": 30, "capital_usd": 25, "max_trades": 5,
@@ -48,13 +52,38 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
     slots_free = max_concurrent - len(live_sessions)
     alerted, candidates = [], []
 
-    # Track persistent signals: symbols above threshold in consecutive scans
+    # Track persistent signals and anticipatory detectors
+    global _btc_cache
     persistent_symbols = set()
+
+    # Pre-fetch BTC candles for correlation detection (once per scan cycle)
+    try:
+        if "BTC/USDT" in watchlist:
+            _btc_cache = await market.fetch_candles("BTC/USDT", 400)
+    except Exception:
+        pass
+
     for symbol in watchlist:
         try:
             df = await market.fetch_candles(symbol, 400)
             score, comp, note, _bias = scalp_score(df, p)
             price = float(pd.to_numeric(df["close"]).iloc[-1]) if len(df) else None
+
+            # ── Anticipatory signals: boost the score when patterns predict movement ──
+            btc_df = _btc_cache if symbol != "BTC/USDT" and _btc_cache is not None else None
+            try:
+                anticipation_signals = run_all_detectors(df, btc_df=btc_df)
+                boost, boost_reason = anticipation_score_boost(anticipation_signals)
+                if boost > 0:
+                    score = min(100, score + boost)
+                    note = f"{note} · {boost_reason}" if note else boost_reason
+                    comp["anticipation_boost"] = boost
+                    comp["anticipation_signals"] = [s.name for s in anticipation_signals]
+                    log.info("scalper_anticipation", symbol=symbol, boost=boost,
+                             signals=[s.detail for s in anticipation_signals],
+                             new_score=round(score, 1))
+            except Exception as e:
+                log.debug("scalper_anticipation_skip", symbol=symbol, error=str(e))
 
             # Check if this symbol was already above threshold in the previous scan
             prev_scan = await store.get_scan(symbol) if hasattr(store, 'get_scan') else None
