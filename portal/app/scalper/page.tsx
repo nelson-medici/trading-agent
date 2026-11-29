@@ -199,19 +199,20 @@ export default function ScalperPage() {
           </div>
         )}
 
-        {/* AUTO-INICIO */}
-        <div className={`border px-3 py-2 flex items-center gap-3 flex-wrap text-[11px] ${auto.enabled ? "border-violet-700 bg-violet-950/15" : "border-zinc-800 bg-zinc-950"}`}>
+        {/* AUTO-INICIO — inline toggle */}
+        <div className="flex items-center gap-2 text-[11px]">
           <button onClick={toggleAuto} role="switch" aria-checked={!!auto.enabled}
-            className={`relative w-9 h-5 border transition-colors flex-shrink-0 ${auto.enabled ? "border-violet-500 bg-violet-600/40" : "border-zinc-700 bg-black"}`}>
-            <span className={`absolute top-0.5 w-3.5 h-3.5 transition-all ${auto.enabled ? "left-[18px] bg-violet-300" : "left-0.5 bg-zinc-600"}`} />
+            className={`relative w-8 h-4 border transition-colors flex-shrink-0 ${auto.enabled ? "border-violet-500 bg-violet-600/40" : "border-zinc-700 bg-black"}`}>
+            <span className={`absolute top-0.5 w-2.5 h-2.5 transition-all ${auto.enabled ? "left-[14px] bg-violet-300" : "left-0.5 bg-zinc-600"}`} />
           </button>
-          <span className={`uppercase tracking-wider text-[10px] ${auto.enabled ? "text-violet-300" : "text-zinc-500"}`}>
-            Auto-inicio {auto.enabled ? "activado" : "apagado"}
+          <span className={auto.enabled ? "text-violet-300" : "text-zinc-600"}>
+            Auto-inicio {auto.enabled ? "activado" : "off"}
           </span>
-          <span className="text-zinc-500">
-            Cuando el radar marca score ≥ {threshold}, lanza sola una sesión de {auto.duration_min ?? 30} min con ${auto.capital_usd ?? 25} sobre el mejor símbolo.
-            Frenos: máx. {auto.max_sessions_24h ?? 4} sesiones/24h · {auto.min_gap_min ?? 30} min entre sesiones · se apaga si pierde ${Number(auto.loss_limit_24h_usd ?? 1).toFixed(2)} en 24h.
-          </span>
+          {auto.enabled && (
+            <span className="text-zinc-600">
+              · score ≥{threshold} · {auto.duration_min ?? 30}min · ${auto.capital_usd ?? 25}
+            </span>
+          )}
         </div>
 
         {/* SESIÓN EN CURSO o FORM */}
