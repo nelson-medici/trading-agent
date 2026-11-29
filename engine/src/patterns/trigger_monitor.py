@@ -154,19 +154,24 @@ async def _check_trigger(db, trigger: dict, now: datetime) -> None:
     action = trigger.get("action", "ALERT_ONLY")
     pool = trigger.get("pool", "tactical")
 
-    if action == "ALERT_ONLY":
-        # Solo alertar
-        await db.update("pattern_triggers",
-            {"status": "triggered", "triggered_at": _utc_now_iso(), "trigger_detail": detail},
-            {"id": trigger_id})
-        await db.insert("alerts", {
-            "level": "info",
-            "category": "pattern",
-            "title": f"[patrón] {trigger['pattern_name']} confirmado · {symbol}",
-            "message": detail,
-            "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
-        })
-        return
+    # ══════════════════════════════════════════════════════════
+    # SAFETY: Pattern triggers ALWAYS alert, NEVER auto-execute.
+    # Execution with score=0 caused 19 consecutive losses.
+    # Patterns inform decisions — the scoring system executes.
+    # ══════════════════════════════════════════════════════════
+    await db.update("pattern_triggers",
+        {"status": "triggered", "triggered_at": _utc_now_iso(), "trigger_detail": detail},
+        {"id": trigger_id})
+    await db.insert("alerts", {
+        "level": "info",
+        "category": "pattern",
+        "title": f"[patrón] {trigger['pattern_name']} confirmado · {symbol}",
+        "message": detail,
+        "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+    })
+    log.info("trigger_alert_only", symbol=symbol, pattern=trigger["pattern_name"],
+             original_action=action, detail=detail)
+    return  # NEVER auto-execute — scoring system handles execution
 
     # ══════════════════════════════════════════════════════════
     # MARKET QUALITY FILTERS — only trade in favorable conditions

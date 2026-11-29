@@ -521,7 +521,7 @@ async def _create_trigger(db, symbol: str, timeframe: str, pattern_name: str,
         "trigger_price": trigger_price,
         "trigger_rsi": trigger_rsi,
         "require_volume": True,
-        "action": force_action if force_action else ("BUY" if bias == "bullish" else "ALERT_ONLY"),
+        "action": "ALERT_ONLY",  # NEVER auto-execute — scoring system handles execution
         "pool": pool,
         "max_capital_usd": 25,
         "stop_atr_mult": stop_mult,
