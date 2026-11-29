@@ -31,9 +31,10 @@ def _iso(d: datetime) -> str:
     return d.astimezone(timezone.utc).isoformat()
 
 
-async def tick(store, market, now: datetime | None = None) -> None:
+async def tick(store, market, now: datetime | None = None, sess: dict | None = None) -> None:
     now = now or datetime.now(timezone.utc)
-    sess = await store.live_session()
+    if sess is None:
+        sess = await store.live_session()
     if not sess:
         return
     if sess["status"] == "requested":
@@ -98,10 +99,13 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
         df = prepare(await market.fetch_candles(symbol, 360))
         bid, ask = await market.fetch_quote(symbol)
     except Exception as e:  # sin datos no se decide nada; si expiró igual se cierra abajo
-        log.error("scalper_market_fetch_failed", error=str(e))
+        log.error("scalper_market_fetch_failed", symbol=symbol, error=str(e))
         df, bid, ask = None, 0.0, 0.0
 
     have_data = df is not None and len(df) > 0 and bid > 0 and ask > 0
+    if not have_data:
+        log.warning("scalper_no_data", symbol=symbol)
+        st["last_note"] = "sin datos de mercado — reintentando"
     st = {  # estado mutable de la sesión para este tick
         "trades_count": int(sess["trades_count"]), "wins": int(sess["wins"]), "losses": int(sess["losses"]),
         "consecutive_losses": int(sess["consecutive_losses"]),
@@ -173,7 +177,11 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
 
     # 4) Entrada
     if not trade and have_data:
-        st["last_note"] = await _maybe_enter(store, sess, df, bid, ask, p, st, capital, now)
+        try:
+            st["last_note"] = await _maybe_enter(store, sess, df, bid, ask, p, st, capital, now)
+        except Exception as e:
+            log.error("scalper_entry_error", symbol=symbol, error=str(e), exc_info=True)
+            st["last_note"] = f"error en entrada: {str(e)[:100]}"
 
     await store.update_session(sess["id"], {
         **{k: st[k] for k in ("trades_count", "wins", "losses", "consecutive_losses", "realized_pnl_usd",

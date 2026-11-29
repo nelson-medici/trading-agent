@@ -15,9 +15,13 @@ class SupabaseStore:
         self.c = self.db.client
 
     async def live_session(self) -> dict | None:
+        ss = await self.live_sessions()
+        return ss[0] if ss else None
+
+    async def live_sessions(self, limit: int = 5) -> list[dict]:
         r = (self.c.table("scalper_sessions").select("*").in_("status", ["requested", "active"])
-             .order("requested_at", desc=True).limit(1).execute())
-        return r.data[0] if r.data else None
+             .order("requested_at", desc=True).limit(limit).execute())
+        return r.data or []
 
     async def update_session(self, sid: str, data: dict) -> None:
         await self.db.update("scalper_sessions", data, {"id": sid})
@@ -104,9 +108,12 @@ def _get_market() -> BinanceMarket:
 async def run_tick() -> None:
     from src.scalper.session import tick
     store = SupabaseStore()
-    if await store.live_session() is None:
-        return  # camino barato: sin sesión no se toca el exchange
-    await tick(store, _get_market())
+    sessions = await store.live_sessions()
+    if not sessions:
+        return  # camino barato: sin sesiones no se toca el exchange
+    market = _get_market()
+    for sess in sessions:
+        await tick(store, market, sess=sess)
 
 
 async def run_scan() -> None:

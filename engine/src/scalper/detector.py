@@ -17,7 +17,8 @@ log = structlog.get_logger()
 
 AUTO_DEFAULTS = {
     "enabled": True, "duration_min": 30, "capital_usd": 25, "max_trades": 5,
-    "max_sessions_24h": 4, "min_gap_min": 30, "loss_limit_24h_usd": 1.0,
+    "max_sessions_24h": 8, "min_gap_min": 15, "loss_limit_24h_usd": 2.0,
+    "max_concurrent": 2,
 }
 
 
@@ -41,7 +42,10 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
         return []
     p = merged_params(raw)
     watchlist = raw.get("watchlist") or ["BTC/USDT", "ETH/USDT"]
-    session_live = await store.live_session() is not None
+    live_sessions = await store.live_sessions()
+    live_symbols = {s["symbol"] for s in live_sessions}
+    max_concurrent = int((raw.get("auto_start") or {}).get("max_concurrent", AUTO_DEFAULTS["max_concurrent"]))
+    slots_free = max_concurrent - len(live_sessions)
     alerted, candidates = [], []
 
     for symbol in watchlist:
@@ -53,7 +57,10 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
                 "symbol": symbol, "score": score, "components": comp, "price": price,
                 "note": note, "updated_at": now.isoformat(),
             })
-            if score < p["alert_threshold"] or session_live:
+            if score < p["alert_threshold"]:
+                continue
+            # Skip symbols that already have an active session
+            if symbol in live_symbols:
                 continue
             candidates.append({"symbol": symbol, "score": score})
             last = await store.last_opportunity_at(symbol)
@@ -76,15 +83,20 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
     if candidates:
         log.info("scalper_candidates_found", count=len(candidates),
                  symbols=[c["symbol"] for c in candidates],
-                 scores=[c["score"] for c in candidates])
-        launched = await _maybe_auto_start(store, raw, candidates, now)
-        if not launched:
-            log.info("scalper_auto_start_skipped", candidates=len(candidates))
+                 scores=[c["score"] for c in candidates],
+                 slots_free=slots_free)
+        if slots_free > 0:
+            launched = await _maybe_auto_start(store, raw, candidates, now, slots=slots_free)
+            if not launched:
+                log.info("scalper_auto_start_skipped", candidates=len(candidates))
+        else:
+            log.info("scalper_auto_start_skipped", reason="all_slots_full",
+                     active=len(live_sessions), max=max_concurrent)
     return alerted
 
 
-async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datetime) -> str | None:
-    """Lanza una sesión sobre el mejor candidato. Devuelve el símbolo lanzado o None."""
+async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datetime, slots: int = 1) -> str | None:
+    """Lanza sesiones sobre los mejores candidatos hasta llenar slots. Devuelve primer símbolo lanzado o None."""
     auto = {**AUTO_DEFAULTS, **(raw.get("auto_start") or {})}
     if not auto["enabled"]:
         log.info("scalper_auto_skip", reason="disabled")
@@ -108,42 +120,42 @@ async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datet
     if pnl_24h <= -float(auto["loss_limit_24h_usd"]):
         log.info("scalper_auto_skip", reason="loss_limit_24h", pnl=pnl_24h)
         return None
-    ended = [pd.to_datetime(s["ended_at"], utc=True).to_pydatetime() for s in recent if s.get("ended_at")]
-    if ended and (now - max(ended)).total_seconds() / 60 < float(auto["min_gap_min"]):
-        log.info("scalper_auto_skip", reason="min_gap")
-        return None
 
-    best = max(candidates, key=lambda c: c["score"])
-    log.info("scalper_auto_start_attempting", symbol=best["symbol"], score=best["score"],
-             auto_config=auto, recent_sessions=len(recent), recent_autos=len(autos))
-    try:
-        await store.insert_session({
-            "symbol": best["symbol"], "duration_min": int(auto["duration_min"]),
-            "max_capital_usd": float(auto["capital_usd"]), "max_trades": int(auto["max_trades"]),
-            "status": "requested", "auto": True, "requested_at": now.isoformat(),
-            "last_note": f"auto-inicio por score {best['score']:.0f}",
-        })
-    except Exception as e:
-        log.error("scalper_auto_start_failed", error=str(e), exc_info=True,
-                  symbol=best["symbol"], score=best["score"])
-        # Also create an alert so the user sees why it failed
+    # Sort candidates by score descending, launch up to `slots`
+    sorted_cands = sorted(candidates, key=lambda c: c["score"], reverse=True)
+    first_launched = None
+    remaining_slots = min(slots, int(auto["max_sessions_24h"]) - len(autos))
+
+    for cand in sorted_cands:
+        if remaining_slots <= 0:
+            break
+        log.info("scalper_auto_start_attempting", symbol=cand["symbol"], score=cand["score"],
+                 auto_config=auto, recent_autos=len(autos), remaining_slots=remaining_slots)
         try:
+            await store.insert_session({
+                "symbol": cand["symbol"], "duration_min": int(auto["duration_min"]),
+                "max_capital_usd": float(auto["capital_usd"]), "max_trades": int(auto["max_trades"]),
+                "status": "requested", "auto": True, "requested_at": now.isoformat(),
+                "last_note": f"auto-inicio por score {cand['score']:.0f}",
+            })
+            log.info("scalper_auto_started", symbol=cand["symbol"], score=cand["score"])
             await store.insert_alert(
-                "error", "scalper", f"[scalper] Auto-start falló · {best['symbol']}",
-                f"Score {best['score']:.0f} pero no pudo crear sesión: {str(e)[:200]}",
-                {"symbol": best["symbol"], "score": best["score"], "error": str(e)[:200]},
+                "info", "scalper", f"[scalper] Auto-start · {cand['symbol']} (score {cand['score']:.0f})",
+                f"Sesión automática iniciada: {int(auto['duration_min'])} min, ${float(auto['capital_usd'])}, máx {int(auto['max_trades'])} trades",
+                {"symbol": cand["symbol"], "score": cand["score"], "auto": True},
             )
-        except Exception:
-            pass
-        return None
-    log.info("scalper_auto_started", symbol=best["symbol"], score=best["score"])
-    # Alert about successful auto-start
-    try:
-        await store.insert_alert(
-            "info", "scalper", f"[scalper] Auto-start · {best['symbol']} (score {best['score']:.0f})",
-            f"Sesión automática iniciada: {int(auto['duration_min'])} min, ${float(auto['capital_usd'])}, máx {int(auto['max_trades'])} trades",
-            {"symbol": best["symbol"], "score": best["score"], "auto": True},
-        )
-    except Exception:
-        pass
-    return best["symbol"]
+            if not first_launched:
+                first_launched = cand["symbol"]
+            remaining_slots -= 1
+        except Exception as e:
+            log.error("scalper_auto_start_failed", error=str(e), exc_info=True,
+                      symbol=cand["symbol"], score=cand["score"])
+            try:
+                await store.insert_alert(
+                    "error", "scalper", f"[scalper] Auto-start falló · {cand['symbol']}",
+                    f"Score {cand['score']:.0f} pero no pudo crear sesión: {str(e)[:200]}",
+                    {"symbol": cand["symbol"], "score": cand["score"], "error": str(e)[:200]},
+                )
+            except Exception:
+                pass
+    return first_launched

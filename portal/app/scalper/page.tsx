@@ -143,9 +143,11 @@ export default function ScalperPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading]);
 
-  const live = useMemo(() => sessions.find((s) => s.status === "requested" || s.status === "active") || null, [sessions]);
-  const past = useMemo(() => sessions.filter((s) => s !== live), [sessions, live]);
+  const liveSessions = useMemo(() => sessions.filter((s) => s.status === "requested" || s.status === "active"), [sessions]);
+  const live = liveSessions[0] || null; // primary for backward compat
+  const past = useMemo(() => sessions.filter((s) => s.status !== "requested" && s.status !== "active"), [sessions]);
   const openTrade = useMemo(() => (live ? trades.find((t) => t.session_id === live.id && t.status === "open") || null : null), [trades, live]);
+  const MAX_CONCURRENT = 2;
   const watchlist: string[] = cfg.watchlist?.length ? cfg.watchlist : DEFAULT_WATCHLIST;
   const threshold = Number(cfg.alert_threshold ?? 75);
   const engineUp = engine === "healthy" || engine === "stale";
@@ -157,6 +159,34 @@ export default function ScalperPage() {
     });
     setBusy(false);
     if (error) { setMsg(error.code === "23505" ? "Ya hay una sesión en curso." : `Error: ${error.message}`); return; }
+    await load();
+  }
+
+  async function quickStart(sym: string) {
+    setBusy(true); setMsg("");
+    const autoSettings = cfg.auto_start || {};
+    const { error } = await supabase.from("scalper_sessions").insert({
+      symbol: sym,
+      duration_min: autoSettings.duration_min ?? duration,
+      max_capital_usd: autoSettings.capital_usd ?? capital,
+      max_trades: autoSettings.max_trades ?? maxTrades,
+      status: "requested",
+    });
+    setBusy(false);
+    if (error) { setMsg(`Error: ${error.message}`); return; }
+    await load();
+  }
+
+  async function stopSession(s: Session) {
+    setBusy(true);
+    if (s.status === "requested") {
+      await supabase.from("scalper_sessions").update({
+        status: "rejected", stop_reason: "manual", stop_detail: "Cancelada antes de que el engine la tomara.", ended_at: new Date().toISOString(),
+      }).eq("id", s.id);
+    } else {
+      await supabase.from("scalper_sessions").update({ stop_requested: true }).eq("id", s.id);
+    }
+    setBusy(false);
     await load();
   }
 
@@ -215,62 +245,71 @@ export default function ScalperPage() {
           )}
         </div>
 
-        {/* SESIÓN EN CURSO o FORM */}
-        {live ? (
-          <section className="border border-lime-700 bg-lime-950/10 p-4">
+        {/* SESIONES EN CURSO */}
+        {liveSessions.map((ls) => {
+          const lsSecsLeft = ls.ends_at ? Math.max(0, Math.floor((new Date(ls.ends_at).getTime() - now) / 1000)) : null;
+          const lsTrade = trades.find((t) => t.session_id === ls.id && t.status === "open") || null;
+          const lsUnreal = lsTrade && lsTrade.last_price != null ? (lsTrade.last_price - lsTrade.entry_price) * lsTrade.size_units : 0;
+          const lsTickAge = ls.last_tick_at ? Math.floor((now - new Date(ls.last_tick_at).getTime()) / 1000) : null;
+          return (
+          <section key={ls.id} className="border border-lime-700 bg-lime-950/10 p-4">
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <div>
                 <div className="text-[10px] uppercase tracking-[0.2em] text-lime-400 flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-lime-400 animate-pulse" />
-                  {live.status === "requested" ? "Esperando al engine…" : "Sesión en curso"}
-                  {live.auto && <span className="border border-violet-600 text-violet-300 px-1.5 py-0.5 tracking-wider">auto</span>}
+                  {ls.status === "requested" ? "Esperando al engine…" : "Sesión en curso"}
+                  {ls.auto && <span className="border border-violet-600 text-violet-300 px-1.5 py-0.5 tracking-wider">auto</span>}
                 </div>
-                <div className="text-2xl text-zinc-100 mt-1">{live.symbol}</div>
+                <div className="text-2xl text-zinc-100 mt-1">{ls.symbol}</div>
                 <div className="text-[10px] text-zinc-500 mt-0.5">
-                  {live.duration_min} min · capital {formatUsd(Number(live.capital_usd ?? live.max_capital_usd))} · máx {live.max_trades} trades
+                  {ls.duration_min} min · capital {formatUsd(Number(ls.capital_usd ?? ls.max_capital_usd))} · máx {ls.max_trades} trades
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <Link href={`/charts?symbol=${encodeURIComponent(live.symbol)}`}
+                <Link href={`/charts?symbol=${encodeURIComponent(ls.symbol)}`}
                   className="border border-zinc-700 text-zinc-400 hover:text-lime-400 hover:border-lime-700 px-4 py-2 text-xs uppercase tracking-wider flex items-center gap-2">
                   <BarChart3 className="w-3 h-3" /> Chart
                 </Link>
-                <button onClick={stop} disabled={busy || live.stop_requested}
+                <button onClick={() => stopSession(ls)} disabled={busy || ls.stop_requested}
                   className="border border-red-700 text-red-300 hover:bg-red-950/40 px-4 py-2 text-xs uppercase tracking-wider flex items-center gap-2 disabled:opacity-50">
-                  <Square className="w-3 h-3" /> {live.stop_requested ? "Deteniendo…" : "Detener ahora"}
+                  <Square className="w-3 h-3" /> {ls.stop_requested ? "Deteniendo…" : "Detener"}
                 </button>
               </div>
             </div>
 
-            {live.status === "active" && (
+            {ls.status === "active" && (
               <>
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mt-4">
-                  <Stat label="Tiempo restante" value={secsLeft != null ? `${Math.floor(secsLeft / 60)}:${String(secsLeft % 60).padStart(2, "0")}` : "—"} tone="accent" />
-                  <Stat label="PnL realizado" value={formatUsd(Number(live.realized_pnl_usd))} tone={Number(live.realized_pnl_usd) > 0 ? "success" : Number(live.realized_pnl_usd) < 0 ? "danger" : "neutral"} />
-                  <Stat label="PnL latente" value={openTrade ? formatUsd(unreal) : "—"} tone={unreal > 0 ? "success" : unreal < 0 ? "danger" : "neutral"} />
-                  <Stat label="Trades" value={`${live.trades_count} / ${live.max_trades}`} sub={`${live.wins}W · ${live.losses}L`} />
-                  <Stat label="Scalp score" value={live.last_score != null ? Number(live.last_score).toFixed(0) : "—"} tone={Number(live.last_score ?? 100) < Number(cfg.min_regime_score ?? 40) ? "warn" : "neutral"} />
+                  <Stat label="Tiempo restante" value={lsSecsLeft != null ? `${Math.floor(lsSecsLeft / 60)}:${String(lsSecsLeft % 60).padStart(2, "0")}` : "—"} tone="accent" />
+                  <Stat label="PnL realizado" value={formatUsd(Number(ls.realized_pnl_usd))} tone={Number(ls.realized_pnl_usd) > 0 ? "success" : Number(ls.realized_pnl_usd) < 0 ? "danger" : "neutral"} />
+                  <Stat label="PnL latente" value={lsTrade ? formatUsd(lsUnreal) : "—"} tone={lsUnreal > 0 ? "success" : lsUnreal < 0 ? "danger" : "neutral"} />
+                  <Stat label="Trades" value={`${ls.trades_count} / ${ls.max_trades}`} sub={`${ls.wins}W · ${ls.losses}L`} />
+                  <Stat label="Scalp score" value={ls.last_score != null ? Number(ls.last_score).toFixed(0) : "—"} tone={Number(ls.last_score ?? 100) < Number(cfg.min_regime_score ?? 40) ? "warn" : "neutral"} />
                 </div>
 
-                {openTrade && (
+                {lsTrade && (
                   <div className="mt-3 border border-zinc-800 bg-black/40 p-3 text-[11px] font-mono flex flex-wrap gap-x-4 gap-y-1">
                     <span className="text-lime-400 uppercase tracking-wider text-[10px]">En posición</span>
-                    <span className="text-zinc-500">entry <span className="text-zinc-200">${fmtPx(openTrade.entry_price)}</span></span>
-                    <span className="text-zinc-500">ahora <span className="text-zinc-200">${fmtPx(openTrade.last_price ?? openTrade.entry_price)}</span></span>
-                    <span className="text-zinc-500">stop <span className="text-red-400">${fmtPx(openTrade.stop_price)}</span>{openTrade.stop_price > openTrade.initial_stop && <span className="text-emerald-500/80"> (subido)</span>}</span>
-                    <span className="text-zinc-500">target <span className="text-emerald-400">${fmtPx(openTrade.target_price)}</span></span>
-                    <span className="text-zinc-500">{openTrade.entry_reason}</span>
+                    <span className="text-zinc-500">entry <span className="text-zinc-200">${fmtPx(lsTrade.entry_price)}</span></span>
+                    <span className="text-zinc-500">ahora <span className="text-zinc-200">${fmtPx(lsTrade.last_price ?? lsTrade.entry_price)}</span></span>
+                    <span className="text-zinc-500">stop <span className="text-red-400">${fmtPx(lsTrade.stop_price)}</span>{lsTrade.stop_price > lsTrade.initial_stop && <span className="text-emerald-500/80"> (subido)</span>}</span>
+                    <span className="text-zinc-500">target <span className="text-emerald-400">${fmtPx(lsTrade.target_price)}</span></span>
+                    <span className="text-zinc-500">{lsTrade.entry_reason}</span>
                   </div>
                 )}
 
                 <div className="mt-3 text-[11px] text-zinc-400">
-                  <span className="text-[9px] uppercase tracking-wider text-zinc-600 mr-2">estado</span>{live.last_note || "—"}
-                  {tickAge != null && <span className={`ml-2 text-[10px] ${tickAge > 60 ? "text-red-400" : "text-zinc-600"}`}>· último tick hace {tickAge}s</span>}
+                  <span className="text-[9px] uppercase tracking-wider text-zinc-600 mr-2">estado</span>{ls.last_note || "—"}
+                  {lsTickAge != null && <span className={`ml-2 text-[10px] ${lsTickAge > 60 ? "text-red-400" : "text-zinc-600"}`}>· último tick hace {lsTickAge}s</span>}
                 </div>
               </>
             )}
           </section>
-        ) : (
+          );
+        })}
+
+        {/* FORM — mostrar si hay slots disponibles */}
+        {liveSessions.length < MAX_CONCURRENT && (
           <section className="border border-zinc-800 bg-zinc-950 px-3 py-2">
             <div className="flex items-end gap-3 flex-wrap text-[11px]">
               <LabeledField label="Activo">
@@ -327,7 +366,7 @@ export default function ScalperPage() {
           </section>
         )}
 
-        {/* RADAR */}
+        {/* RADAR — botón OPERAR lanza sesión directo */}
         <section>
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-[11px] uppercase tracking-[0.2em] text-zinc-500 flex items-center gap-2"><Radar className="w-3.5 h-3.5" /> // Radar de oportunidades</h2>
@@ -381,12 +420,19 @@ export default function ScalperPage() {
 
                       {/* Action */}
                       <div className="flex-shrink-0">
-                        {!live && (
-                          <button onClick={() => { setSymbol(r.symbol); window.scrollTo({ top: 0, behavior: "smooth" }); }}
-                            className={`text-[10px] uppercase tracking-wider px-2 py-1 border ${isHot ? "border-lime-700 text-lime-400 hover:bg-lime-950/40" : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
-                            {isHot ? "operar" : "ver"}
-                          </button>
-                        )}
+                        {(() => {
+                          const hasSessionForSymbol = liveSessions.some((s) => s.symbol === r.symbol);
+                          const hasSlots = liveSessions.length < MAX_CONCURRENT;
+                          if (hasSessionForSymbol) return <span className="text-[9px] uppercase tracking-wider text-lime-500">en curso</span>;
+                          if (!hasSlots) return null;
+                          return (
+                            <button onClick={() => isHot ? quickStart(r.symbol) : (() => { setSymbol(r.symbol); window.scrollTo({ top: 0, behavior: "smooth" }); })()}
+                              disabled={busy}
+                              className={`text-[10px] uppercase tracking-wider px-2 py-1 border disabled:opacity-50 ${isHot ? "border-lime-700 text-lime-400 hover:bg-lime-950/40" : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
+                              {isHot ? "⚡ operar" : "ver"}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>
