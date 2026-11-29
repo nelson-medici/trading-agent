@@ -24,7 +24,7 @@ const VIEW_META: Record<View, { label: string; nav: View }> = {
   decisions:  { label: "Mercado",           nav: "mercado" },
   charts:     { label: "Mercado",           nav: "mercado" },
   triggers:   { label: "Mercado",           nav: "mercado" },
-  scalper:    { label: "Scalper",           nav: "mercado" },
+  scalper:    { label: "Scalper",           nav: "scalper" },
   sistema:    { label: "Sistema",           nav: "sistema" },
   strategies: { label: "Sistema",           nav: "sistema" },
   history:    { label: "Portafolio",        nav: "portfolio" },
@@ -349,7 +349,6 @@ export default function Shell({ current, children }: { current: View; children: 
             <span className="tabular-nums text-zinc-400">
               {now.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false })}
             </span>
-            {kpis && <EngineDot status={kpis.engine_status} title={engineStatusTitle(kpis)} />}
           </div>
         </nav>
 

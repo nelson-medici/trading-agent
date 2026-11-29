@@ -271,25 +271,19 @@ export default function ScalperPage() {
             )}
           </section>
         ) : (
-          <section className="border border-zinc-800 bg-zinc-950 p-4 space-y-3">
-            <div className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">// Iniciar sesión de scalping</div>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <Field label="Símbolo">
-                <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls}>
-                  {Array.from(new Set([...watchlist, symbol])).map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-              </Field>
-              <Field label="Duración"><Choice value={duration} onChange={setDuration} options={[15, 30, 60]} suffix="m" /></Field>
-              <Field label="Capital máx."><Choice value={capital} onChange={setCapital} options={[10, 25, 50]} prefix="$" /></Field>
-              <Field label="Máx. trades"><Choice value={maxTrades} onChange={setMaxTrades} options={[3, 5, 10]} /></Field>
-            </div>
+          <section className="border border-zinc-800 bg-zinc-950 p-3">
             <div className="flex items-center gap-3 flex-wrap">
+              <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls + " w-36"}>
+                {Array.from(new Set([...watchlist, symbol])).map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <Choice value={duration} onChange={setDuration} options={[15, 30, 60]} suffix="m" />
+              <Choice value={capital} onChange={setCapital} options={[10, 25, 50]} prefix="$" />
+              <Choice value={maxTrades} onChange={setMaxTrades} options={[3, 5, 10]} />
               <button onClick={start} disabled={busy}
-                className="border border-lime-600 text-lime-300 hover:bg-lime-950/50 px-4 py-2 text-xs uppercase tracking-wider flex items-center gap-2 disabled:opacity-50">
-                <Play className="w-3 h-3" /> Iniciar sesión
+                className="border border-lime-600 text-lime-300 hover:bg-lime-950/50 px-3 py-1.5 text-[11px] uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-50">
+                <Play className="w-3 h-3" /> Iniciar
               </button>
-              <span className="text-[10px] text-zinc-600">El capital sale del cash del pool {cfg.capital_pool || "tactical"}. Una sesión a la vez.</span>
-              {msg && <span className="text-xs text-red-400">{msg}</span>}
+              {msg && <span className="text-[11px] text-red-400">{msg}</span>}
             </div>
             <details className="text-[11px] text-zinc-500">
               <summary className="cursor-pointer hover:text-zinc-300">Reglas de entrada, gestión y corte</summary>
