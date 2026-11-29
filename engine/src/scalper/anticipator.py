@@ -279,6 +279,94 @@ def detect_btc_lead(btc_df: pd.DataFrame, alt_df: pd.DataFrame, timeframe: str =
     )
 
 
+def detect_orb(df: pd.DataFrame, timeframe: str = "1m") -> AnticipationSignal | None:
+    """
+    Opening Range Breakout (ORB): precio consolida en rango estrecho y luego
+    rompe con volumen. Es una de las señales más confiables en scalping.
+
+    Detecta: rango de las últimas 15 velas es < 50% del rango de las 15 anteriores,
+    Y la última vela rompe el rango con volumen.
+    """
+    d = prepare(df).iloc[:-1]
+    if len(d) < 40:
+        return None
+
+    close = d["close"]
+    high = d["high"]
+    low = d["low"]
+    volume = d["volume"]
+    min_move, *_ = _tf_config(timeframe)
+
+    # Define "consolidation range" = last 15 candles
+    consol = d.iloc[-15:]
+    prior = d.iloc[-30:-15]
+
+    consol_range = float(consol["high"].max() - consol["low"].min())
+    prior_range = float(prior["high"].max() - prior["low"].min())
+
+    if prior_range <= 0:
+        return None
+
+    range_ratio = consol_range / prior_range
+
+    # Consolidation: range contracted significantly
+    if range_ratio > 0.5:
+        return None  # not tight enough
+
+    # Check if the LAST candle broke out of the consolidation range
+    last = d.iloc[-1]
+    consol_high = float(consol["high"].iloc[:-1].max())  # exclude last candle
+    consol_low = float(consol["low"].iloc[:-1].min())
+    last_close = float(last["close"])
+    last_open = float(last["open"])
+
+    breakout_up = last_close > consol_high and last_close > last_open  # bullish breakout
+    breakout_down = last_close < consol_low and last_close < last_open  # bearish breakout
+
+    if not breakout_up and not breakout_down:
+        # No breakout yet — but consolidation detected → anticipate
+        # This is the ANTICIPATION phase: squeeze is forming
+        strength = min(80, (1 - range_ratio) * 150)  # tighter = stronger
+        avg_vol = float(volume.iloc[-20:-5].mean())
+        recent_vol = float(volume.iloc[-5:].mean())
+        vol_building = recent_vol > avg_vol * 1.1
+
+        if vol_building:
+            strength = min(100, strength + 20)
+
+        if strength < 30:
+            return None
+
+        # Direction hint
+        e9 = float(ema(close, 9).iloc[-1])
+        e21 = float(ema(close, 21).iloc[-1])
+        direction = "long" if e9 > e21 else "short" if e9 < e21 else "neutral"
+
+        return AnticipationSignal(
+            name="orb_forming",
+            strength=round(strength, 1),
+            direction=direction,
+            detail=f"ORB formándose: rango {range_ratio:.2f}× · {'vol subiendo' if vol_building else 'vol estable'}",
+            urgency=round(min(1.0, (1 - range_ratio) * 2), 2),
+        )
+
+    # Breakout happened — this is URGENT
+    direction = "long" if breakout_up else "short"
+    avg_vol = float(volume.iloc[-20:-1].mean())
+    breakout_vol = float(last["volume"])
+    vol_ratio = breakout_vol / avg_vol if avg_vol > 0 else 1
+
+    strength = min(100, (1 - range_ratio) * 100 + vol_ratio * 20)
+
+    return AnticipationSignal(
+        name="orb_breakout",
+        strength=round(strength, 1),
+        direction=direction,
+        detail=f"ORB breakout {'↑' if breakout_up else '↓'}: rango {range_ratio:.2f}× · vol {vol_ratio:.1f}×",
+        urgency=1.0,  # breakout is happening NOW
+    )
+
+
 def run_all_detectors(df: pd.DataFrame, btc_df: pd.DataFrame | None = None,
                       timeframe: str = "1m") -> list[AnticipationSignal]:
     """
@@ -297,6 +385,10 @@ def run_all_detectors(df: pd.DataFrame, btc_df: pd.DataFrame | None = None,
         signals.append(sig)
 
     sig = detect_momentum_divergence(df)
+    if sig:
+        signals.append(sig)
+
+    sig = detect_orb(df, timeframe=timeframe)
     if sig:
         signals.append(sig)
 

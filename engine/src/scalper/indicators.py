@@ -428,6 +428,104 @@ def trend_pullback_signal(df: pd.DataFrame, bid: float, ask: float,
                            })
 
 
+def orb_entry_signal(df: pd.DataFrame, bid: float, ask: float,
+                     params: dict | None = None, direction: str = "long") -> EntrySignal:
+    """
+    Opening Range Breakout entry: precio rompe un rango de consolidación estrecho.
+    El stop va DEBAJO del rango de consolidación (no pegado al precio actual).
+    Patrón: 10+ velas en rango estrecho → vela de ruptura con volumen.
+    """
+    p = merged_params(params)
+    d = prepare(df).iloc[:-1]
+    if len(d) < 35:
+        return EntrySignal(False, "datos insuficientes para ORB")
+    if bid <= 0 or ask <= 0:
+        return EntrySignal(False, "sin cotización")
+
+    close = d["close"]
+    volume = d["volume"]
+    ts = d["ts"].iloc[-1].isoformat()
+
+    a = float(atr(d).iloc[-1])
+    atr_pct = a / float(close.iloc[-1]) if float(close.iloc[-1]) > 0 else 0
+    if atr_pct < p["min_atr_pct"]:
+        return EntrySignal(False, f"ATR {atr_pct * 100:.3f}% muy bajo para ORB", ts)
+
+    # Find consolidation range (look back 15 candles, exclude last)
+    consol = d.iloc[-16:-1]
+    prior = d.iloc[-31:-16]
+
+    consol_high = float(consol["high"].max())
+    consol_low = float(consol["low"].min())
+    consol_range = consol_high - consol_low
+    prior_range = float(prior["high"].max() - prior["low"].min())
+
+    if prior_range <= 0 or consol_range <= 0:
+        return EntrySignal(False, "sin rango válido", ts)
+
+    range_ratio = consol_range / prior_range
+    if range_ratio > 0.6:
+        return EntrySignal(False, f"rango no comprimido ({range_ratio:.2f}×)", ts)
+
+    last = d.iloc[-1]
+    last_close = float(last["close"])
+    last_open = float(last["open"])
+
+    # Volume: breakout candle must have above-average volume
+    avg_vol = float(volume.iloc[-21:-1].mean())
+    breakout_vol = float(last["volume"])
+    vol_ratio = breakout_vol / avg_vol if avg_vol > 0 else 0
+
+    # Spread check
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid if mid > 0 else 0
+    if spread > p["max_spread_pct"]:
+        return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
+
+    if direction == "long":
+        if not (last_close > consol_high and last_close > last_open):
+            return EntrySignal(False, f"sin ruptura alcista del rango ({consol_high:.6g})", ts)
+        if vol_ratio < 1.3:
+            return EntrySignal(False, f"ruptura sin volumen ({vol_ratio:.1f}×)", ts)
+
+        entry = ask
+        # Stop below the consolidation range — wider, safer stop
+        stop = consol_low - a * 0.3
+        risk_pct = (entry - stop) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target = entry + (entry - stop) * float(p["target_rr"])
+
+        return EntrySignal(True,
+            f"ORB breakout ↑ (rango {range_ratio:.2f}×, vol {vol_ratio:.1f}×)", ts,
+            entry, stop, target, risk_pct, {
+                "consol_high": consol_high, "consol_low": consol_low,
+                "range_ratio": range_ratio, "vol_ratio": vol_ratio,
+                "mode": "orb_breakout", "side": "LONG",
+            })
+
+    else:  # SHORT
+        if not p.get("allow_short", False):
+            return EntrySignal(False, "shorts deshabilitados")
+        if not (last_close < consol_low and last_close < last_open):
+            return EntrySignal(False, f"sin ruptura bajista del rango ({consol_low:.6g})", ts)
+        if vol_ratio < 1.3:
+            return EntrySignal(False, f"ruptura sin volumen ({vol_ratio:.1f}×)", ts)
+
+        entry = bid
+        stop = consol_high + a * 0.3
+        risk_pct = (stop - entry) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target = entry - (stop - entry) * float(p["target_rr"])
+
+        return EntrySignal(True,
+            f"ORB breakout ↓ (rango {range_ratio:.2f}×, vol {vol_ratio:.1f}×)", ts,
+            entry, stop, target, risk_pct, {
+                "consol_high": consol_high, "consol_low": consol_low,
+                "range_ratio": range_ratio, "vol_ratio": vol_ratio,
+                "mode": "orb_breakout_short", "side": "SHORT",
+            })
+
+
 def short_breakdown_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | None = None) -> EntrySignal:
     """
     Señal de SHORT: breakdown debajo del mínimo de N velas con volumen.
@@ -961,61 +1059,71 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
         p["_vwap_dist_pct"] = 0.002                               # VWAP distance: 0.1%→0.2%
 
     def _try_longs() -> EntrySignal | None:
-        # 1. VWAP bounce (highest probability)
+        # 1. ORB breakout (highest conviction — consolidation → explosion)
+        orb_sig = orb_entry_signal(df, bid, ask, p, direction="long")
+        if orb_sig.ok:
+            return orb_sig
+
+        # 2. VWAP bounce
         vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="long")
         if vwap_sig.ok:
             return vwap_sig
 
-        # 2. Trend pullback (catch continuations after breakout)
+        # 3. Trend pullback (catch continuations after breakout)
         tp_sig = trend_pullback_signal(df, bid, ask, p, direction="long")
         if tp_sig.ok:
             return tp_sig
 
-        # 3. Bollinger band bounce
+        # 4. Bollinger band bounce
         bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="long")
         if bb_sig.ok:
             return bb_sig
 
-        # 4. RSI oversold reversal
+        # 5. RSI oversold reversal
         if mode in ("both", "rsi"):
             rsi_sig = rsi_entry_signal(df, bid, ask, p)
             if rsi_sig.ok:
                 return rsi_sig
 
-        # 5. Momentum breakout
+        # 6. Momentum breakout
         if mode in ("both", "momentum"):
             mom_sig = entry_signal(df, bid, ask, p)
             if mom_sig.ok:
                 return mom_sig
             return mom_sig  # rejection reason
 
-        return EntrySignal(False, "sin señal LONG (VWAP/pullback/BB/RSI/momentum)")
+        return EntrySignal(False, "sin señal LONG (ORB/VWAP/pullback/BB/RSI/momentum)")
 
     def _try_shorts() -> EntrySignal | None:
         if not allow_short:
             return None
 
-        # 1. VWAP rejection (highest probability)
+        # 1. ORB breakout SHORT
+        orb_sig = orb_entry_signal(df, bid, ask, p, direction="short")
+        if orb_sig.ok:
+            return orb_sig
+
+        # 2. VWAP rejection
         vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="short")
         if vwap_sig.ok:
             return vwap_sig
 
-        # 2. Trend pullback SHORT
+        # 3. Trend pullback SHORT
         tp_sig = trend_pullback_signal(df, bid, ask, p, direction="short")
         if tp_sig.ok:
             return tp_sig
 
-        # 3. Bollinger band rejection
+        # 4. Bollinger band rejection
         bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="short")
         if bb_sig.ok:
             return bb_sig
 
-        # 4. Short breakdown (momentum down)
+        # 5. Short breakdown (momentum down)
         short_mom = short_breakdown_signal(df, bid, ask, p)
         if short_mom.ok:
             return short_mom
 
-        # 5. Short RSI overbought reversal
+        # 6. Short RSI overbought reversal
         short_rsi = short_rsi_signal(df, bid, ask, p)
         if short_rsi.ok:
             return short_rsi
