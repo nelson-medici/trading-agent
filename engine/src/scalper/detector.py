@@ -12,12 +12,19 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import structlog
 from src.scalper.indicators import merged_params, scalp_score
-from src.scalper.anticipator import run_all_detectors, anticipation_score_boost
-
 log = structlog.get_logger()
 
 # Cache BTC candles for correlation detection (refreshed each scan cycle)
 _btc_cache: pd.DataFrame | None = None
+
+def _import_anticipator():
+    """Lazy import to avoid crashing scan if anticipator has issues."""
+    try:
+        from src.scalper.anticipator import run_all_detectors, anticipation_score_boost
+        return run_all_detectors, anticipation_score_boost
+    except Exception as e:
+        log.warning("anticipator_import_failed", error=str(e))
+        return None, None
 
 AUTO_DEFAULTS = {
     "enabled": True, "duration_min": 30, "capital_usd": 25, "max_trades": 5,
@@ -72,8 +79,11 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             # ── Anticipatory signals: boost the score when patterns predict movement ──
             btc_df = _btc_cache if symbol != "BTC/USDT" and _btc_cache is not None else None
             try:
-                anticipation_signals = run_all_detectors(df, btc_df=btc_df)
-                boost, boost_reason = anticipation_score_boost(anticipation_signals)
+                _run_det, _score_boost = _import_anticipator()
+                if not _run_det:
+                    raise ImportError("anticipator not available")
+                anticipation_signals = _run_det(df, btc_df=btc_df)
+                boost, boost_reason = _score_boost(anticipation_signals)
                 if boost > 0:
                     score = min(100, score + boost)
                     note = f"{note} · {boost_reason}" if note else boost_reason
@@ -89,10 +99,19 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             prev_scan = await store.get_scan(symbol) if hasattr(store, 'get_scan') else None
             prev_above = prev_scan and float(prev_scan.get("score", 0)) >= p["alert_threshold"] if prev_scan else False
 
+            consec = 0
+            try:
+                if prev_above and score >= p["alert_threshold"]:
+                    consec = int(prev_scan.get("consecutive_hits") or 0) + 1
+                elif score >= p["alert_threshold"]:
+                    consec = 1
+            except Exception:
+                consec = 0
+
             await store.upsert_scan({
                 "symbol": symbol, "score": score, "components": comp, "price": price,
                 "note": note, "updated_at": now.isoformat(),
-                "consecutive_hits": (int(prev_scan.get("consecutive_hits", 0)) + 1) if prev_above and score >= p["alert_threshold"] else (1 if score >= p["alert_threshold"] else 0),
+                "consecutive_hits": consec,
             })
 
             if score < p["alert_threshold"]:
