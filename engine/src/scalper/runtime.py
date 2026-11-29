@@ -58,6 +58,10 @@ class SupabaseStore:
     async def upsert_scan(self, row: dict) -> None:
         await self.db.upsert("scalper_scan", row, on_conflict="symbol")
 
+    async def get_scan(self, symbol: str) -> dict | None:
+        rows = await self.db.select("scalper_scan", filters={"symbol": symbol}, limit=1)
+        return rows[0] if rows else None
+
     async def last_opportunity_at(self, symbol: str) -> datetime | None:
         rows = await self.db.select("scalper_opportunities", ["detected_at"], {"symbol": symbol},
                                     order_by="-detected_at", limit=1)

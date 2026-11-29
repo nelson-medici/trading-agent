@@ -77,6 +77,7 @@ class FakeStore:
     async def pool_cash(self, pool): return self.cash
     async def config(self): return self.cfg
     async def upsert_scan(self, row): self.scan_rows[row["symbol"]] = row
+    async def get_scan(self, symbol): return self.scan_rows.get(symbol)
     async def last_opportunity_at(self, symbol):
         xs = [o["at"] for o in self.opps if o["symbol"] == symbol]
         return max(xs) if xs else None

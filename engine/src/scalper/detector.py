@@ -48,21 +48,35 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
     slots_free = max_concurrent - len(live_sessions)
     alerted, candidates = [], []
 
+    # Track persistent signals: symbols above threshold in consecutive scans
+    persistent_symbols = set()
     for symbol in watchlist:
         try:
             df = await market.fetch_candles(symbol, 400)
             score, comp, note, _bias = scalp_score(df, p)
             price = float(pd.to_numeric(df["close"]).iloc[-1]) if len(df) else None
+
+            # Check if this symbol was already above threshold in the previous scan
+            prev_scan = await store.get_scan(symbol) if hasattr(store, 'get_scan') else None
+            prev_above = prev_scan and float(prev_scan.get("score", 0)) >= p["alert_threshold"] if prev_scan else False
+
             await store.upsert_scan({
                 "symbol": symbol, "score": score, "components": comp, "price": price,
                 "note": note, "updated_at": now.isoformat(),
+                "consecutive_hits": (int(prev_scan.get("consecutive_hits", 0)) + 1) if prev_above and score >= p["alert_threshold"] else (1 if score >= p["alert_threshold"] else 0),
             })
+
             if score < p["alert_threshold"]:
                 continue
             # Skip symbols that already have an active session
             if symbol in live_symbols:
                 continue
-            candidates.append({"symbol": symbol, "score": score})
+
+            # Mark as persistent if above threshold 2+ consecutive scans
+            if prev_above:
+                persistent_symbols.add(symbol)
+
+            candidates.append({"symbol": symbol, "score": score, "persistent": symbol in persistent_symbols})
             last = await store.last_opportunity_at(symbol)
             if last and (now - last).total_seconds() / 60 < p["alert_cooldown_min"]:
                 continue
@@ -81,12 +95,15 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             log.error("scalper_scan_failed", symbol=symbol, error=str(e))
 
     if candidates:
+        has_persistent = any(c.get("persistent") for c in candidates)
         log.info("scalper_candidates_found", count=len(candidates),
                  symbols=[c["symbol"] for c in candidates],
                  scores=[c["score"] for c in candidates],
+                 persistent=[c["symbol"] for c in candidates if c.get("persistent")],
                  slots_free=slots_free)
         if slots_free > 0:
-            launched = await _maybe_auto_start(store, raw, candidates, now, slots=slots_free)
+            launched = await _maybe_auto_start(store, raw, candidates, now, slots=slots_free,
+                                               has_persistent=has_persistent)
             if not launched:
                 log.info("scalper_auto_start_skipped", candidates=len(candidates))
         else:
@@ -95,7 +112,8 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
     return alerted
 
 
-async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datetime, slots: int = 1) -> str | None:
+async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datetime,
+                            slots: int = 1, has_persistent: bool = False) -> str | None:
     """Lanza sesiones sobre los mejores candidatos hasta llenar slots. Devuelve primer símbolo lanzado o None."""
     auto = {**AUTO_DEFAULTS, **(raw.get("auto_start") or {})}
     if not auto["enabled"]:
@@ -120,11 +138,16 @@ async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datet
     if pnl_24h <= -float(auto["loss_limit_24h_usd"]):
         log.info("scalper_auto_skip", reason="loss_limit_24h", pnl=pnl_24h)
         return None
-    # Min gap between sessions
+    # Min gap between sessions — BYPASSED for persistent signals (2+ consecutive scans)
     ended = [pd.to_datetime(s["ended_at"], utc=True).to_pydatetime() for s in recent if s.get("ended_at")]
     if ended and (now - max(ended)).total_seconds() / 60 < float(auto["min_gap_min"]):
-        log.info("scalper_auto_skip", reason="min_gap")
-        return None
+        if has_persistent:
+            log.info("scalper_gap_bypassed", reason="persistent_signal",
+                     gap_min=round((now - max(ended)).total_seconds() / 60, 1),
+                     required=auto["min_gap_min"])
+        else:
+            log.info("scalper_auto_skip", reason="min_gap")
+            return None
 
     # Sort candidates by score descending, launch up to `slots`
     sorted_cands = sorted(candidates, key=lambda c: c["score"], reverse=True)
