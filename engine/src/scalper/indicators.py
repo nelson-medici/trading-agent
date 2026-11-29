@@ -27,15 +27,15 @@ DEFAULTS = {
     "scalper_mode": "auto",         # "momentum" | "rsi" | "auto" (auto elige por ADX)
     "adx_momentum_threshold": 25,   # ADX > esto → momentum; ADX < → RSI
     # Riesgo por trade
-    "risk_atr_mult": 1.5,
-    "min_risk_pct": 0.003,
-    "max_risk_pct": 0.006,
+    "risk_atr_mult": 2.0,           # was 1.5 — wider stop = survive noise
+    "min_risk_pct": 0.004,          # was 0.003 — min 0.4% stop distance
+    "max_risk_pct": 0.010,          # was 0.006 — allow up to 1% for volatile assets
     "min_atr_pct": 0.0006,          # por debajo de esto el target no es alcanzable neto de comisión
     "target_rr": 2.0,
     "commission_per_side_pct": 0.001,
     # Gestión
-    "breakeven_at_r": 1.0,
-    "trail_at_r": 1.5,
+    "breakeven_at_r": 1.5,          # was 1.0 — wait longer before moving stop to BE
+    "trail_at_r": 2.0,              # was 1.5 — trail only after 2R profit
     "time_stop_min": 10,
     "time_stop_min_r": 0.25,
     "cooldown_after_loss_min": 3,
