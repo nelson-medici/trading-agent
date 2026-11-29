@@ -54,10 +54,25 @@ async def _activate(store, sess: dict, now: datetime) -> dict | None:
         await _reject(store, sess, now, "kill_switch", "Kill switch activo: no se abren sesiones.")
         return None
 
-    cfg = merged_params(await store.config())
-    pool = (await store.config() or {}).get("capital_pool", "tactical")
+    raw_cfg = await store.config() or {}
+    cfg = merged_params(raw_cfg)
+    pool = raw_cfg.get("capital_pool", "tactical")
     cash = await store.pool_cash(pool)
-    capital = min(float(sess["max_capital_usd"]), cash)
+
+    # Compound mode: use % of pool cash instead of fixed amount
+    capital_mode = cfg.get("capital_mode", "fixed")  # "fixed" | "percent"
+    if capital_mode == "percent":
+        capital_pct = float(cfg.get("capital_pct", 0.8))
+        capital_max = float(cfg.get("capital_max_usd", 500))
+        capital_min = float(cfg.get("capital_min_usd", 10))
+        pool_capital = cash * capital_pct
+        capital = min(pool_capital, capital_max, float(sess["max_capital_usd"]))
+        capital = max(capital, capital_min) if cash >= capital_min else cash
+        log.info("scalper_compound_capital", pool=pool, cash=round(cash, 2),
+                 pct=capital_pct, computed=round(capital, 2))
+    else:
+        capital = min(float(sess["max_capital_usd"]), cash)
+
     if capital < MIN_NOTIONAL_USD:
         await _reject(store, sess, now, "insufficient_cash",
                       f"Cash disponible en {pool}: ${cash:.2f} (mínimo ${MIN_NOTIONAL_USD:.0f}).")
@@ -431,3 +446,20 @@ async def _end_session(store, sess, st, reason, detail, now) -> None:
         {"session_id": sess["id"], "reason": reason, "pnl_usd": st["realized_pnl_usd"]},
     )
     log.info("scalper_session_ended", reason=reason, pnl=round(st["realized_pnl_usd"], 4))
+
+    # ── Profit Split: move a portion of profits to savings ──
+    pnl = st["realized_pnl_usd"]
+    if pnl > 0:
+        p = merged_params(sess.get("params"))
+        save_pct = float(p.get("profit_save_pct", 0.3))  # default: 30% to savings
+        if save_pct > 0:
+            to_save = round(pnl * save_pct, 4)
+            to_reinvest = round(pnl - to_save, 4)
+            try:
+                pool = p.get("capital_pool", "scalper")
+                await store.profit_split(pool, to_save, sess["id"], sess["symbol"])
+                log.info("scalper_profit_split", symbol=sess["symbol"],
+                         total_pnl=round(pnl, 4), saved=to_save, reinvested=to_reinvest,
+                         save_pct=save_pct)
+            except Exception as e:
+                log.error("scalper_profit_split_failed", error=str(e))

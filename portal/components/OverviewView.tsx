@@ -118,12 +118,13 @@ export default function OverviewView() {
   const [effectiveness, setEffectiveness] = useState<Effectiveness | null>(null);
   const [exitBreakdown, setExitBreakdown] = useState<ExitBreakdown[]>([]);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [savingsBalance, setSavingsBalance] = useState<number>(0);
 
   const [marketPulse, setMarketPulse] = useState<{ fg: number; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
 
   useEffect(() => {
     async function load() {
-      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes] = await Promise.all([
+      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
@@ -133,6 +134,7 @@ export default function OverviewView() {
         supabase.from("v_effectiveness_summary").select("*").maybeSingle(),
         supabase.from("v_effectiveness_by_exit_reason").select("*"),
         supabase.from("features").select("symbol, fear_greed, rsi, regime, adx, price_above_sma200, volatility_regime").in("symbol", ["BTC/USDT", "ETH/USDT"]).order("ts", { ascending: false }).limit(2),
+        supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "savings"),
       ]);
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
@@ -162,6 +164,11 @@ export default function OverviewView() {
       }
       if (effRes.data) setEffectiveness(effRes.data as Effectiveness);
       if (exitRes.data) setExitBreakdown(exitRes.data as ExitBreakdown[]);
+      if (savingsRes.data) {
+        const events = savingsRes.data as { event_type: string; amount_usd: number }[];
+        const bal = events.reduce((acc, e) => acc + (e.event_type === "deposit" ? Number(e.amount_usd) : -Number(e.amount_usd)), 0);
+        setSavingsBalance(bal);
+      }
       if (marketRes.data && marketRes.data.length > 0) {
         const btc = (marketRes.data as any[]).find((r: any) => r.symbol === "BTC/USDT");
         const eth = (marketRes.data as any[]).find((r: any) => r.symbol === "ETH/USDT");
@@ -207,7 +214,7 @@ export default function OverviewView() {
       )}
 
       {/* KPIs principales */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <KpiCard label="Equity" value={summary.current_equity != null ? formatUsd(summary.current_equity) : "—"}
           sub={`HWM ${summary.hwm != null ? formatUsd(summary.hwm) : "—"}`} icon={Wallet} tone="accent" />
         <KpiCard label="Inversión" value={summary.total_invested != null ? formatUsd(summary.total_invested) : "—"}
@@ -217,6 +224,9 @@ export default function OverviewView() {
           sub={summary.total_gain_pct != null ? `${(summary.total_gain_pct * 100).toFixed(2)}%` : undefined}
           tone={(summary.total_gain ?? 0) > 0 ? "success" : (summary.total_gain ?? 0) < 0 ? "danger" : "neutral"}
           icon={TrendingUp} />
+        <KpiCard label="Ahorro retirable" value={formatUsd(savingsBalance)}
+          sub="30% de ganancias"
+          tone={savingsBalance > 0 ? "success" : "neutral"} icon={Wallet} />
         <KpiCard label="Drawdown" value={summary.current_dd != null ? formatPct(summary.current_dd) : "—"}
           tone={summary.current_dd && summary.current_dd > 0.08 ? "warn" : "neutral"} icon={Gauge} />
       </div>

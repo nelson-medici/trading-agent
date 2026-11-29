@@ -62,6 +62,12 @@ DEFAULTS = {
     "allow_short": True,            # habilitar SHORT en mercados bajistas
     "short_rsi_overbought": 75,     # RSI overbought para short reversal
     "short_target_rr": 2.0,        # R:R para shorts
+    # Profit split & compound growth
+    "profit_save_pct": 0.3,        # 30% de ganancias → savings (retirable)
+    "capital_mode": "fixed",        # "fixed" (monto fijo) | "percent" (% del pool)
+    "capital_pct": 0.8,            # si mode=percent: usar 80% del cash del pool
+    "capital_max_usd": 500,        # tope máximo por sesión en modo percent
+    "capital_min_usd": 10,         # piso mínimo por sesión
 }
 
 
