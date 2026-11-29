@@ -138,7 +138,6 @@ export default function TriggersPage() {
     <Shell current="triggers">
       <SubNav tabs={[
         { id: "decisions", label: "Scoring", href: "/decisions" },
-        { id: "charts", label: "Charts", href: "/charts" },
         { id: "triggers", label: "Triggers", href: "/triggers" },
       ]} current="triggers" />
       <div className="space-y-4">

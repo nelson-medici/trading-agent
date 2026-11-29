@@ -12,7 +12,8 @@ type View = "overview" | "portfolio" | "mercado" | "scalper" | "sistema"
 const NAV: { id: View; label: string; icon: any; href: string }[] = [
   { id: "overview", label: "Dashboard", icon: Activity, href: "/" },
   { id: "portfolio", label: "Portafolio", icon: Wallet, href: "/portfolio" },
-  { id: "mercado", label: "Mercado", icon: CandlestickChart, href: "/decisions" },
+  { id: "mercado", label: "Mercado", icon: Brain, href: "/decisions" },
+  { id: "charts", label: "Charts", icon: CandlestickChart, href: "/charts" },
   { id: "scalper", label: "Scalper", icon: Timer, href: "/scalper" },
   { id: "sistema", label: "Sistema", icon: SettingsIcon, href: "/config" },
 ];
@@ -22,7 +23,7 @@ const VIEW_META: Record<View, { label: string; nav: View }> = {
   portfolio:  { label: "Portafolio",        nav: "portfolio" },
   mercado:    { label: "Mercado",           nav: "mercado" },
   decisions:  { label: "Mercado",           nav: "mercado" },
-  charts:     { label: "Mercado",           nav: "mercado" },
+  charts:     { label: "Charts",            nav: "charts" },
   triggers:   { label: "Mercado",           nav: "mercado" },
   scalper:    { label: "Scalper",           nav: "scalper" },
   sistema:    { label: "Sistema",           nav: "sistema" },

@@ -113,7 +113,6 @@ export default function DecisionsPage() {
     <Shell current="decisions">
       <SubNav tabs={[
         { id: "decisions", label: "Scoring", href: "/decisions" },
-        { id: "charts", label: "Charts", href: "/charts" },
         { id: "triggers", label: "Triggers", href: "/triggers" },
       ]} current="decisions" />
       <div className="space-y-6">

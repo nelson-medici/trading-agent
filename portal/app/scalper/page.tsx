@@ -271,27 +271,29 @@ export default function ScalperPage() {
             )}
           </section>
         ) : (
-          <section className="border border-zinc-800 bg-zinc-950 p-3">
-            <div className="flex items-center gap-2 flex-wrap text-[11px]">
-              <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls + " w-36"}>
-                {(() => {
-                  const sorted = Array.from(new Set([...watchlist, symbol])).sort();
-                  const major = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT"];
-                  const majors = sorted.filter((s) => major.includes(s));
-                  const rest = sorted.filter((s) => !major.includes(s));
-                  return (
-                    <>
-                      <optgroup label="Major">{majors.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
-                      <optgroup label="Altcoins">{rest.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
-                    </>
-                  );
-                })()}
-              </select>
-              <Choice value={duration} onChange={setDuration} options={[15, 30, 60]} suffix="m" />
-              <Choice value={capital} onChange={setCapital} options={[10, 25, 50]} prefix="$" />
-              <Choice value={maxTrades} onChange={setMaxTrades} options={[3, 5, 10]} />
+          <section className="border border-zinc-800 bg-zinc-950 px-3 py-2">
+            <div className="flex items-end gap-3 flex-wrap text-[11px]">
+              <LabeledField label="Activo">
+                <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls + " w-36"}>
+                  {(() => {
+                    const sorted = Array.from(new Set([...watchlist, symbol])).sort();
+                    const major = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT"];
+                    const majors = sorted.filter((s) => major.includes(s));
+                    const rest = sorted.filter((s) => !major.includes(s));
+                    return (
+                      <>
+                        <optgroup label="Major">{majors.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
+                        <optgroup label="Altcoins">{rest.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
+                      </>
+                    );
+                  })()}
+                </select>
+              </LabeledField>
+              <LabeledField label="Duración"><Choice value={duration} onChange={setDuration} options={[15, 30, 60]} suffix="m" /></LabeledField>
+              <LabeledField label="Capital"><Choice value={capital} onChange={setCapital} options={[10, 25, 50]} prefix="$" /></LabeledField>
+              <LabeledField label="Trades"><Choice value={maxTrades} onChange={setMaxTrades} options={[3, 5, 10]} /></LabeledField>
               <button onClick={start} disabled={busy}
-                className="border border-lime-600 text-lime-300 hover:bg-lime-950/50 px-3 py-1.5 text-[11px] uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-50">
+                className="border border-lime-600 text-lime-300 hover:bg-lime-950/50 px-3 py-1.5 text-[11px] uppercase tracking-wider flex items-center gap-1.5 disabled:opacity-50 mb-px">
                 <Play className="w-3 h-3" /> Iniciar
               </button>
               {msg && <span className="text-[11px] text-red-400">{msg}</span>}
@@ -510,6 +512,15 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return (
     <div>
       <label className="text-[10px] uppercase tracking-wider text-zinc-500 block mb-1">{label}</label>
+      {children}
+    </div>
+  );
+}
+
+function LabeledField({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="text-[9px] uppercase tracking-wider text-zinc-600 mb-0.5">{label}</div>
       {children}
     </div>
   );
