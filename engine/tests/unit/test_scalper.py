@@ -189,8 +189,8 @@ def test_breakeven_then_stop_never_loses():
     store = FakeStore(new_session())
     mkt, tr = _open_position(store, with_breakout(candles(**LIVE)))
     r = tr["entry_price"] - tr["initial_stop"]
-    # Move price up to trigger breakeven (1.1R above entry)
-    mkt.bid = tr["entry_price"] + 1.1 * r
+    # Move price up to trigger breakeven (1.6R above entry — breakeven_at_r is now 1.5)
+    mkt.bid = tr["entry_price"] + 1.6 * r
     mkt.ask = mkt.bid * 1.0001
     # Use fresh candles that don't hit target
     run(tick(store, mkt, T0 + timedelta(seconds=30)))

@@ -220,18 +220,44 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
 
     # Read fear & greed + compute bias direction for mode selection
     _fg = None
+    _htf_trend = None  # higher timeframe trend from features (1h)
     try:
         from src.core.db import get_db
-        _fg_rows = await get_db().select("features", ["fear_greed"], {}, order_by="-ts", limit=1)
-        if _fg_rows and _fg_rows[0].get("fear_greed") is not None:
-            _fg = int(_fg_rows[0]["fear_greed"])
+        _feat_rows = await get_db().select("features",
+            ["fear_greed", "regime", "rsi", "price_above_sma200", "adx"],
+            {"symbol": symbol}, order_by="-ts", limit=1)
+        if _feat_rows:
+            feat = _feat_rows[0]
+            if feat.get("fear_greed") is not None:
+                _fg = int(feat["fear_greed"])
+            # Higher TF trend: use the 1h features to decide direction
+            _regime = feat.get("regime", "neutral")
+            _above_sma200 = feat.get("price_above_sma200", True)
+            _htf_rsi = float(feat.get("rsi", 50) or 50)
+            if _regime == "risk_off" and not _above_sma200:
+                _htf_trend = "bearish"
+            elif _regime == "risk_on" and _above_sma200:
+                _htf_trend = "bullish"
+            else:
+                _htf_trend = "neutral"
     except Exception:
         pass
 
-    # Get bias direction from score (cached per candle)
+    # Get bias direction: combine higher TF trend with 1m micro-trend
     _bias_dir = "neutral"
     try:
-        _, _comps, _, _bias_dir = scalp_score(df, p)
+        _, _comps, _, _micro_bias = scalp_score(df, p)
+        if _htf_trend == "bearish":
+            # Higher TF says DOWN → only short, regardless of 1m
+            _bias_dir = "short"
+            log.debug("scalper_htf_override", symbol=symbol, htf="bearish", micro=_micro_bias)
+        elif _htf_trend == "bullish":
+            # Higher TF says UP → only long
+            _bias_dir = "long"
+            log.debug("scalper_htf_override", symbol=symbol, htf="bullish", micro=_micro_bias)
+        else:
+            # Neutral HTF → use 1m micro-bias
+            _bias_dir = _micro_bias
     except Exception:
         pass
 
