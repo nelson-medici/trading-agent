@@ -210,6 +210,48 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     if p.get("_last_entry_candle") == sig.candle_ts:
         return "ya se operó esta vela"
 
+    # ── Order Flow confirmation ──
+    # Consulta el order book y datos de derivados para confirmar la señal
+    is_short = sig.extra and sig.extra.get("side") == "SHORT"
+    direction = "short" if is_short else "long"
+    try:
+        from src.scalper.orderflow import analyze_orderbook
+        ob = await store.db.rpc_or_select("", "") if False else None  # placeholder
+        # Fetch orderbook from market
+        ob_data = await _fetch_orderbook_safe(store, sess["symbol"])
+        if ob_data:
+            of_signal = analyze_orderbook(ob_data, direction=direction, price=bid)
+            if not of_signal.confirms and of_signal.strength < 0.3:
+                log.info("scalper_orderflow_reject", symbol=sess["symbol"],
+                         direction=direction, strength=of_signal.strength,
+                         details=of_signal.details)
+                return f"orderflow no confirma ({of_signal.details})"
+            log.info("scalper_orderflow_confirm", symbol=sess["symbol"],
+                     direction=direction, strength=round(of_signal.strength, 2),
+                     imbalance=round(of_signal.imbalance, 2))
+    except Exception as e:
+        log.debug("scalper_orderflow_skip", error=str(e))
+        # Orderflow es confirmación, no bloqueo — si falla, seguimos
+
+    # ── Market pulse (derivados) — solo para pares grandes ──
+    try:
+        major_pairs = {"BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT"}
+        if sess["symbol"] in major_pairs:
+            from src.data.binance_derivatives import get_market_pulse
+            pulse = await get_market_pulse(sess["symbol"])
+            if pulse["strength"] >= 40:
+                pulse_agrees = (pulse["bias"] == "bullish" and not is_short) or \
+                               (pulse["bias"] == "bearish" and is_short)
+                if not pulse_agrees:
+                    log.info("scalper_pulse_disagrees", symbol=sess["symbol"],
+                             pulse_bias=pulse["bias"], signal_direction=direction,
+                             strength=pulse["strength"])
+                    return f"derivados en contra: {pulse['details']}"
+                log.info("scalper_pulse_confirms", symbol=sess["symbol"],
+                         bias=pulse["bias"], strength=pulse["strength"])
+    except Exception as e:
+        log.debug("scalper_pulse_skip", error=str(e))
+
     notional = capital + min(st["realized_pnl_usd"], 0.0)  # las pérdidas achican el tamaño; las ganancias no lo agrandan
     if notional < MIN_NOTIONAL_USD:
         return "capital remanente por debajo del mínimo"
@@ -221,8 +263,22 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     })
     p["_last_entry_candle"] = sig.candle_ts
     st["trades_count"] += 1
-    log.info("scalper_entry", symbol=sess["symbol"], entry=sig.entry, stop=sig.stop, target=sig.target)
+    log.info("scalper_entry", symbol=sess["symbol"], entry=sig.entry, stop=sig.stop, target=sig.target,
+             direction=direction)
     return f"EN POSICIÓN · {sig.reason}"
+
+
+async def _fetch_orderbook_safe(store, symbol: str) -> dict | None:
+    """Fetch orderbook sin romper si no hay conexión."""
+    try:
+        from src.data.market_crypto import CryptoMarketData
+        md = CryptoMarketData()
+        try:
+            return await md.fetch_orderbook(symbol, limit=10)
+        finally:
+            await md.close()
+    except Exception:
+        return None
 
 
 async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
