@@ -369,6 +369,23 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
         log.warning("no_equity_for_pool", pool=pool_name)
         return
 
+    # ── Anticipatory signals for the entire pool ──
+    tf = pool_cfg.get("timeframe", "1h")
+    asset_class = pool_cfg.get("asset_class", "crypto")
+    btc_candles = None
+
+    if asset_class == "crypto":
+        try:
+            btc_rows = await db.select("ohlcv", filters={"symbol": "BTC/USDT", "timeframe": tf},
+                                        order_by="-ts", limit=200)
+            if btc_rows and len(btc_rows) > 30:
+                btc_candles = pd.DataFrame(btc_rows).sort_values("ts").reset_index(drop=True)
+                for c in ("open", "high", "low", "close", "volume"):
+                    if c in btc_candles.columns:
+                        btc_candles[c] = pd.to_numeric(btc_candles[c])
+        except Exception:
+            pass
+
     for symbol in universe:
         try:
             scores = await db.select(
@@ -385,11 +402,44 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
             features = await db.select("features", filters={"symbol": symbol}, order_by="-ts", limit=1)
             feat = features[0] if features else None
 
+            # ── Run anticipatory signals on this symbol's candles ──
+            anticipation_boost = 0.0
+            anticipation_detail = ""
+            try:
+                from src.scalper.anticipator import run_all_detectors, anticipation_score_boost
+                symbol_candles = await db.select("ohlcv", filters={"symbol": symbol, "timeframe": tf},
+                                                  order_by="-ts", limit=200)
+                if symbol_candles and len(symbol_candles) > 30:
+                    sym_df = pd.DataFrame(symbol_candles).sort_values("ts").reset_index(drop=True)
+                    for c in ("open", "high", "low", "close", "volume"):
+                        if c in sym_df.columns:
+                            sym_df[c] = pd.to_numeric(sym_df[c])
+                    btc_df_for_corr = btc_candles if symbol != "BTC/USDT" else None
+                    signals = run_all_detectors(sym_df, btc_df=btc_df_for_corr, timeframe=tf)
+                    if signals:
+                        anticipation_boost, anticipation_detail = anticipation_score_boost(signals)
+                        log.info("pool_anticipation", pool=pool_name, symbol=symbol,
+                                 boost=anticipation_boost, signals=[s.detail for s in signals])
+            except Exception as e:
+                log.debug("pool_anticipation_skip", symbol=symbol, error=str(e))
+
             # Determine action based on market regime + score
             regime = feat.get("regime", "neutral") if feat else "neutral"
             fg = int(feat.get("fear_greed", 50)) if feat else 50
             rsi = float(feat.get("rsi", 50)) if feat else 50
             price_above_sma200 = feat.get("price_above_sma200", True) if feat else True
+
+            # Anticipation can promote a symbol to CANDIDATE-like behavior
+            # even if the score alone wouldn't qualify it
+            effective_score = float(score["score_total"]) + anticipation_boost
+            original_state = score["state"]
+
+            # If anticipation boosted score significantly, treat as CANDIDATE
+            if original_state not in ("CANDIDATE", "AGGRESSIVE") and anticipation_boost >= 15:
+                log.info("anticipation_promotion", pool=pool_name, symbol=symbol,
+                         original_state=original_state, boost=anticipation_boost,
+                         effective_score=effective_score)
+                score = {**score, "state": "CANDIDATE", "score_total": effective_score}
 
             # Decide direction: LONG in bull, SHORT in bear, skip in neutral
             if score["state"] == "CANDIDATE":
@@ -504,17 +554,21 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 continue
 
             direction_label = "SHORT" if trade_action == "SELL" else "LONG"
+            justification = (
+                f"[{pool_name}] {direction_label} Score {score['score_total']:.1f} | "
+                f"Tech {score['score_technical']:.1f} ({score['indicators_aligned']} aligned) | "
+                f"Regime {regime} F&G {fg}"
+            )
+            if anticipation_boost > 0:
+                justification += f" | {anticipation_detail}"
+
             decision = {
                 "symbol": symbol,
                 "action": trade_action,
-                "score": score["score_total"],
+                "score": effective_score if anticipation_boost > 0 else score["score_total"],
                 "score_id": score["id"],
                 "pool": pool_name,
-                "justification": (
-                    f"[{pool_name}] {direction_label} Score {score['score_total']:.1f} | "
-                    f"Tech {score['score_technical']:.1f} ({score['indicators_aligned']} aligned) | "
-                    f"Regime {regime} F&G {fg}"
-                ),
+                "justification": justification,
                 "risks": [],
                 "stop_price": stop,
                 "target_price": target,

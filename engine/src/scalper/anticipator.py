@@ -1,9 +1,14 @@
 """
-Señales anticipatorias para el scalper.
+Señales anticipatorias — compartidas por TODAS las verticales.
 
 A diferencia de las señales de ENTRADA (que necesitan un micro-patrón en la vela actual),
 estas señales detectan CONDICIONES EN FORMACIÓN — patrones que predicen un movimiento
-inminente. Corren en paralelo y alimentan el score del detector.
+inminente. Corren en paralelo y alimentan el score de cada vertical.
+
+Funciona con cualquier timeframe:
+  - Scalper: velas de 1m/5m → detecta movimientos de minutos
+  - Tactical: velas de 1h/4h → detecta swings de días
+  - Core: velas de 1d/1w → detecta tendencias de semanas/meses
 
 Señales:
   1. Acumulación (squeeze): volumen sube + rango se comprime → breakout inminente
@@ -19,6 +24,22 @@ from src.scalper.indicators import prepare, ema, atr, adx
 
 log = structlog.get_logger()
 
+# Timeframe-specific thresholds
+# Higher timeframes need larger moves to be significant
+TF_CONFIG = {
+    # timeframe: (min_move_pct, squeeze_width_ratio, vol_min_ratio, ema_short, ema_long)
+    "1m":  (0.003, 0.80, 1.2, 9, 21),
+    "5m":  (0.005, 0.80, 1.2, 9, 21),
+    "15m": (0.008, 0.78, 1.3, 9, 21),
+    "1h":  (0.015, 0.75, 1.3, 9, 21),
+    "4h":  (0.025, 0.75, 1.4, 9, 21),
+    "1d":  (0.040, 0.70, 1.5, 10, 30),
+    "1w":  (0.080, 0.65, 1.5, 10, 30),
+}
+
+def _tf_config(timeframe: str) -> tuple:
+    return TF_CONFIG.get(timeframe, TF_CONFIG["1h"])
+
 
 @dataclass
 class AnticipationSignal:
@@ -30,7 +51,7 @@ class AnticipationSignal:
     urgency: float      # 0-1: qué tan pronto se espera el movimiento (1 = inminente)
 
 
-def detect_accumulation(df: pd.DataFrame) -> AnticipationSignal | None:
+def detect_accumulation(df: pd.DataFrame, timeframe: str = "1m") -> AnticipationSignal | None:
     """
     Squeeze / Acumulación: el rango se comprime mientras el volumen sube.
     Esto predice un breakout inminente — el mercado está acumulando energía.
@@ -51,6 +72,8 @@ def detect_accumulation(df: pd.DataFrame) -> AnticipationSignal | None:
     if len(bb_width) < 20:
         return None
 
+    _min_move, squeeze_threshold, vol_threshold, _ema_s, _ema_l = _tf_config(timeframe)
+
     # Compare current width vs recent average
     current_width = float(bb_width.iloc[-1])
     avg_width = float(bb_width.iloc[-20:].mean())
@@ -63,8 +86,8 @@ def detect_accumulation(df: pd.DataFrame) -> AnticipationSignal | None:
     vol_prior = float(volume.iloc[-20:-10].mean())
     vol_ratio = vol_recent / vol_prior if vol_prior > 0 else 1
 
-    # Squeeze = narrowing bands + rising volume
-    is_squeeze = width_ratio < 0.8 and vol_ratio > 1.2
+    # Squeeze = narrowing bands + rising volume (thresholds scale by timeframe)
+    is_squeeze = width_ratio < squeeze_threshold and vol_ratio > vol_threshold
 
     if not is_squeeze:
         return None
@@ -91,19 +114,19 @@ def detect_accumulation(df: pd.DataFrame) -> AnticipationSignal | None:
     )
 
 
-def detect_ema_crossover(df: pd.DataFrame) -> AnticipationSignal | None:
+def detect_ema_crossover(df: pd.DataFrame, timeframe: str = "1m") -> AnticipationSignal | None:
     """
-    EMA9/EMA21 crossover: detecta cruces recientes (últimas 3 velas).
-    Un golden cross (9 cruza arriba de 21) predice tendencia alcista temprana.
-    Un death cross predice bajista.
+    EMA crossover: detecta cruces recientes (últimas 3 velas).
+    Uses timeframe-appropriate EMA periods (9/21 for short, 10/30 for daily+).
     """
     d = prepare(df).iloc[:-1]
-    if len(d) < 30:
+    _min_move, _sq, _vol, ema_short, ema_long = _tf_config(timeframe)
+    if len(d) < ema_long * 2:
         return None
 
     close = d["close"]
-    e9 = ema(close, 9)
-    e21 = ema(close, 21)
+    e9 = ema(close, ema_short)
+    e21 = ema(close, ema_long)
 
     # Check for crossover in last 3 candles
     for i in range(-3, 0):
@@ -124,7 +147,7 @@ def detect_ema_crossover(df: pd.DataFrame) -> AnticipationSignal | None:
                 name="ema_cross",
                 strength=round(max(strength, 30), 1),
                 direction="long",
-                detail=f"Golden cross EMA9/21 (hace {candles_ago} velas, sep {separation:.1f}bps)",
+                detail=f"Golden cross EMA{ema_short}/{ema_long} (hace {candles_ago} velas, sep {separation:.1f}bps)",
                 urgency=round(max(urgency, 0.3), 2),
             )
 
@@ -139,7 +162,7 @@ def detect_ema_crossover(df: pd.DataFrame) -> AnticipationSignal | None:
                 name="ema_cross",
                 strength=round(max(strength, 30), 1),
                 direction="short",
-                detail=f"Death cross EMA9/21 (hace {candles_ago} velas, sep {separation:.1f}bps)",
+                detail=f"Death cross EMA{ema_short}/{ema_long} (hace {candles_ago} velas, sep {separation:.1f}bps)",
                 urgency=round(max(urgency, 0.3), 2),
             )
 
@@ -216,7 +239,7 @@ def detect_momentum_divergence(df: pd.DataFrame) -> AnticipationSignal | None:
     return None
 
 
-def detect_btc_lead(btc_df: pd.DataFrame, alt_df: pd.DataFrame) -> AnticipationSignal | None:
+def detect_btc_lead(btc_df: pd.DataFrame, alt_df: pd.DataFrame, timeframe: str = "1m") -> AnticipationSignal | None:
     """
     BTC como líder: si BTC acaba de romper (en las últimas 5 velas),
     los alts van a seguir. Entra en el alt ANTES de que se mueva.
@@ -233,8 +256,9 @@ def detect_btc_lead(btc_df: pd.DataFrame, alt_df: pd.DataFrame) -> AnticipationS
     btc_ret5 = (float(btc_close.iloc[-1]) - float(btc_close.iloc[-6])) / float(btc_close.iloc[-6])
     alt_ret5 = (float(alt_close.iloc[-1]) - float(alt_close.iloc[-6])) / float(alt_close.iloc[-6])
 
-    # BTC moved significantly (>0.3%) but alt hasn't followed yet (<0.1%)
-    btc_moved = abs(btc_ret5) > 0.003
+    # BTC moved significantly but alt hasn't followed yet
+    min_move, *_ = _tf_config(timeframe)
+    btc_moved = abs(btc_ret5) > min_move
     alt_lagging = abs(alt_ret5) < abs(btc_ret5) * 0.3  # alt moved less than 30% of BTC's move
 
     if not (btc_moved and alt_lagging):
@@ -255,15 +279,20 @@ def detect_btc_lead(btc_df: pd.DataFrame, alt_df: pd.DataFrame) -> AnticipationS
     )
 
 
-def run_all_detectors(df: pd.DataFrame, btc_df: pd.DataFrame | None = None) -> list[AnticipationSignal]:
-    """Run all anticipatory detectors on a symbol. Returns list of active signals."""
+def run_all_detectors(df: pd.DataFrame, btc_df: pd.DataFrame | None = None,
+                      timeframe: str = "1m") -> list[AnticipationSignal]:
+    """
+    Run all anticipatory detectors on a symbol.
+    Works with any timeframe — thresholds auto-adjust.
+    Returns list of active signals.
+    """
     signals = []
 
-    sig = detect_accumulation(df)
+    sig = detect_accumulation(df, timeframe=timeframe)
     if sig:
         signals.append(sig)
 
-    sig = detect_ema_crossover(df)
+    sig = detect_ema_crossover(df, timeframe=timeframe)
     if sig:
         signals.append(sig)
 
@@ -272,7 +301,7 @@ def run_all_detectors(df: pd.DataFrame, btc_df: pd.DataFrame | None = None) -> l
         signals.append(sig)
 
     if btc_df is not None:
-        sig = detect_btc_lead(btc_df, df)
+        sig = detect_btc_lead(btc_df, df, timeframe=timeframe)
         if sig:
             signals.append(sig)
 
