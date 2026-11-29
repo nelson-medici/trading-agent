@@ -120,6 +120,11 @@ async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datet
     if pnl_24h <= -float(auto["loss_limit_24h_usd"]):
         log.info("scalper_auto_skip", reason="loss_limit_24h", pnl=pnl_24h)
         return None
+    # Min gap between sessions
+    ended = [pd.to_datetime(s["ended_at"], utc=True).to_pydatetime() for s in recent if s.get("ended_at")]
+    if ended and (now - max(ended)).total_seconds() / 60 < float(auto["min_gap_min"]):
+        log.info("scalper_auto_skip", reason="min_gap")
+        return None
 
     # Sort candidates by score descending, launch up to `slots`
     sorted_cands = sorted(candidates, key=lambda c: c["score"], reverse=True)

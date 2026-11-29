@@ -233,7 +233,7 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
 
     # ── Order Flow confirmation ──
     # Consulta el order book y datos de derivados para confirmar la señal
-    is_short = sig.extra and sig.extra.get("side") == "SHORT"
+    is_short = sig.detail and sig.detail.get("side") == "SHORT"
     direction = "short" if is_short else "long"
     try:
         from src.scalper.orderflow import analyze_orderbook
