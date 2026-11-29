@@ -119,7 +119,12 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     reason, detail = None, ""
     unreal = 0.0
     if trade and have_data:
-        unreal = (bid - float(trade["entry_price"])) * float(trade["size_units"])
+        trade_entry = float(trade["entry_price"])
+        is_short_trade = float(trade["stop_price"]) > trade_entry  # stop above = short
+        if is_short_trade:
+            unreal = (trade_entry - bid) * float(trade["size_units"])
+        else:
+            unreal = (bid - trade_entry) * float(trade["size_units"])
     if sess.get("stop_requested"):
         reason, detail = "manual", "Detenida manualmente desde el portal."
     elif await store.kill_active():
@@ -224,30 +229,67 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
     entry = float(trade["entry_price"])
     stop = float(trade["stop_price"])
     target = float(trade["target_price"])
-    r = entry - float(trade["initial_stop"])
     opened = _dt(trade["opened_at"])
     be_moved = bool(trade["breakeven_moved"])
 
+    # Detect side from entry_reason or stop/target relationship
+    is_short = stop > entry  # SHORT: stop is ABOVE entry
+    r = abs(entry - float(trade["initial_stop"]))  # always positive
+
     def stop_label() -> str:
-        if stop <= float(trade["initial_stop"]) + 1e-12:
-            return "stop"
-        return "trailing_stop" if stop > entry * (1 + 2 * p["commission_per_side_pct"]) + 1e-12 else "breakeven_stop"
+        init_stop = float(trade["initial_stop"])
+        if is_short:
+            if stop >= init_stop - 1e-12:
+                return "stop"
+            return "trailing_stop" if stop < entry * (1 - 2 * p["commission_per_side_pct"]) - 1e-12 else "breakeven_stop"
+        else:
+            if stop <= init_stop + 1e-12:
+                return "stop"
+            return "trailing_stop" if stop > entry * (1 + 2 * p["commission_per_side_pct"]) + 1e-12 else "breakeven_stop"
 
-    # Mechas entre ticks: velas que empezaron después de la entrada
     after = df[df["ts"] >= pd.Timestamp(opened).ceil("min")]
-    if len(after) and float(after["low"].min()) <= stop:
-        return await _close_trade(store, sess, trade, stop if bid >= stop else bid, stop_label(), st, p, now)
-    if bid <= stop:
-        return await _close_trade(store, sess, trade, bid, stop_label(), st, p, now)
-    if bid >= target or (len(after) and float(after["high"].max()) >= target):
-        return await _close_trade(store, sess, trade, target, "target", st, p, now)
 
-    hw = max(float(trade["high_water"]), bid, float(after["high"].max()) if len(after) else bid)
-    if not be_moved and hw >= entry + p["breakeven_at_r"] * r:
-        stop = max(stop, entry * (1 + 2 * p["commission_per_side_pct"]))
-        be_moved = True
-    if hw >= entry + p["trail_at_r"] * r:
-        stop = max(stop, hw - r)
+    if is_short:
+        # SHORT: lose when price goes UP (bid >= stop), win when price goes DOWN (bid <= target)
+        if len(after) and float(after["high"].max()) >= stop:
+            return await _close_trade(store, sess, trade, stop, stop_label(), st, p, now, is_short=True)
+        if bid >= stop:
+            return await _close_trade(store, sess, trade, bid, stop_label(), st, p, now, is_short=True)
+        if bid <= target or (len(after) and float(after["low"].min()) <= target):
+            return await _close_trade(store, sess, trade, target, "target", st, p, now, is_short=True)
+
+        # Track low water (best price for short = lowest)
+        lw = min(float(trade.get("high_water", entry)), bid, float(after["low"].min()) if len(after) else bid)
+        if not be_moved and entry - lw >= p["breakeven_at_r"] * r:
+            stop = min(stop, entry * (1 - 2 * p["commission_per_side_pct"]))
+            be_moved = True
+        if entry - lw >= p["trail_at_r"] * r:
+            stop = min(stop, lw + r)
+
+        held_min = (now - opened).total_seconds() / 60
+        if held_min >= p["time_stop_min"] and bid > entry - p["time_stop_min_r"] * r:
+            return await _close_trade(store, sess, trade, bid, "time_stop", st, p, now, is_short=True)
+
+        upd = {"stop_price": stop, "high_water": lw, "last_price": bid, "breakeven_moved": be_moved}
+        await store.update_trade(trade["id"], upd)
+        st["last_note"] = f"SHORT · stop {stop:.6g} · target {target:.6g}"
+        return {**trade, **upd}
+
+    else:
+        # LONG (original logic)
+        if len(after) and float(after["low"].min()) <= stop:
+            return await _close_trade(store, sess, trade, stop if bid >= stop else bid, stop_label(), st, p, now)
+        if bid <= stop:
+            return await _close_trade(store, sess, trade, bid, stop_label(), st, p, now)
+        if bid >= target or (len(after) and float(after["high"].max()) >= target):
+            return await _close_trade(store, sess, trade, target, "target", st, p, now)
+
+        hw = max(float(trade["high_water"]), bid, float(after["high"].max()) if len(after) else bid)
+        if not be_moved and hw >= entry + p["breakeven_at_r"] * r:
+            stop = max(stop, entry * (1 + 2 * p["commission_per_side_pct"]))
+            be_moved = True
+        if hw >= entry + p["trail_at_r"] * r:
+            stop = max(stop, hw - r)
 
     held_min = (now - opened).total_seconds() / 60
     if held_min >= p["time_stop_min"] and bid < entry + p["time_stop_min_r"] * r:
@@ -259,12 +301,16 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
     return {**trade, **upd}
 
 
-async def _close_trade(store, sess, trade, exit_price, reason, st, p, now) -> None:
+async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_short: bool = False) -> None:
     entry = float(trade["entry_price"])
     size = float(trade["size_units"])
     commission = p["commission_per_side_pct"] * size * (entry + exit_price)
-    pnl = (exit_price - entry) * size - commission
-    pnl_pct = (exit_price - entry) / entry
+    if is_short:
+        pnl = (entry - exit_price) * size - commission  # SHORT: profit when price drops
+        pnl_pct = (entry - exit_price) / entry
+    else:
+        pnl = (exit_price - entry) * size - commission  # LONG: profit when price rises
+        pnl_pct = (exit_price - entry) / entry
     opened = _dt(trade["opened_at"])
 
     await store.update_trade(trade["id"], {
@@ -272,7 +318,7 @@ async def _close_trade(store, sess, trade, exit_price, reason, st, p, now) -> No
         "pnl_usd": pnl, "pnl_pct": pnl_pct, "commission_usd": commission, "last_price": exit_price,
     })
     await store.insert_ledger_trade({
-        "symbol": trade["symbol"], "side": "LONG", "size_units": size, "entry_price": entry,
+        "symbol": trade["symbol"], "side": "SHORT" if is_short else "LONG", "size_units": size, "entry_price": entry,
         "exit_price": exit_price, "entry_at": trade["opened_at"], "exit_at": _iso(now),
         "pnl_usd": pnl, "pnl_pct": pnl_pct, "commission_usd": commission, "exit_reason": reason,
         "hold_hours": (now - opened).total_seconds() / 3600,

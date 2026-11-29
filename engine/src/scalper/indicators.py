@@ -58,6 +58,10 @@ DEFAULTS = {
         [7, 9],     # Apertura europea (07:00-09:00 UTC)
     ],
     "enforce_windows": True,  # si False, opera a cualquier hora
+    # Shorts
+    "allow_short": True,            # habilitar SHORT en mercados bajistas
+    "short_rsi_overbought": 75,     # RSI overbought para short reversal
+    "short_target_rr": 2.0,        # R:R para shorts
 }
 
 
@@ -268,8 +272,133 @@ def entry_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | None =
     target = entry * (1 + risk_pct * p["target_rr"])
     return EntrySignal(True, f"ruptura de {n} velas con volumen {vol / avg_vol:.1f}×", ts, entry, stop, target, risk_pct, {
         "level": level, "atr_pct": atr_pct, "vol_ratio": vol / avg_vol, "vwap": vwap, "spread": spread,
-        "mode": "momentum",
+        "mode": "momentum", "side": "LONG",
     })
+
+
+def short_breakdown_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | None = None) -> EntrySignal:
+    """
+    Señal de SHORT: breakdown debajo del mínimo de N velas con volumen.
+    Mirror exacto de entry_signal pero para ventas en corto.
+    """
+    p = merged_params(params)
+    if not p.get("allow_short", False):
+        return EntrySignal(False, "shorts deshabilitados")
+
+    d = prepare(df).iloc[:-1]
+    n = int(p["breakout_lookback"])
+    if len(d) < max(n + 2, 60):
+        return EntrySignal(False, "datos insuficientes")
+    if bid <= 0 or ask <= 0:
+        return EntrySignal(False, "sin cotización")
+
+    sig = d.iloc[-1]
+    prev = d.iloc[-1 - n:-1]
+    close = float(sig["close"])
+    ts = sig["ts"].isoformat()
+
+    a = float(atr(d).iloc[-1])
+    atr_pct = a / close if close > 0 else 0.0
+    if atr_pct < p["min_atr_pct"]:
+        return EntrySignal(False, f"ATR {atr_pct * 100:.3f}% muy bajo", ts)
+
+    # Breakdown: close below the minimum of last N candles
+    level = float(prev["low"].min())
+    if close >= level:
+        return EntrySignal(False, f"sin breakdown: cierre {close:.6g} ≥ mín {n} velas {level:.6g}", ts)
+
+    avg_vol = float(d["volume"].iloc[-21:-1].mean())
+    vol = float(sig["volume"])
+    if avg_vol <= 0 or vol < p["volume_mult"] * avg_vol:
+        ratio = vol / avg_vol if avg_vol > 0 else 0
+        return EntrySignal(False, f"breakdown sin volumen ({ratio:.1f}× < {p['volume_mult']}×)", ts)
+
+    e9 = float(ema(d["close"], 9).iloc[-1])
+    e21 = float(ema(d["close"], 21).iloc[-1])
+    if not (e9 < e21):
+        return EntrySignal(False, "EMA9 ≥ EMA21: micro-tendencia no acompaña el short", ts)
+
+    w = d.iloc[-120:]
+    tp = (w["high"] + w["low"] + w["close"]) / 3
+    vwap = float((tp * w["volume"]).sum() / w["volume"].sum()) if float(w["volume"].sum()) > 0 else close
+    if close > vwap:
+        return EntrySignal(False, "precio por encima del VWAP: no shortear contra flujo", ts)
+
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid
+    if spread > p["max_spread_pct"]:
+        return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
+
+    risk_pct = float(min(max(p["risk_atr_mult"] * atr_pct, p["min_risk_pct"]), p["max_risk_pct"]))
+    entry = bid  # short sells at bid
+    stop = entry * (1 + risk_pct)  # stop ABOVE entry
+    target = entry * (1 - risk_pct * p.get("short_target_rr", p["target_rr"]))  # target BELOW
+    return EntrySignal(True, f"SHORT breakdown de {n} velas con volumen {vol / avg_vol:.1f}×", ts, entry, stop, target, risk_pct, {
+        "level": level, "atr_pct": atr_pct, "vol_ratio": vol / avg_vol, "vwap": vwap, "spread": spread,
+        "mode": "momentum_short", "side": "SHORT",
+    })
+
+
+def short_rsi_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | None = None) -> EntrySignal:
+    """
+    Señal de SHORT por RSI overbought: RSI cruza debajo de 75 tras estar arriba.
+    """
+    p = merged_params(params)
+    if not p.get("allow_short", False):
+        return EntrySignal(False, "shorts deshabilitados")
+
+    d = prepare(df).iloc[:-1]
+    period = int(p["rsi_period"])
+    if len(d) < max(period + 5, 60):
+        return EntrySignal(False, "datos insuficientes para RSI short")
+    if bid <= 0 or ask <= 0:
+        return EntrySignal(False, "sin cotización")
+
+    close = d["close"]
+    rsi = _rsi(close, period)
+    rsi_now = float(rsi.iloc[-1])
+    rsi_prev = float(rsi.iloc[-2])
+    rsi_prev2 = float(rsi.iloc[-3]) if len(rsi) > 2 else rsi_prev
+    ts = d["ts"].iloc[-1].isoformat()
+
+    a = float(atr(d).iloc[-1])
+    last_close = float(close.iloc[-1])
+    atr_pct = a / last_close if last_close > 0 else 0
+
+    if atr_pct < p["min_atr_pct"]:
+        return EntrySignal(False, f"ATR {atr_pct * 100:.3f}% muy bajo para RSI short", ts)
+
+    overbought = float(p.get("short_rsi_overbought", 75))
+    crossed_down = (rsi_prev >= overbought or rsi_prev2 >= overbought) and rsi_now < overbought
+
+    if not crossed_down:
+        return EntrySignal(False, f"RSI({period}) = {rsi_now:.1f}, sin cruce de sobrecompra", ts)
+
+    # Trend filter: EMA20 — only short if price is approaching or below
+    e20 = float(ema(close, 20).iloc[-1])
+    if last_close > e20 + a * 1.5:
+        return EntrySignal(False, "RSI cruzó pero precio muy arriba de EMA20 (tendencia fuerte)", ts)
+
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid
+    if spread > p["max_spread_pct"]:
+        return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
+
+    # Stop: above the recent high (last 5 candles)
+    recent_high = float(d["high"].iloc[-5:].max())
+    risk_pct = float(min(max((recent_high - bid) / bid, p["min_risk_pct"]), p["max_risk_pct"]))
+
+    entry = bid
+    stop = recent_high
+    rr = float(p.get("short_target_rr", 2.0))
+    target = entry - (stop - entry) * rr
+
+    return EntrySignal(True, f"SHORT RSI({period}) cruce sobrecompra {rsi_prev:.0f}→{rsi_now:.0f}", ts,
+                       entry, stop, target, risk_pct, {
+                           "rsi_now": rsi_now, "rsi_prev": rsi_prev, "ema20": e20,
+                           "recent_high": recent_high, "spread": spread,
+                           "mode": "rsi_short", "side": "SHORT",
+                       })
 
 
 # ------------------------------------------------------------------
@@ -419,33 +548,55 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
                   params: dict | None = None, force_mode: str | None = None,
                   fear_greed: int | None = None) -> EntrySignal:
     """
-    Punto de entrada unificado del scalper: selecciona modo y llama
-    a la señal correspondiente.
+    Punto de entrada unificado del scalper: selecciona modo, intenta LONG y SHORT.
 
-    Mode "both": tries RSI first (safer in fear markets), falls back
-    to momentum if RSI has no signal. Momentum in fear markets uses
-    tighter risk (reduced target_rr).
+    Prioridad:
+    1. Señal LONG (si el mercado favorece)
+    2. Señal SHORT (si el mercado es bajista y allow_short=true)
+
+    Mode "both": tries RSI first, then momentum, then shorts.
     """
     p = merged_params(params)
     mode = force_mode or select_scalper_mode(df, p, fear_greed=fear_greed)
+    allow_short = p.get("allow_short", False)
 
+    # Try LONG signals first
+    long_sig = None
     if mode == "both":
-        # Try RSI first
         rsi_sig = rsi_entry_signal(df, bid, ask, p)
         if rsi_sig.ok:
             return rsi_sig
-        # Fall back to momentum but with reduced target (more conservative in fear)
         p_conservative = {**p, "target_rr": max(1.5, p.get("target_rr", 2) * 0.75)}
         mom_sig = entry_signal(df, bid, ask, p_conservative)
         if mom_sig.ok:
-            # Tag it so we know it was a fear-market momentum entry
-            mom_sig = EntrySignal(
+            return EntrySignal(
                 True, f"[fear-momentum] {mom_sig.reason}", mom_sig.candle_ts,
                 mom_sig.entry, mom_sig.stop, mom_sig.target, mom_sig.risk_pct,
-                {**(mom_sig.extra or {}), "mode": "fear_momentum"},
+                {**(mom_sig.extra or {}), "mode": "fear_momentum", "side": "LONG"},
             )
-        return mom_sig
+        long_sig = mom_sig  # save for comparison
     elif mode == "rsi":
-        return rsi_entry_signal(df, bid, ask, p)
+        long_sig = rsi_entry_signal(df, bid, ask, p)
+        if long_sig.ok:
+            return long_sig
     else:
-        return entry_signal(df, bid, ask, p)
+        long_sig = entry_signal(df, bid, ask, p)
+        if long_sig.ok:
+            return long_sig
+
+    # No LONG signal — try SHORT if allowed
+    if allow_short:
+        # Try short breakdown (momentum down)
+        short_mom = short_breakdown_signal(df, bid, ask, p)
+        if short_mom.ok:
+            return short_mom
+
+        # Try short RSI overbought reversal
+        short_rsi = short_rsi_signal(df, bid, ask, p)
+        if short_rsi.ok:
+            return short_rsi
+
+        # Return the best rejection reason from shorts
+        return short_mom if "sin breakdown" not in (short_mom.reason or "") else (long_sig or short_mom)
+
+    return long_sig or EntrySignal(False, "sin señal LONG ni SHORT")
