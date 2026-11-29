@@ -168,6 +168,124 @@ async def _check_trigger(db, trigger: dict, now: datetime) -> None:
         })
         return
 
+    # ══════════════════════════════════════════════════════════
+    # MARKET QUALITY FILTERS — only trade in favorable conditions
+    # ══════════════════════════════════════════════════════════
+    try:
+        # A. Regime + Fear & Greed filter
+        features_rows = await db.select(
+            "features", ["fear_greed", "regime", "rsi", "adx"],
+            {"symbol": "BTC/USDT"}, order_by="-ts", limit=1
+        )
+        if features_rows:
+            fg = int(features_rows[0].get("fear_greed", 50))
+            regime = features_rows[0].get("regime", "neutral")
+            btc_rsi = float(features_rows[0].get("rsi", 50))
+
+            # Block LONG trades when market is extremely fearful + risk_off
+            is_long = action in ("BUY", "LONG")
+            if is_long and fg < 15 and regime == "risk_off":
+                block_msg = f"Mercado en MIEDO EXTREMO (F&G={fg}, régimen={regime}, BTC RSI={btc_rsi:.0f})"
+                await db.update("pattern_triggers",
+                    {"status": "triggered", "triggered_at": _utc_now_iso(),
+                     "trigger_detail": f"{detail} — NO EJECUTADO: {block_msg}"},
+                    {"id": trigger_id})
+                await db.insert("alerts", {
+                    "level": "warn", "category": "pattern",
+                    "title": f"[patrón] {trigger['pattern_name']} bloqueado por mercado · {symbol}",
+                    "message": block_msg,
+                    "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+                })
+                log.info("trigger_blocked_market_fear", symbol=symbol, fg=fg, regime=regime)
+                return
+
+        # B. Volume confirmation filter — require ≥1.5× avg volume for execution
+        vol_ratio_val = last_volume / avg_vol if avg_vol > 0 else 1
+        min_vol_ratio = 1.5  # Minimum volume to confirm conviction
+        # Exempt RSI-based triggers from strict volume (they have their own confirmation)
+        is_rsi_trigger = trigger_type.startswith("rsi_cross")
+        if not is_rsi_trigger and vol_ratio_val < min_vol_ratio:
+            block_msg = f"Volumen insuficiente: {vol_ratio_val:.1f}× (mínimo {min_vol_ratio}×)"
+            await db.update("pattern_triggers",
+                {"status": "triggered", "triggered_at": _utc_now_iso(),
+                 "trigger_detail": f"{detail} — NO EJECUTADO: {block_msg}"},
+                {"id": trigger_id})
+            await db.insert("alerts", {
+                "level": "info", "category": "pattern",
+                "title": f"[patrón] {trigger['pattern_name']} sin volumen · {symbol}",
+                "message": block_msg,
+                "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+            })
+            log.info("trigger_blocked_low_volume", symbol=symbol, vol_ratio=round(vol_ratio_val, 1))
+            return
+
+        # C. Cooldown per symbol — no re-entry within 4 hours of a recent trade
+        recent_trades = await db.rpc_or_select(
+            "trades", ["symbol", "entry_at"],
+            f"symbol=eq.{symbol}&entry_at=gt.{(now - pd.Timedelta(hours=4)).isoformat()}"
+        ) if hasattr(db, 'rpc_or_select') else []
+        # Fallback: direct SQL check
+        if not recent_trades:
+            try:
+                from src.core.db import get_db
+                _db = get_db()
+                # Try a raw query approach
+                import asyncpg
+            except Exception:
+                pass
+            # Simple cooldown check via select with time filter
+            try:
+                all_recent = await db.select("trades", ["symbol", "entry_at"], {"symbol": symbol})
+                cooldown_cutoff = (now - pd.Timedelta(hours=4))
+                recent_trades = [
+                    t for t in (all_recent or [])
+                    if pd.to_datetime(t["entry_at"], utc=True).to_pydatetime() > cooldown_cutoff
+                ]
+            except Exception:
+                recent_trades = []
+
+        if recent_trades:
+            block_msg = f"Cooldown activo: {len(recent_trades)} trade(s) en {symbol} en las últimas 4h"
+            await db.update("pattern_triggers",
+                {"status": "triggered", "triggered_at": _utc_now_iso(),
+                 "trigger_detail": f"{detail} — NO EJECUTADO: {block_msg}"},
+                {"id": trigger_id})
+            await db.insert("alerts", {
+                "level": "info", "category": "pattern",
+                "title": f"[patrón] {trigger['pattern_name']} en cooldown · {symbol}",
+                "message": block_msg,
+                "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+            })
+            log.info("trigger_blocked_cooldown", symbol=symbol, recent_count=len(recent_trades))
+            return
+
+        # D. RSI Sobreventa requires extra confirmation in bear markets
+        if trigger["pattern_name"] == "RSI Sobreventa" and features_rows:
+            fg = int(features_rows[0].get("fear_greed", 50))
+            if fg < 25:
+                # In fear markets, RSI oversold bounces fail most of the time
+                # Require volume confirmation AND RSI must bounce significantly
+                rsi_now = _rsi(closes, 14)
+                if rsi_now < 35:
+                    block_msg = f"RSI Sobreventa en mercado bajista (F&G={fg}): RSI={rsi_now:.0f} no rebotó lo suficiente (mín 35)"
+                    await db.update("pattern_triggers",
+                        {"status": "triggered", "triggered_at": _utc_now_iso(),
+                         "trigger_detail": f"{detail} — NO EJECUTADO: {block_msg}"},
+                        {"id": trigger_id})
+                    await db.insert("alerts", {
+                        "level": "info", "category": "pattern",
+                        "title": f"[patrón] RSI Sobreventa débil · {symbol}",
+                        "message": block_msg,
+                        "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+                    })
+                    log.info("trigger_blocked_weak_rsi_bounce", symbol=symbol, rsi=round(rsi_now, 1), fg=fg)
+                    return
+
+    except Exception as e:
+        log.error("trigger_market_filter_error", error=str(e))
+        # On filter error, default to NOT executing (conservative)
+        return
+
     # Safety checks before executing
     try:
         # 1. Check open positions limit

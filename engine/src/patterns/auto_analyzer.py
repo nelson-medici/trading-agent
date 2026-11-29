@@ -227,10 +227,29 @@ async def _analyze_symbol(db, symbol: str, timeframe: str, pool: str,
     # ——————————————————————————————————————————
     # 2. RSI EXTREMOS
     # ——————————————————————————————————————————
-    if rsi_val < 25 and (symbol, "RSI Sobreventa") not in active_set:
-        await _create_trigger(db, symbol, timeframe, "RSI Sobreventa", "bullish",
+    # RSI Sobreventa: solo alerta en mercados bajistas (F&G < 25)
+    # En bear markets, RSI oversold bounces fallan ~80% de las veces
+    if rsi_val < 20 and (symbol, "RSI Sobreventa") not in active_set:
+        # Determine if we should auto-execute or just alert
+        try:
+            fg_rows = await db.select("features", ["fear_greed", "regime"],
+                                       {"symbol": "BTC/USDT"}, order_by="-ts", limit=1)
+            fg_val = int(fg_rows[0].get("fear_greed", 50)) if fg_rows else 50
+            regime_val = fg_rows[0].get("regime", "neutral") if fg_rows else "neutral"
+        except Exception:
+            fg_val, regime_val = 50, "neutral"
+
+        # Only auto-execute RSI Sobreventa when market is NOT in extreme fear
+        rsi_action = "ALERT_ONLY" if (fg_val < 25 or regime_val == "risk_off") else "bullish"
+        rsi_bias = "bullish"
+        if rsi_action == "ALERT_ONLY":
+            log.info("rsi_sobreventa_alert_only", symbol=symbol, fg=fg_val, regime=regime_val,
+                     reason="bear market — RSI oversold bounces unreliable")
+
+        await _create_trigger(db, symbol, timeframe, "RSI Sobreventa", rsi_bias,
                               "RSI cruza arriba de 30 para confirmar reversión",
-                              "rsi_cross_above", None, 30, pool, atr_val, htf_bias=htf_bias)
+                              "rsi_cross_above", None, 30, pool, atr_val, htf_bias=htf_bias,
+                              force_action=rsi_action if rsi_action == "ALERT_ONLY" else None)
         active_set.add((symbol, "RSI Sobreventa"))
         created += 1
 
@@ -477,7 +496,8 @@ async def _create_trigger(db, symbol: str, timeframe: str, pattern_name: str,
                           trigger_price: float | None, trigger_rsi: float | None,
                           pool: str, atr_val: float,
                           stop_mult: float = 2.0, target_mult: float = 4.0,
-                          htf_bias: str = "neutral") -> None:
+                          htf_bias: str = "neutral",
+                          force_action: str | None = None) -> None:
     """Inserta un trigger en la DB con expiración de 24h.
     Multi-timeframe filter: no crea trigger si el bias contradice el HTF."""
 
@@ -501,7 +521,7 @@ async def _create_trigger(db, symbol: str, timeframe: str, pattern_name: str,
         "trigger_price": trigger_price,
         "trigger_rsi": trigger_rsi,
         "require_volume": True,
-        "action": "BUY" if bias == "bullish" else "ALERT_ONLY",
+        "action": force_action if force_action else ("BUY" if bias == "bullish" else "ALERT_ONLY"),
         "pool": pool,
         "max_capital_usd": 25,
         "stop_atr_mult": stop_mult,
