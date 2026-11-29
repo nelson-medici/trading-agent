@@ -220,7 +220,12 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     except Exception:
         pass
 
-    sig = scalper_entry(df, bid, ask, p, fear_greed=_fg, bias_direction=_bias_dir)
+    # If scalp score is high (≥85), relax entry conditions
+    _score = st.get("last_score")
+    _high_confidence = _score is not None and float(_score) >= 85
+
+    sig = scalper_entry(df, bid, ask, p, fear_greed=_fg, bias_direction=_bias_dir,
+                        high_confidence=_high_confidence)
     if not sig.ok:
         return sig.reason
     if p.get("_last_entry_candle") == sig.candle_ts:

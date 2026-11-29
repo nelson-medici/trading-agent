@@ -484,9 +484,13 @@ def vwap_bounce_signal(df: pd.DataFrame, bid: float, ask: float,
     if spread > p["max_spread_pct"]:
         return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
 
+    # Relaxed thresholds when high_confidence (score ≥85)
+    vwap_vol_min = p.get("_vwap_vol_ratio", 1.2)
+    vwap_dist_max = p.get("_vwap_dist_pct", 0.001)
+
     if direction == "long":
         # LONG bounce: precio cerca o debajo del VWAP, última vela bullish, con volumen
-        if dist_to_vwap > 0.001:  # precio >0.1% arriba del VWAP
+        if dist_to_vwap > vwap_dist_max:
             return EntrySignal(False, f"precio {dist_to_vwap*100:.2f}% arriba del VWAP — sin rebote", ts)
 
         # La vela actual debe ser alcista (rebote)
@@ -497,8 +501,8 @@ def vwap_bounce_signal(df: pd.DataFrame, bid: float, ask: float,
 
         if not (touched_vwap and is_bounce):
             return EntrySignal(False, f"sin rebote del VWAP ({vwap:.6g})", ts)
-        if vol_ratio < 1.2:
-            return EntrySignal(False, f"rebote sin volumen ({vol_ratio:.1f}× < 1.2×)", ts)
+        if vol_ratio < vwap_vol_min:
+            return EntrySignal(False, f"rebote sin volumen ({vol_ratio:.1f}× < {vwap_vol_min}×)", ts)
 
         entry = ask
         stop = min(float(low.iloc[-3:].min()), vwap) - a * 0.3
@@ -515,7 +519,7 @@ def vwap_bounce_signal(df: pd.DataFrame, bid: float, ask: float,
     else:  # SHORT bounce
         if not p.get("allow_short", False):
             return EntrySignal(False, "shorts deshabilitados")
-        if dist_to_vwap < -0.001:  # precio >0.1% debajo del VWAP
+        if dist_to_vwap < -vwap_dist_max:
             return EntrySignal(False, f"precio {abs(dist_to_vwap)*100:.2f}% debajo del VWAP — sin rechazo", ts)
 
         is_rejection = float(d["close"].iloc[-1]) < float(d["open"].iloc[-1])
@@ -524,8 +528,8 @@ def vwap_bounce_signal(df: pd.DataFrame, bid: float, ask: float,
 
         if not (touched_vwap and is_rejection):
             return EntrySignal(False, f"sin rechazo del VWAP ({vwap:.6g})", ts)
-        if vol_ratio < 1.2:
-            return EntrySignal(False, f"rechazo sin volumen ({vol_ratio:.1f}× < 1.2×)", ts)
+        if vol_ratio < vwap_vol_min:
+            return EntrySignal(False, f"rechazo sin volumen ({vol_ratio:.1f}× < {vwap_vol_min}×)", ts)
 
         entry = bid
         stop = max(float(high.iloc[-3:].max()), vwap) + a * 0.3
@@ -595,6 +599,10 @@ def bollinger_scalp_signal(df: pd.DataFrame, bid: float, ask: float,
     last_vol = float(d["volume"].iloc[-1])
     vol_ratio = last_vol / avg_vol if avg_vol > 0 else 1
 
+    # Relaxed thresholds when high_confidence
+    bb_rsi_long = p.get("_bb_rsi_long", 35)
+    bb_rsi_short = p.get("_bb_rsi_short", 65)
+
     if direction == "long":
         # Precio tocó o cruzó la banda inferior Y está rebotando
         prev_low = float(d["low"].iloc[-2])
@@ -603,8 +611,8 @@ def bollinger_scalp_signal(df: pd.DataFrame, bid: float, ask: float,
 
         if not touched_lower:
             return EntrySignal(False, f"precio no tocó banda inferior ({bb_lower:.6g})", ts)
-        if rsi_val > 35:
-            return EntrySignal(False, f"RSI {rsi_val:.0f} > 35 — sin sobreventa", ts)
+        if rsi_val > bb_rsi_long:
+            return EntrySignal(False, f"RSI {rsi_val:.0f} > {bb_rsi_long:.0f} — sin sobreventa", ts)
         if not is_bounce:
             return EntrySignal(False, "sin rebote (vela no es alcista)", ts)
 
@@ -634,8 +642,8 @@ def bollinger_scalp_signal(df: pd.DataFrame, bid: float, ask: float,
 
         if not touched_upper:
             return EntrySignal(False, f"precio no tocó banda superior ({bb_upper:.6g})", ts)
-        if rsi_val < 65:
-            return EntrySignal(False, f"RSI {rsi_val:.0f} < 65 — sin sobrecompra", ts)
+        if rsi_val < bb_rsi_short:
+            return EntrySignal(False, f"RSI {rsi_val:.0f} < {bb_rsi_short:.0f} — sin sobrecompra", ts)
         if not is_rejection:
             return EntrySignal(False, "sin rechazo (vela no es bajista)", ts)
 
@@ -801,7 +809,8 @@ def select_scalper_mode(df: pd.DataFrame, params: dict | None = None,
 def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
                   params: dict | None = None, force_mode: str | None = None,
                   fear_greed: int | None = None,
-                  bias_direction: str = "neutral") -> EntrySignal:
+                  bias_direction: str = "neutral",
+                  high_confidence: bool = False) -> EntrySignal:
     """
     Punto de entrada unificado del scalper: selecciona modo, intenta la
     dirección del bias PRIMERO.
@@ -816,6 +825,17 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
     p = merged_params(params)
     mode = force_mode or select_scalper_mode(df, p, fear_greed=fear_greed)
     allow_short = p.get("allow_short", False)
+
+    # When score ≥85, relax entry thresholds to catch more opportunities
+    if high_confidence:
+        p = dict(p)  # copy to avoid mutating
+        p["volume_mult"] = max(p["volume_mult"] * 0.7, 1.0)      # 1.5→1.05 or 1.2→1.0
+        p["max_chase_pct"] = p["max_chase_pct"] * 1.5             # allow more chase
+        p["max_extension_atr"] = p["max_extension_atr"] * 1.3     # allow more extension
+        p["_vwap_vol_ratio"] = 0.8                                # VWAP bounce: 1.2→0.8
+        p["_bb_rsi_long"] = 40                                    # Bollinger: RSI<35→RSI<40
+        p["_bb_rsi_short"] = 60                                   # Bollinger: RSI>65→RSI>60
+        p["_vwap_dist_pct"] = 0.002                               # VWAP distance: 0.1%→0.2%
 
     def _try_longs() -> EntrySignal | None:
         # 1. VWAP bounce (highest probability)
