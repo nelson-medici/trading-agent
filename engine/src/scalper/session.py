@@ -131,8 +131,9 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
         reason, detail = "kill_switch", "Kill switch activado durante la sesión."
     elif now >= _dt(sess["ends_at"]):
         reason, detail = "time_expired", "Se cumplió la duración de la sesión."
-    elif have_data and (fc := flash_crash(df, p["flash_crash_pct"])) is not None:
-        reason, detail = "flash_crash", f"Caída de {fc * 100:.2f}% en 5 min: se sale para no operar en pánico."
+    elif have_data and not p.get("allow_short", False) and (fc := flash_crash(df, p["flash_crash_pct"])) is not None:
+        # Only kill session on flash crash if we CAN'T short — otherwise it's an opportunity
+        reason, detail = "flash_crash", f"Caída de {fc * 100:.2f}% en 5 min: se sale (shorts no habilitados)."
     elif st["realized_pnl_usd"] + unreal <= -p["max_session_loss_pct"] * capital:
         reason = "loss_limit"
         detail = f"Pérdida de sesión ${st['realized_pnl_usd'] + unreal:.2f} alcanzó el límite ({p['max_session_loss_pct'] * 100:.1f}% del capital)."
@@ -149,7 +150,7 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     if not reason and not trade and have_data:
         last_closed = df["ts"].iloc[-2].isoformat() if len(df) > 1 else ""
         if p.get("_regime_candle") != last_closed:
-            score, _, note = scalp_score(df, p)
+            score, _, note, _bias = scalp_score(df, p)
             st["last_score"] = score
             st["low_score_streak"] = st["low_score_streak"] + 1 if score < p["min_regime_score"] else 0
             p["_regime_candle"] = last_closed
@@ -194,7 +195,7 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     if not active:
         return window_reason
 
-    # Read fear & greed for mode selection
+    # Read fear & greed + compute bias direction for mode selection
     _fg = None
     try:
         from src.core.db import get_db
@@ -204,7 +205,14 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     except Exception:
         pass
 
-    sig = scalper_entry(df, bid, ask, p, fear_greed=_fg)
+    # Get bias direction from score (cached per candle)
+    _bias_dir = "neutral"
+    try:
+        _, _comps, _, _bias_dir = scalp_score(df, p)
+    except Exception:
+        pass
+
+    sig = scalper_entry(df, bid, ask, p, fear_greed=_fg, bias_direction=_bias_dir)
     if not sig.ok:
         return sig.reason
     if p.get("_last_entry_candle") == sig.candle_ts:

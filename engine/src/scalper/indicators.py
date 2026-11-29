@@ -12,7 +12,7 @@ import pandas as pd
 
 DEFAULTS = {
     # Entrada (modo momentum breakout)
-    "breakout_lookback": 15,
+    "breakout_lookback": 10,
     "volume_mult": 1.5,
     "max_spread_pct": 0.0005,
     "max_chase_pct": 0.0015,        # no perseguir si el ask ya se alejó del cierre de ruptura
@@ -41,7 +41,7 @@ DEFAULTS = {
     "cooldown_after_loss_min": 3,
     "no_entry_last_min": 3,
     # Cortes de sesión
-    "max_consecutive_losses": 2,
+    "max_consecutive_losses": 4,
     "max_session_loss_pct": 0.02,
     "profit_lock_trigger_pct": 0.015,
     "profit_lock_giveback": 0.5,
@@ -127,16 +127,19 @@ def _clip01(x: float) -> float:
 # SCALP SCORE: ¿este mercado está "scalpeable" ahora?
 # ------------------------------------------------------------------
 
-def scalp_score(df: pd.DataFrame, params: dict | None = None) -> tuple[float, dict, str]:
+def scalp_score(df: pd.DataFrame, params: dict | None = None) -> tuple[float, dict, str, str]:
     """
-    Score 0-100 de aptitud para scalping long en 1m.
+    Score 0-100 de aptitud para scalping BIDIRECCIONAL en 1m.
     Componentes: volatilidad (25) · volumen relativo (25) · rango (20) ·
-    tendencia alcista (20) · ausencia de flash crash (10).
+    tendencia direccional (20) · ausencia de crash extremo (10).
+
+    Retorna: (score, components, note, bias_direction)
+    bias_direction: "long" | "short" | "neutral"
     """
     p = merged_params(params)
     d = prepare(df).iloc[:-1]  # solo velas cerradas
     if len(d) < 90:
-        return 0.0, {}, "datos insuficientes"
+        return 0.0, {}, "datos insuficientes", "neutral"
 
     close = d["close"]
     last = float(close.iloc[-1])
@@ -153,22 +156,44 @@ def scalp_score(df: pd.DataFrame, params: dict | None = None) -> tuple[float, di
     rng5 = float((d["high"].iloc[-5:].max() - d["low"].iloc[-5:].min()) / last)
 
     adx_v, pdi, mdi = adx(resample_5m(d))
-    up_bias = pdi > mdi and last > float(ema(close, 50).iloc[-1])
+    ema50_val = float(ema(close, 50).iloc[-1])
+    up_bias = pdi > mdi and last > ema50_val
+    down_bias = mdi > pdi and last < ema50_val
+    has_direction = up_bias or down_bias
+
+    # Determine bias direction
+    if up_bias:
+        bias_direction = "long"
+    elif down_bias:
+        bias_direction = "short"
+    else:
+        bias_direction = "neutral"
 
     ret15 = float(last / close.iloc[-16] - 1) if len(close) > 16 else 0.0
-    crashed = ret15 <= -2 * p["flash_crash_pct"]
+    allow_short = p.get("allow_short", False)
+    # Crash is only dangerous if we can't short — otherwise it's an opportunity
+    crashed = ret15 <= -2 * p["flash_crash_pct"] and not allow_short
+
+    # Trend component: full weight for ANY direction, reduced only when neutral
+    trend_raw = _clip01((adx_v - 15) / 20) * 100
+    if has_direction:
+        trend_score = trend_raw  # full weight — market is trending (either direction)
+    else:
+        trend_score = trend_raw * 0.3  # neutral/choppy — penalize
 
     comp = {
         "volatility": round(vol_rank * 100, 1),
         "volume": round(_clip01((vol_ratio - 0.8) / 1.2) * 100, 1),
         "range": round(_clip01(rng5 / 0.006) * 100, 1),
-        "trend": round(_clip01((adx_v - 15) / 20) * 100 * (1.0 if up_bias else 0.3), 1),
+        "trend": round(trend_score, 1),
         "no_crash": 0.0 if crashed else 100.0,
         "atr_pct": round(atr_last * 100, 4),
         "vol_ratio": round(vol_ratio, 2),
         "range5_pct": round(rng5 * 100, 3),
         "adx": round(adx_v, 1),
         "up_bias": bool(up_bias),
+        "down_bias": bool(down_bias),
+        "bias_direction": bias_direction,
         "ret15_pct": round(ret15 * 100, 2),
     }
     score = (0.25 * comp["volatility"] + 0.25 * comp["volume"] + 0.20 * comp["range"]
@@ -177,14 +202,18 @@ def scalp_score(df: pd.DataFrame, params: dict | None = None) -> tuple[float, di
     note = ""
     if crashed:
         score = min(score, 25.0)
-        note = f"caída de {ret15 * 100:.1f}% en 15 min"
+        note = f"caída de {ret15 * 100:.1f}% en 15 min (shorts deshabilitados)"
     elif atr_last < p["min_atr_pct"]:
         score = min(score, 30.0)
         note = "volatilidad insuficiente para cubrir comisiones"
-    elif not up_bias:
+    elif not has_direction:
         score = min(score, 65.0)
-        note = "sin sesgo alcista (el scalper es solo long)"
-    return round(float(score), 1), comp, note
+        note = "sin dirección clara (mercado lateral)"
+    elif down_bias and not allow_short:
+        score = min(score, 65.0)
+        note = "tendencia bajista pero shorts deshabilitados"
+    # If has_direction AND can trade it → no cap, full score
+    return round(float(score), 1), comp, note, bias_direction
 
 
 def flash_crash(df: pd.DataFrame, pct: float, minutes: int = 5) -> float | None:
@@ -546,57 +575,72 @@ def select_scalper_mode(df: pd.DataFrame, params: dict | None = None,
 
 def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
                   params: dict | None = None, force_mode: str | None = None,
-                  fear_greed: int | None = None) -> EntrySignal:
+                  fear_greed: int | None = None,
+                  bias_direction: str = "neutral") -> EntrySignal:
     """
-    Punto de entrada unificado del scalper: selecciona modo, intenta LONG y SHORT.
+    Punto de entrada unificado del scalper: selecciona modo, intenta la
+    dirección del bias PRIMERO.
 
-    Prioridad:
-    1. Señal LONG (si el mercado favorece)
-    2. Señal SHORT (si el mercado es bajista y allow_short=true)
+    Prioridad según bias_direction:
+    - "long":    LONG signals primero, SHORT como fallback
+    - "short":   SHORT signals primero, LONG como fallback
+    - "neutral": intenta ambos, LONG primero
 
-    Mode "both": tries RSI first, then momentum, then shorts.
+    Mode "both": tries RSI + momentum en la dirección del bias.
     """
     p = merged_params(params)
     mode = force_mode or select_scalper_mode(df, p, fear_greed=fear_greed)
     allow_short = p.get("allow_short", False)
 
-    # Try LONG signals first
-    long_sig = None
-    if mode == "both":
-        rsi_sig = rsi_entry_signal(df, bid, ask, p)
-        if rsi_sig.ok:
-            return rsi_sig
-        p_conservative = {**p, "target_rr": max(1.5, p.get("target_rr", 2) * 0.75)}
-        mom_sig = entry_signal(df, bid, ask, p_conservative)
-        if mom_sig.ok:
-            return EntrySignal(
-                True, f"[fear-momentum] {mom_sig.reason}", mom_sig.candle_ts,
-                mom_sig.entry, mom_sig.stop, mom_sig.target, mom_sig.risk_pct,
-                {**(mom_sig.extra or {}), "mode": "fear_momentum", "side": "LONG"},
-            )
-        long_sig = mom_sig  # save for comparison
-    elif mode == "rsi":
-        long_sig = rsi_entry_signal(df, bid, ask, p)
-        if long_sig.ok:
-            return long_sig
-    else:
-        long_sig = entry_signal(df, bid, ask, p)
-        if long_sig.ok:
-            return long_sig
+    def _try_longs() -> EntrySignal | None:
+        if mode == "both":
+            rsi_sig = rsi_entry_signal(df, bid, ask, p)
+            if rsi_sig.ok:
+                return rsi_sig
+            p_conservative = {**p, "target_rr": max(1.5, p.get("target_rr", 2) * 0.75)}
+            mom_sig = entry_signal(df, bid, ask, p_conservative)
+            if mom_sig.ok:
+                return EntrySignal(
+                    True, f"[fear-momentum] {mom_sig.reason}", mom_sig.candle_ts,
+                    mom_sig.entry, mom_sig.stop, mom_sig.target, mom_sig.risk_pct,
+                    {**(mom_sig.extra or {}), "mode": "fear_momentum", "side": "LONG"},
+                )
+            return mom_sig  # rejection reason
+        elif mode == "rsi":
+            sig = rsi_entry_signal(df, bid, ask, p)
+            return sig if sig.ok else sig
+        else:
+            sig = entry_signal(df, bid, ask, p)
+            return sig if sig.ok else sig
 
-    # No LONG signal — try SHORT if allowed
-    if allow_short:
-        # Try short breakdown (momentum down)
+    def _try_shorts() -> EntrySignal | None:
+        if not allow_short:
+            return None
         short_mom = short_breakdown_signal(df, bid, ask, p)
         if short_mom.ok:
             return short_mom
-
-        # Try short RSI overbought reversal
         short_rsi = short_rsi_signal(df, bid, ask, p)
         if short_rsi.ok:
             return short_rsi
+        return short_mom  # rejection reason
 
-        # Return the best rejection reason from shorts
-        return short_mom if "sin breakdown" not in (short_mom.reason or "") else (long_sig or short_mom)
+    # Route by bias direction — try the favored direction FIRST
+    if bias_direction == "short" and allow_short:
+        # Bear market: shorts first, longs as fallback
+        short_sig = _try_shorts()
+        if short_sig and short_sig.ok:
+            return short_sig
+        long_sig = _try_longs()
+        if long_sig and long_sig.ok:
+            return long_sig
+        return short_sig or long_sig or EntrySignal(False, "sin señal SHORT ni LONG")
 
-    return long_sig or EntrySignal(False, "sin señal LONG ni SHORT")
+    else:
+        # Bull market or neutral: longs first, shorts as fallback
+        long_sig = _try_longs()
+        if long_sig and long_sig.ok:
+            return long_sig
+        short_sig = _try_shorts()
+        if short_sig and short_sig.ok:
+            return short_sig
+        return long_sig or short_sig or EntrySignal(False, "sin señal LONG ni SHORT")

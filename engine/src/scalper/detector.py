@@ -47,7 +47,7 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
     for symbol in watchlist:
         try:
             df = await market.fetch_candles(symbol, 400)
-            score, comp, note = scalp_score(df, p)
+            score, comp, note, _bias = scalp_score(df, p)
             price = float(pd.to_numeric(df["close"]).iloc[-1]) if len(df) else None
             await store.upsert_scan({
                 "symbol": symbol, "score": score, "components": comp, "price": price,
