@@ -98,8 +98,10 @@ export default function ChartsPage() {
     "15m": [100, 200, 500],
     "1h": [100, 200, 500],
     "4h": [100, 200, 500],
+    "1d": [30, 90, 365],
+    "1w": [26, 52, 104],
   };
-  const defaultLimits: Record<string, number> = { "1m": 120, "5m": 120, "15m": 200, "1h": 500, "4h": 200 };
+  const defaultLimits: Record<string, number> = { "1m": 120, "5m": 120, "15m": 200, "1h": 500, "4h": 200, "1d": 90, "1w": 52 };
   const [limit, setLimit] = useState(defaultLimits[timeframe] || 500);
 
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -125,9 +127,10 @@ export default function ChartsPage() {
     }
   }, [assetClass]);
 
-  // Fetch de velas: 1m/5m directo de Binance API, el resto de Supabase
+  // Fetch de velas: 1m/5m/1d/1w directo de Binance API, el resto de Supabase
+  const binanceTimeframes = ["1m", "5m", "1d", "1w"];
   async function fetchCandles(): Promise<Candle[]> {
-    if (assetClass === "crypto") {
+    if (assetClass === "crypto" && binanceTimeframes.includes(timeframe)) {
       // Binance public API — no necesita auth
       const binanceSymbol = symbol.replace("/", "");
       const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${timeframe}&limit=${limit}`;
@@ -719,7 +722,7 @@ export default function ChartsPage() {
           </select>
 
           <div className="flex items-center gap-1">
-            {(assetClass === "equities" ? ["15m", "1h"] : ["1m", "5m", "15m", "1h", "4h"]).map((tf) => (
+            {(assetClass === "equities" ? ["15m", "1h", "1d"] : ["1m", "5m", "15m", "1h", "4h", "1d", "1w"]).map((tf) => (
               <button key={tf} onClick={() => { setTimeframe(tf); setLimit(defaultLimits[tf] || 500); }}
                 className={`text-[10px] uppercase tracking-wider px-2 py-1 border ${timeframe === tf ? "border-lime-500 text-lime-400 bg-lime-950/30" : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
                 {tf}

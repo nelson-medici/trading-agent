@@ -352,8 +352,10 @@ export default function OverviewView() {
         ) : (
           <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
             <MiniKpi label="Win Rate" value={`${effectiveness.win_rate_pct}%`}
-              tone={effectiveness.win_rate_pct >= 50 ? "success" : effectiveness.win_rate_pct >= 35 ? "warn" : "danger"} />
-            <MiniKpi label="Trades" value={`${effectiveness.wins}W / ${effectiveness.losses}L`} />
+              tone={effectiveness.win_rate_pct >= 50 ? "success" : effectiveness.win_rate_pct >= 35 ? "warn" : "danger"}
+              href="/history" />
+            <MiniKpi label="Trades" value={`${effectiveness.wins}W / ${effectiveness.losses}L`}
+              href="/history" />
             <MiniKpi label="Por $1 perdido, ganó" hint="Profit Factor: ratio ganancia bruta / pérdida bruta. >1.5 = bueno"
               value={effectiveness.profit_factor != null ? `$${effectiveness.profit_factor.toFixed(2)}` : "—"}
               tone={effectiveness.profit_factor != null ? (effectiveness.profit_factor >= 1.5 ? "success" : effectiveness.profit_factor >= 1 ? "warn" : "danger") : "neutral"} />
@@ -634,15 +636,19 @@ function scoreColor(score: number): string {
   return "text-zinc-500";
 }
 
-function MiniKpi({ label, value, tone = "neutral", hint }: { label: string; value: any; tone?: string; hint?: string }) {
+function MiniKpi({ label, value, tone = "neutral", hint, href }: { label: string; value: any; tone?: string; hint?: string; href?: string }) {
   const color = {
     neutral: "text-zinc-200", success: "text-emerald-400", warn: "text-amber-400", danger: "text-red-400",
   }[tone] || "text-zinc-200";
+  const Wrapper = href ? ({ children, className }: any) => (
+    <Link href={href} className={`${className} cursor-pointer hover:border-zinc-700 transition-colors`}>{children}</Link>
+  ) : ({ children, className }: any) => <div className={className}>{children}</div>;
   return (
-    <div className="bg-zinc-900/50 px-2.5 py-2 border border-zinc-900 group relative">
+    <Wrapper className="bg-zinc-900/50 px-2.5 py-2 border border-zinc-900 group relative">
       <div className="text-[9px] uppercase tracking-wider text-zinc-600 flex items-center gap-1">
         {label}
         {hint && <Info className="w-2.5 h-2.5 text-zinc-700 group-hover:text-zinc-400 cursor-help" />}
+        {href && <ArrowRight className="w-2.5 h-2.5 text-zinc-700 group-hover:text-zinc-400" />}
       </div>
       <div className={`text-sm tabular-nums font-mono mt-0.5 ${color}`}>{value}</div>
       {hint && (
@@ -650,7 +656,7 @@ function MiniKpi({ label, value, tone = "neutral", hint }: { label: string; valu
           {hint}
         </div>
       )}
-    </div>
+    </Wrapper>
   );
 }
 
