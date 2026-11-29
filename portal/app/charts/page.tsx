@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
-import SubNav from "@/components/SubNav";
 import CandlestickChart, { Candle, EmaOverlay, Marker, HorizontalLine, TrendLine, type ChartHandle, type PatternZone } from "@/components/CandlestickChart";
 import { computeEMA, formatUsd } from "@/lib/utils";
 import { detectLevels, detectFVG, detectRejections, computeVolumeProfile, type PriceLevel, type FVGZone, type Rejection, type VolumeProfileBar } from "@/lib/patterns";
@@ -347,7 +346,7 @@ export default function ChartsPage() {
     }
 
     // Chart pattern lines from analysis (Flag, Double Top, Wedge, H&S, Rectangle)
-    for (const cp of chartPatternsDetected) {
+    for (const cp of patternOverlayActive ? [] : chartPatternsDetected) {
       for (const pl of cp.lines) {
         lines.push({
           points: pl.points,
@@ -607,8 +606,8 @@ export default function ChartsPage() {
       }
     }
 
-    // From analysis chart patterns
-    for (const cp of chartPatternsDetected) {
+    // From analysis chart patterns (solo si el overlay no esta activo: ambos detectan lo mismo)
+    for (const cp of patternOverlayActive ? [] : chartPatternsDetected) {
       if (cp.lines.length === 0) continue;
       const allTimes = cp.lines.flatMap((l) => l.points.map((p) => p.time));
       if (allTimes.length < 2) continue;
@@ -692,11 +691,6 @@ export default function ChartsPage() {
 
   return (
     <Shell current="charts">
-      <SubNav tabs={[
-        { id: "decisions", label: "Scoring", href: "/decisions" },
-        { id: "charts", label: "Charts", href: "/charts" },
-        { id: "triggers", label: "Triggers", href: "/triggers" },
-      ]} current="charts" />
       <div className="space-y-4">
         {/* Controles */}
         <div className="border border-zinc-800 bg-zinc-950 p-3 flex flex-wrap items-center gap-3">

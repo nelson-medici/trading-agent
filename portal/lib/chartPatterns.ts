@@ -1383,9 +1383,35 @@ export function detectChartPatterns(candles: Candle[]): ChartPattern[] {
   const rect = detectRectangle(candles, pivots);
   if (rect && patterns.length < 3) patterns.push(rect);
 
-  // Dedup: si hay patrones en la misma zona de precio, quedarse con el de mayor confianza
-  patterns.sort((a, b) => b.confidence - a.confidence);
+  // Dedup: solo duplicados exactos
+  const unique = dedupePatterns(patterns);
 
   // Limitar a 8 patrones max para no saturar
-  return patterns.slice(0, 8);
+  return unique.slice(0, 8);
+}
+
+// ------------------------------------------------------------------
+// DEDUPLICACION
+// ------------------------------------------------------------------
+
+function timeToNum(t: string | number): number {
+  return typeof t === "number" ? t : Date.parse(t);
+}
+
+// Elimina solo duplicados exactos (mismo patron, mismo sentido, mismo rango).
+// Patrones distintos que se solapan (p.ej. un doble piso dentro de un triple
+// piso) se conservan: el grafico los apila y el usuario elige cual resaltar.
+export function dedupePatterns(patterns: ChartPattern[]): ChartPattern[] {
+  const seen = new Set<string>();
+  const out: ChartPattern[] = [];
+  for (const p of [...patterns].sort((a, b) => b.confidence - a.confidence)) {
+    const times = p.lines.flatMap((l) => l.points.map((pt) => timeToNum(pt.time)));
+    const key = times.length >= 2
+      ? `${p.nameEn}|${p.bias}|${Math.min(...times)}|${Math.max(...times)}`
+      : `${p.nameEn}|${p.bias}|${p.description}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
 }

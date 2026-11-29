@@ -280,6 +280,7 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
   // Pattern zone overlays: stacked labels at the top of the chart
   interface ZonePos { id: string; name: string; color: string; left: number; width: number; row: number; }
   const [zonePositions, setZonePositions] = useState<ZonePos[]>([]);
+  const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!chartRef.current || patternZones.length === 0 || candles.length === 0) {
@@ -358,6 +359,8 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
                 transition: "opacity 0.2s",
               }}
                 onClick={() => onZoneSelect?.(isSelected ? null : z.id)}
+                onMouseEnter={() => setHoveredZoneId(z.id)}
+                onMouseLeave={() => setHoveredZoneId((h) => (h === z.id ? null : h))}
               >
                 <div style={{
                   background: z.color,
@@ -387,32 +390,43 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
       {/* Chart */}
       <div ref={containerRef} style={{ height: `${height}px`, width: "100%" }} />
 
-      {/* Vertical guide lines for selected zone */}
-      {selectedZoneId && zonePositions.filter((z) => z.id === selectedZoneId).map((z) => (
-        <div key={`guide-${z.id}`}>
-          <div style={{
-            position: "absolute", top: `${zonesHeight}px`, left: `${z.left}px`,
-            width: "1px", height: `${height}px`, background: `${z.color}50`, zIndex: 4,
-          }} />
-          <div style={{
-            position: "absolute", top: `${zonesHeight}px`, left: `${z.left + z.width}px`,
-            width: "1px", height: `${height}px`, background: `${z.color}50`, zIndex: 4,
-          }} />
-          {/* Dim overlay outside the pattern zone */}
-          {z.left > 0 && (
+      {/* Resaltado del patron: seleccionado (click) = fuerte, hover = vista previa suave */}
+      {(selectedZoneId ?? hoveredZoneId) && zonePositions.filter((z) => z.id === (selectedZoneId ?? hoveredZoneId)).map((z) => {
+        const strong = selectedZoneId === z.id;
+        const dim = strong ? 0.68 : 0.35;
+        const top = `${zonesHeight}px`;
+        return (
+          <div key={`hl-${z.id}`} style={{ pointerEvents: "none" }}>
+            {/* Atenuado fuera del patron */}
+            {z.left > 0 && (
+              <div style={{
+                position: "absolute", top, left: 0, width: `${z.left}px`, height: `${height}px`,
+                background: `rgba(0,0,0,${dim})`, zIndex: 3,
+              }} />
+            )}
             <div style={{
-              position: "absolute", top: `${zonesHeight}px`, left: 0,
-              width: `${z.left}px`, height: `${height}px`,
-              background: "rgba(0,0,0,0.5)", zIndex: 3, pointerEvents: "none",
+              position: "absolute", top, left: `${z.left + z.width}px`, right: 0, height: `${height}px`,
+              background: `rgba(0,0,0,${dim})`, zIndex: 3,
             }} />
-          )}
-          <div style={{
-            position: "absolute", top: `${zonesHeight}px`, left: `${z.left + z.width}px`,
-            right: 0, height: `${height}px`,
-            background: "rgba(0,0,0,0.5)", zIndex: 3, pointerEvents: "none",
-          }} />
-        </div>
-      ))}
+            {/* Tinte sobre la zona del patron */}
+            <div style={{
+              position: "absolute", top, left: `${z.left}px`, width: `${z.width}px`, height: `${height}px`,
+              background: `${z.color}${strong ? "1f" : "14"}`,
+              boxShadow: strong ? `inset 0 0 0 1px ${z.color}66` : "none",
+              zIndex: 3,
+            }} />
+            {/* Bordes verticales del patron */}
+            <div style={{
+              position: "absolute", top, left: `${z.left}px`, width: strong ? "2px" : "1px",
+              height: `${height}px`, background: z.color, opacity: strong ? 0.9 : 0.6, zIndex: 4,
+            }} />
+            <div style={{
+              position: "absolute", top, left: `${z.left + z.width - (strong ? 2 : 1)}px`, width: strong ? "2px" : "1px",
+              height: `${height}px`, background: z.color, opacity: strong ? 0.9 : 0.6, zIndex: 4,
+            }} />
+          </div>
+        );
+      })}
     </div>
   );
 });
