@@ -98,11 +98,24 @@ class BinanceMarket:
         return bid, ask
 
 
+_market_fail_count = 0
+
 def _get_market() -> BinanceMarket:
-    global _market
-    if _market is None:
+    global _market, _market_fail_count
+    if _market is None or _market_fail_count >= 5:
+        if _market is not None:
+            log.warning("scalper_market_reconnect", fail_count=_market_fail_count)
         _market = BinanceMarket()
+        _market_fail_count = 0
     return _market
+
+def _mark_market_fail():
+    global _market_fail_count
+    _market_fail_count += 1
+
+def _mark_market_ok():
+    global _market_fail_count
+    _market_fail_count = 0
 
 
 async def run_tick() -> None:

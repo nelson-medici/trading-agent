@@ -14,11 +14,12 @@ class CryptoMarketData:
         env = get_env()
         self.db = get_db()
         self._time_synced = False
+        self._sync_failures = 0
         opts: dict = {
             "enableRateLimit": True,
             "options": {
                 "adjustForTimeDifference": True,
-                "recvWindow": 10000,  # 10s tolerance (default is 5s)
+                "recvWindow": 60000,  # 60s tolerance — generous to avoid timestamp rejections
             },
         }
         if use_testnet:
@@ -34,16 +35,20 @@ class CryptoMarketData:
             self.exchange = ccxt.binance(opts)
 
     async def _ensure_time_sync(self) -> None:
-        """Sync local clock offset with Binance server on first call."""
-        if self._time_synced:
+        """Sync local clock offset with Binance server. Retries on failure."""
+        if self._time_synced and self._sync_failures == 0:
             return
         try:
             await self.exchange.load_time_difference()
             diff = getattr(self.exchange, 'options', {}).get('timeDifference', 0)
             log.info("binance_time_synced", offset_ms=diff)
+            self._time_synced = True
+            self._sync_failures = 0
         except Exception as e:
-            log.warning("binance_time_sync_failed", error=str(e))
-        self._time_synced = True
+            self._sync_failures += 1
+            log.warning("binance_time_sync_failed", error=str(e), attempts=self._sync_failures)
+            # Force re-sync next call
+            self._time_synced = False
 
     async def close(self):
         await self.exchange.close()

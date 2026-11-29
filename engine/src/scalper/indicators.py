@@ -305,6 +305,123 @@ def entry_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | None =
     })
 
 
+def trend_pullback_signal(df: pd.DataFrame, bid: float, ask: float,
+                          params: dict | None = None, direction: str = "long") -> EntrySignal:
+    """
+    Trend Pullback: precio en tendencia fuerte, retrocede al EMA9 y rebota.
+    Captura continuaciones después de un breakout inicial.
+
+    LONG: EMA9 > EMA21, ambas subiendo, precio retrocede a EMA9, vela alcista
+    SHORT: EMA9 < EMA21, ambas bajando, precio sube a EMA9, vela bajista
+    """
+    p = merged_params(params)
+    d = prepare(df).iloc[:-1]
+    if len(d) < 60:
+        return EntrySignal(False, "datos insuficientes para trend pullback")
+    if bid <= 0 or ask <= 0:
+        return EntrySignal(False, "sin cotización")
+
+    close = d["close"]
+    last_close = float(close.iloc[-1])
+    ts = d["ts"].iloc[-1].isoformat()
+
+    a = float(atr(d).iloc[-1])
+    atr_pct = a / last_close if last_close > 0 else 0
+    if atr_pct < p["min_atr_pct"]:
+        return EntrySignal(False, f"ATR {atr_pct * 100:.3f}% muy bajo para pullback", ts)
+
+    e9 = ema(close, 9)
+    e21 = ema(close, 21)
+    e9_now = float(e9.iloc[-1])
+    e21_now = float(e21.iloc[-1])
+    e9_prev = float(e9.iloc[-3])
+    e21_prev = float(e21.iloc[-3])
+
+    # Spread check
+    mid_price = (bid + ask) / 2
+    spread = (ask - bid) / mid_price if mid_price > 0 else 0
+    if spread > p["max_spread_pct"]:
+        return EntrySignal(False, f"spread {spread * 100:.3f}% demasiado alto", ts)
+
+    # Recent price action: check if there was a strong move in last 15 candles
+    recent = d.iloc[-15:]
+    move_pct = (float(recent["high"].max()) - float(recent["low"].min())) / float(recent["low"].min())
+
+    if direction == "long":
+        # Trend must be UP: EMA9 > EMA21, both rising
+        if not (e9_now > e21_now):
+            return EntrySignal(False, "EMA9 ≤ EMA21: sin tendencia alcista", ts)
+        if not (e9_now > e9_prev):
+            return EntrySignal(False, "EMA9 no sube: momentum débil", ts)
+        if move_pct < 0.005:  # need at least 0.5% move in 15 candles
+            return EntrySignal(False, f"movimiento reciente {move_pct*100:.2f}% < 0.5%: sin impulso", ts)
+
+        # Price must have pulled back NEAR EMA9 (within 0.3% above it)
+        dist_to_ema9 = (last_close - e9_now) / e9_now
+        if dist_to_ema9 > 0.003:
+            return EntrySignal(False, f"precio {dist_to_ema9*100:.2f}% arriba de EMA9: esperar pullback", ts)
+        if last_close < e9_now * 0.997:
+            return EntrySignal(False, "precio demasiado debajo de EMA9: pullback muy profundo", ts)
+
+        # Current candle must be bullish (bounce from EMA9)
+        is_bounce = last_close > float(d["open"].iloc[-1])
+        if not is_bounce:
+            return EntrySignal(False, "vela no es alcista: sin rebote del EMA9", ts)
+
+        # Previous candle touched or approached EMA9 from above
+        prev_low = float(d["low"].iloc[-2])
+        if prev_low > e9_now * 1.003:
+            return EntrySignal(False, "vela previa no tocó EMA9: sin pullback", ts)
+
+        entry = ask
+        stop = min(e9_now, float(d["low"].iloc[-3:].min())) - a * 0.5
+        risk_pct = (entry - stop) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target = entry + (entry - stop) * float(p["target_rr"])
+
+        return EntrySignal(True, f"trend pullback EMA9 (move {move_pct*100:.1f}%, dist {dist_to_ema9*100:.2f}%)", ts,
+                           entry, stop, target, risk_pct, {
+                               "ema9": e9_now, "ema21": e21_now, "move_pct": move_pct,
+                               "dist_ema9": dist_to_ema9, "mode": "trend_pullback", "side": "LONG",
+                           })
+
+    else:  # SHORT pullback
+        if not p.get("allow_short", False):
+            return EntrySignal(False, "shorts deshabilitados")
+        if not (e9_now < e21_now):
+            return EntrySignal(False, "EMA9 ≥ EMA21: sin tendencia bajista", ts)
+        if not (e9_now < e9_prev):
+            return EntrySignal(False, "EMA9 no baja: momentum débil", ts)
+        if move_pct < 0.005:
+            return EntrySignal(False, f"movimiento reciente {move_pct*100:.2f}% < 0.5%: sin impulso", ts)
+
+        dist_to_ema9 = (e9_now - last_close) / e9_now
+        if dist_to_ema9 > 0.003:
+            return EntrySignal(False, f"precio {dist_to_ema9*100:.2f}% debajo de EMA9: esperar pullback", ts)
+        if last_close > e9_now * 1.003:
+            return EntrySignal(False, "precio demasiado arriba de EMA9: pullback muy profundo", ts)
+
+        is_rejection = last_close < float(d["open"].iloc[-1])
+        if not is_rejection:
+            return EntrySignal(False, "vela no es bajista: sin rechazo del EMA9", ts)
+
+        prev_high = float(d["high"].iloc[-2])
+        if prev_high < e9_now * 0.997:
+            return EntrySignal(False, "vela previa no tocó EMA9: sin pullback", ts)
+
+        entry = bid
+        stop = max(e9_now, float(d["high"].iloc[-3:].max())) + a * 0.5
+        risk_pct = (stop - entry) / entry
+        risk_pct = min(max(risk_pct, p["min_risk_pct"]), p["max_risk_pct"])
+        target = entry - (stop - entry) * float(p["target_rr"])
+
+        return EntrySignal(True, f"SHORT trend pullback EMA9 (move {move_pct*100:.1f}%)", ts,
+                           entry, stop, target, risk_pct, {
+                               "ema9": e9_now, "ema21": e21_now, "move_pct": move_pct,
+                               "dist_ema9": dist_to_ema9, "mode": "trend_pullback_short", "side": "SHORT",
+                           })
+
+
 def short_breakdown_signal(df: pd.DataFrame, bid: float, ask: float, params: dict | None = None) -> EntrySignal:
     """
     Señal de SHORT: breakdown debajo del mínimo de N velas con volumen.
@@ -843,25 +960,30 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
         if vwap_sig.ok:
             return vwap_sig
 
-        # 2. Bollinger band bounce
+        # 2. Trend pullback (catch continuations after breakout)
+        tp_sig = trend_pullback_signal(df, bid, ask, p, direction="long")
+        if tp_sig.ok:
+            return tp_sig
+
+        # 3. Bollinger band bounce
         bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="long")
         if bb_sig.ok:
             return bb_sig
 
-        # 3. RSI oversold reversal
+        # 4. RSI oversold reversal
         if mode in ("both", "rsi"):
             rsi_sig = rsi_entry_signal(df, bid, ask, p)
             if rsi_sig.ok:
                 return rsi_sig
 
-        # 4. Momentum breakout
+        # 5. Momentum breakout
         if mode in ("both", "momentum"):
             mom_sig = entry_signal(df, bid, ask, p)
             if mom_sig.ok:
                 return mom_sig
             return mom_sig  # rejection reason
 
-        return EntrySignal(False, "sin señal LONG (VWAP/BB/RSI/momentum)")
+        return EntrySignal(False, "sin señal LONG (VWAP/pullback/BB/RSI/momentum)")
 
     def _try_shorts() -> EntrySignal | None:
         if not allow_short:
@@ -872,17 +994,22 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
         if vwap_sig.ok:
             return vwap_sig
 
-        # 2. Bollinger band rejection
+        # 2. Trend pullback SHORT
+        tp_sig = trend_pullback_signal(df, bid, ask, p, direction="short")
+        if tp_sig.ok:
+            return tp_sig
+
+        # 3. Bollinger band rejection
         bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="short")
         if bb_sig.ok:
             return bb_sig
 
-        # 3. Short breakdown (momentum down)
+        # 4. Short breakdown (momentum down)
         short_mom = short_breakdown_signal(df, bid, ask, p)
         if short_mom.ok:
             return short_mom
 
-        # 4. Short RSI overbought reversal
+        # 5. Short RSI overbought reversal
         short_rsi = short_rsi_signal(df, bid, ask, p)
         if short_rsi.ok:
             return short_rsi
