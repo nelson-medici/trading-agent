@@ -168,6 +168,50 @@ async def _check_trigger(db, trigger: dict, now: datetime) -> None:
         })
         return
 
+    # Safety checks before executing
+    try:
+        # 1. Check open positions limit
+        open_positions = await db.select("positions", ["symbol"], {"pool": pool})
+        max_positions = 3  # hard limit
+        if len(open_positions or []) >= max_positions:
+            await db.update("pattern_triggers",
+                {"status": "triggered", "triggered_at": _utc_now_iso(),
+                 "trigger_detail": f"{detail} — NO EJECUTADO: {len(open_positions)} posiciones abiertas (máx {max_positions})"},
+                {"id": trigger_id})
+            await db.insert("alerts", {
+                "level": "warn", "category": "pattern",
+                "title": f"[patrón] {trigger['pattern_name']} confirmado pero bloqueado · {symbol}",
+                "message": f"Ya hay {len(open_positions)} posiciones abiertas en {pool} (máx {max_positions})",
+                "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+            })
+            log.info("trigger_blocked_max_positions", symbol=symbol, open=len(open_positions))
+            return
+
+        # 2. Check if already have position in this symbol
+        existing = [p for p in (open_positions or []) if p["symbol"] == symbol]
+        if existing:
+            await db.update("pattern_triggers",
+                {"status": "triggered", "triggered_at": _utc_now_iso(),
+                 "trigger_detail": f"{detail} — NO EJECUTADO: ya hay posición abierta en {symbol}"},
+                {"id": trigger_id})
+            log.info("trigger_blocked_existing_position", symbol=symbol)
+            return
+
+        # 3. Check cash available
+        cash_rows = await db.select("equity_snapshots", ["cash_usd"], {"pool": pool}, order_by="-ts", limit=1)
+        cash = float(cash_rows[0]["cash_usd"]) if cash_rows else 0
+        min_cash = 15.0
+        if cash < min_cash:
+            await db.update("pattern_triggers",
+                {"status": "triggered", "triggered_at": _utc_now_iso(),
+                 "trigger_detail": f"{detail} — NO EJECUTADO: cash insuficiente ${cash:.2f} < ${min_cash:.0f}"},
+                {"id": trigger_id})
+            log.info("trigger_blocked_no_cash", symbol=symbol, cash=cash)
+            return
+    except Exception as e:
+        log.error("trigger_safety_check_failed", error=str(e))
+        return
+
     # Crear decisión y ejecutar
     try:
         # Calcular ATR para stops
