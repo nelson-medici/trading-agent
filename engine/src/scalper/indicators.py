@@ -710,9 +710,12 @@ def vwap_bounce_signal(df: pd.DataFrame, bid: float, ask: float,
     vwap_dist_max = p.get("_vwap_dist_pct", 0.001)
 
     if direction == "long":
-        # LONG bounce: precio cerca o debajo del VWAP, última vela bullish, con volumen
+        # LONG bounce: precio debe estar CERCA del VWAP (entre -0.5% y +0.1%)
+        # Si está muy debajo del VWAP, es señal bajista, NO un bounce
         if dist_to_vwap > vwap_dist_max:
             return EntrySignal(False, f"precio {dist_to_vwap*100:.2f}% arriba del VWAP — sin rebote", ts)
+        if dist_to_vwap < -0.005:
+            return EntrySignal(False, f"precio {abs(dist_to_vwap)*100:.2f}% DEBAJO del VWAP — mercado bajista, no es bounce", ts)
 
         # La vela actual debe ser alcista (rebote)
         is_bounce = float(d["close"].iloc[-1]) > float(d["open"].iloc[-1])
@@ -1053,9 +1056,9 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
         p["volume_mult"] = max(p["volume_mult"] * 0.7, 1.0)      # 1.5→1.05 or 1.2→1.0
         p["max_chase_pct"] = p["max_chase_pct"] * 1.5             # allow more chase
         p["max_extension_atr"] = p["max_extension_atr"] * 1.3     # allow more extension
-        p["_vwap_vol_ratio"] = 0.8                                # VWAP bounce: 1.2→0.8
-        p["_bb_rsi_long"] = 40                                    # Bollinger: RSI<35→RSI<40
-        p["_bb_rsi_short"] = 60                                   # Bollinger: RSI>65→RSI>60
+        p["_vwap_vol_ratio"] = 1.0                                # VWAP bounce: 1.2→1.0 (still needs volume)
+        p["_bb_rsi_long"] = 38                                    # Bollinger: RSI<35→RSI<38 (not too relaxed)
+        p["_bb_rsi_short"] = 62                                   # Bollinger: RSI>65→RSI>62
         p["_vwap_dist_pct"] = 0.002                               # VWAP distance: 0.1%→0.2%
 
     def _try_longs() -> EntrySignal | None:
@@ -1130,23 +1133,36 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
 
         return short_mom  # rejection reason
 
+    def _validate_profitability(sig: EntrySignal) -> EntrySignal:
+        """Reject signals where the target doesn't cover commissions (min 3× roundtrip)."""
+        if not sig.ok:
+            return sig
+        commission_roundtrip = p["commission_per_side_pct"] * 2  # 0.2% typically
+        min_target_pct = commission_roundtrip * 3  # need at least 0.6% move
+        actual_target_pct = abs(sig.target - sig.entry) / sig.entry if sig.entry > 0 else 0
+        if actual_target_pct < min_target_pct:
+            return EntrySignal(False,
+                f"target {actual_target_pct*100:.3f}% < mínimo {min_target_pct*100:.1f}% (3× comisión) — no rentable",
+                sig.candle_ts)
+        return sig
+
     # Route by bias direction — try the favored direction FIRST
     if bias_direction == "short" and allow_short:
         # Bear market: shorts first, longs as fallback
         short_sig = _try_shorts()
         if short_sig and short_sig.ok:
-            return short_sig
+            return _validate_profitability(short_sig)
         long_sig = _try_longs()
         if long_sig and long_sig.ok:
-            return long_sig
+            return _validate_profitability(long_sig)
         return short_sig or long_sig or EntrySignal(False, "sin señal SHORT ni LONG")
 
     else:
         # Bull market or neutral: longs first, shorts as fallback
         long_sig = _try_longs()
         if long_sig and long_sig.ok:
-            return long_sig
+            return _validate_profitability(long_sig)
         short_sig = _try_shorts()
         if short_sig and short_sig.ok:
-            return short_sig
+            return _validate_profitability(short_sig)
         return long_sig or short_sig or EntrySignal(False, "sin señal LONG ni SHORT")
