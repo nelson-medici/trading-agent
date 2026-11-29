@@ -325,12 +325,28 @@ export default function Shell({ current, children }: { current: View; children: 
               {v.label}
             </Link>
           ))}
-          <div className="ml-auto flex items-center gap-2 text-[10px] text-zinc-400 pr-2">
-            <span className="capitalize">
+          <div className="ml-auto flex items-center gap-2 text-[10px] pr-2">
+            {/* System status inline */}
+            {systemStatus && (
+              <span className={`flex items-center gap-1.5 ${
+                systemStatus.level === "danger" ? "text-red-400" :
+                systemStatus.level === "warning" ? "text-amber-400" :
+                "text-zinc-500"
+              }`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${
+                  systemStatus.level === "danger" ? "bg-red-400 animate-pulse" :
+                  systemStatus.level === "warning" ? "bg-amber-400" :
+                  "bg-emerald-400"
+                }`} />
+                {systemStatus.text}
+              </span>
+            )}
+            <span className="text-zinc-700">·</span>
+            <span className="text-zinc-400 capitalize">
               {now.toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "short" })}
             </span>
             <span className="text-zinc-700">|</span>
-            <span className="tabular-nums">
+            <span className="tabular-nums text-zinc-400">
               {now.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false })}
             </span>
             {kpis && <EngineDot status={kpis.engine_status} title={engineStatusTitle(kpis)} />}
@@ -365,22 +381,6 @@ export default function Shell({ current, children }: { current: View; children: 
           </>
         )}
       </header>
-
-      {/* ── System Status Banner ── */}
-      {systemStatus && (
-        <div className={`px-4 py-1.5 text-[11px] flex items-center gap-2 ${
-          systemStatus.level === "danger" ? "bg-red-950/40 border-b border-red-900 text-red-300" :
-          systemStatus.level === "warning" ? "bg-amber-950/30 border-b border-amber-900 text-amber-300" :
-          "bg-emerald-950/20 border-b border-emerald-900/30 text-emerald-400/70"
-        }`}>
-          <span className={`w-2 h-2 rounded-full flex-shrink-0 ${
-            systemStatus.level === "danger" ? "bg-red-400 animate-pulse" :
-            systemStatus.level === "warning" ? "bg-amber-400" :
-            "bg-emerald-400"
-          }`} />
-          <span>{systemStatus.text}</span>
-        </div>
-      )}
 
       <div className="px-4 pt-3 md:pt-4 pb-2 md:pb-3">
         <div className="flex items-baseline gap-3 flex-wrap">
