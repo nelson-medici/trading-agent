@@ -381,7 +381,27 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 continue
             score = scores[0]
 
-            if score["state"] != "CANDIDATE":
+            # Load features early for direction decision
+            features = await db.select("features", filters={"symbol": symbol}, order_by="-ts", limit=1)
+            feat = features[0] if features else None
+
+            # Determine action based on market regime + score
+            regime = feat.get("regime", "neutral") if feat else "neutral"
+            fg = int(feat.get("fear_greed", 50)) if feat else 50
+            rsi = float(feat.get("rsi", 50)) if feat else 50
+            price_above_sma200 = feat.get("price_above_sma200", True) if feat else True
+
+            # Decide direction: LONG in bull, SHORT in bear, skip in neutral
+            if score["state"] == "CANDIDATE":
+                if regime == "risk_off" and fg < 25 and not price_above_sma200:
+                    # Bear market: SHORT opportunity
+                    trade_action = "SELL"
+                else:
+                    trade_action = "BUY"
+            elif score["state"] == "AGGRESSIVE" and regime == "risk_off" and rsi > 60:
+                # Strong bearish setup: overbought in bear market → SHORT
+                trade_action = "SELL"
+            else:
                 continue
 
             # Ya tenemos posición en este pool?
@@ -403,15 +423,8 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 if hours_since < 4 and last["status"] in ("pending", "approved", "executed"):
                     continue
 
-            features = await db.select(
-                "features",
-                filters={"symbol": symbol},
-                order_by="-ts",
-                limit=1,
-            )
-            if not features:
+            if not feat:
                 continue
-            feat = features[0]
             atr = float(feat["atr"] or 0)
 
             tf = pool_cfg.get("timeframe", "1h")
@@ -453,14 +466,19 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
             except Exception as e:
                 log.warning("fvg_filter_error", symbol=symbol, error=str(e))
 
-            stop, target = compute_stop_target(
-                price, atr,
-                stop_multiplier=stops_cfg.get("atr_stop_multiplier", 2.0),
-                target_multiplier=stops_cfg.get("atr_target_multiplier", 4.0),
-            )
+            stop_mult = stops_cfg.get("atr_stop_multiplier", 2.0)
+            target_mult = stops_cfg.get("atr_target_multiplier", 4.0)
+
+            if trade_action == "SELL":
+                # SHORT: stop ABOVE entry, target BELOW
+                stop = price + atr * stop_mult
+                target = price - atr * target_mult
+            else:
+                # LONG: stop BELOW entry, target ABOVE
+                stop = price - atr * stop_mult
+                target = price + atr * target_mult
 
             is_btc_eth = symbol in ("BTC/USDT", "ETH/USDT")
-            # Position % current en este pool
             cur_pos = await portfolio.current_position_pct_pool(symbol, pool_name)
 
             sizing = compute_position_size(
@@ -485,16 +503,17 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
             if open_count >= risk_limits.get("max_open_positions", 2):
                 continue
 
+            direction_label = "SHORT" if trade_action == "SELL" else "LONG"
             decision = {
                 "symbol": symbol,
-                "action": "BUY",
+                "action": trade_action,
                 "score": score["score_total"],
                 "score_id": score["id"],
                 "pool": pool_name,
                 "justification": (
-                    f"[{pool_name}] Score {score['score_total']:.1f} | "
+                    f"[{pool_name}] {direction_label} Score {score['score_total']:.1f} | "
                     f"Tech {score['score_technical']:.1f} ({score['indicators_aligned']} aligned) | "
-                    f"HighConf: {score['passes_high_confidence']}"
+                    f"Regime {regime} F&G {fg}"
                 ),
                 "risks": [],
                 "stop_price": stop,
@@ -557,8 +576,14 @@ async def watch_positions() -> None:
                 stop = float(pos["stop_price"])
                 target = float(pos["target_price"])
 
-                pnl_usd = (current_price - entry) * size
-                pnl_pct = (current_price - entry) / entry
+                # Detect SHORT: stop is ABOVE entry for shorts
+                is_short = stop > entry
+                if is_short:
+                    pnl_usd = (entry - current_price) * size
+                    pnl_pct = (entry - current_price) / entry
+                else:
+                    pnl_usd = (current_price - entry) * size
+                    pnl_pct = (current_price - entry) / entry
 
                 await db.update("positions", {
                     "current_price": current_price,
@@ -568,64 +593,106 @@ async def watch_positions() -> None:
 
                 # ——————————————————————————————————————
                 # TRAILING STOP + PARTIAL TAKE PROFIT
+                # Handles both LONG and SHORT positions
                 # ——————————————————————————————————————
-                risk = entry - stop  # distancia original de riesgo (1R)
+                risk = abs(entry - stop)  # distancia original de riesgo (1R)
                 exit_reason = None
+                side_label = "SHORT" if is_short else "LONG"
 
-                # 1. Stop loss hit
-                if current_price <= stop:
-                    exit_reason = "stop"
-
-                # 2. Full target hit
-                elif current_price >= target:
-                    exit_reason = "target"
-
-                # 3. Partial take profit at +2R (close 50%)
-                elif risk > 0 and current_price >= entry + risk * 2:
-                    partial_done = pos.get("partial_tp_done", False)
-                    if not partial_done:
-                        half_size = size * 0.5
-                        partial_pnl = (current_price - entry) * half_size
-                        commission = half_size * current_price * 0.001
-                        # Register partial close as trade
-                        await db.insert("trades", {
-                            "symbol": pos["symbol"], "side": "LONG",
-                            "size_units": half_size,
-                            "entry_price": entry, "exit_price": current_price,
-                            "entry_at": pos["opened_at"], "exit_at": _utc_now_iso(),
-                            "pnl_usd": partial_pnl - commission,
-                            "pnl_pct": (current_price - entry) / entry,
-                            "commission_usd": commission,
-                            "exit_reason": "partial_tp",
-                            "pool": pos["pool"], "hold_hours": 0,
-                            "strategy_name": "trailing",
-                        })
-                        # Update position: half size, move stop to breakeven
-                        await db.update("positions", {
-                            "size_units": size - half_size,
-                            "stop_price": entry,  # trailing: stop → breakeven
-                            "partial_tp_done": True,
-                        }, {"symbol": pos["symbol"], "pool": pos["pool"]})
-                        log.info("partial_tp_executed", symbol=pos["symbol"],
-                                 pnl=round(partial_pnl, 2), new_stop=entry)
-                        await db.insert("alerts", {
-                            "level": "info", "category": "position",
-                            "title": f"Partial TP {pos['symbol']} +{((current_price-entry)/entry*100):.1f}%",
-                            "message": f"Cerró 50% en ${current_price:.2f}. Stop → breakeven ${entry:.2f}",
-                            "metadata": {"symbol": pos["symbol"], "pool": pos["pool"]},
-                        })
+                if is_short:
+                    # SHORT: stop hit when price goes UP, target hit when price goes DOWN
+                    if current_price >= stop:
+                        exit_reason = "stop"
+                    elif current_price <= target:
+                        exit_reason = "target"
+                    elif risk > 0 and entry - current_price >= risk * 2:
+                        # Partial TP for shorts at +2R
+                        partial_done = pos.get("partial_tp_done", False)
+                        if not partial_done:
+                            half_size = size * 0.5
+                            partial_pnl = (entry - current_price) * half_size
+                            commission = half_size * current_price * 0.001
+                            await db.insert("trades", {
+                                "symbol": pos["symbol"], "side": "SHORT",
+                                "size_units": half_size,
+                                "entry_price": entry, "exit_price": current_price,
+                                "entry_at": pos["opened_at"], "exit_at": _utc_now_iso(),
+                                "pnl_usd": partial_pnl - commission,
+                                "pnl_pct": (entry - current_price) / entry,
+                                "commission_usd": commission,
+                                "exit_reason": "partial_tp",
+                                "pool": pos["pool"], "hold_hours": 0,
+                                "strategy_name": "trailing",
+                            })
+                            await db.update("positions", {
+                                "size_units": size - half_size,
+                                "stop_price": entry,  # trailing: stop → breakeven
+                                "partial_tp_done": True,
+                            }, {"symbol": pos["symbol"], "pool": pos["pool"]})
+                            log.info("partial_tp_short", symbol=pos["symbol"],
+                                     pnl=round(partial_pnl, 2), new_stop=entry)
+                            await db.insert("alerts", {
+                                "level": "info", "category": "position",
+                                "title": f"Partial TP SHORT {pos['symbol']} +{((entry-current_price)/entry*100):.1f}%",
+                                "message": f"Cerró 50% short en ${current_price:.2f}. Stop → breakeven ${entry:.2f}",
+                                "metadata": {"symbol": pos["symbol"], "pool": pos["pool"]},
+                            })
+                else:
+                    # LONG: original logic
+                    if current_price <= stop:
+                        exit_reason = "stop"
+                    elif current_price >= target:
+                        exit_reason = "target"
+                    elif risk > 0 and current_price >= entry + risk * 2:
+                        partial_done = pos.get("partial_tp_done", False)
+                        if not partial_done:
+                            half_size = size * 0.5
+                            partial_pnl = (current_price - entry) * half_size
+                            commission = half_size * current_price * 0.001
+                            await db.insert("trades", {
+                                "symbol": pos["symbol"], "side": "LONG",
+                                "size_units": half_size,
+                                "entry_price": entry, "exit_price": current_price,
+                                "entry_at": pos["opened_at"], "exit_at": _utc_now_iso(),
+                                "pnl_usd": partial_pnl - commission,
+                                "pnl_pct": (current_price - entry) / entry,
+                                "commission_usd": commission,
+                                "exit_reason": "partial_tp",
+                                "pool": pos["pool"], "hold_hours": 0,
+                                "strategy_name": "trailing",
+                            })
+                            await db.update("positions", {
+                                "size_units": size - half_size,
+                                "stop_price": entry,  # trailing: stop → breakeven
+                                "partial_tp_done": True,
+                            }, {"symbol": pos["symbol"], "pool": pos["pool"]})
+                            log.info("partial_tp_executed", symbol=pos["symbol"],
+                                     pnl=round(partial_pnl, 2), new_stop=entry)
+                            await db.insert("alerts", {
+                                "level": "info", "category": "position",
+                                "title": f"Partial TP {pos['symbol']} +{((current_price-entry)/entry*100):.1f}%",
+                                "message": f"Cerró 50% en ${current_price:.2f}. Stop → breakeven ${entry:.2f}",
+                                "metadata": {"symbol": pos["symbol"], "pool": pos["pool"]},
+                            })
 
                 # 4. Trailing stop: si ya hizo partial, mover stop con el precio
                 if not exit_reason and risk > 0 and pos.get("partial_tp_done"):
-                    # Trail stop at -1R desde el máximo alcanzado
-                    # Usar el current_price como proxy del máximo
-                    new_stop = current_price - risk
-                    if new_stop > stop:
-                        await db.update("positions", {
-                            "stop_price": new_stop,
-                        }, {"symbol": pos["symbol"], "pool": pos["pool"]})
-                        log.debug("trailing_stop_moved", symbol=pos["symbol"],
-                                  old_stop=stop, new_stop=new_stop)
+                    if is_short:
+                        # SHORT trailing: move stop DOWN as price drops
+                        new_stop = current_price + risk
+                        if new_stop < stop:
+                            await db.update("positions", {"stop_price": new_stop},
+                                {"symbol": pos["symbol"], "pool": pos["pool"]})
+                            log.debug("trailing_stop_short", symbol=pos["symbol"],
+                                      old_stop=stop, new_stop=new_stop)
+                    else:
+                        # LONG trailing: move stop UP as price rises
+                        new_stop = current_price - risk
+                        if new_stop > stop:
+                            await db.update("positions", {"stop_price": new_stop},
+                                {"symbol": pos["symbol"], "pool": pos["pool"]})
+                            log.debug("trailing_stop_moved", symbol=pos["symbol"],
+                                      old_stop=stop, new_stop=new_stop)
 
                 if exit_reason:
                     await _close_paper_position(pos, current_price, exit_reason)
@@ -647,8 +714,14 @@ async def _close_paper_position(position: dict, exit_price: float, reason: str) 
     size = float(position["size_units"])
     opened_at = position["opened_at"]
 
-    pnl_usd = (exit_price - entry) * size
-    pnl_pct = (exit_price - entry) / entry
+    # Detect SHORT: stop above entry means it was a short position
+    is_short = float(position.get("stop_price", 0)) > entry
+    if is_short:
+        pnl_usd = (entry - exit_price) * size
+        pnl_pct = (entry - exit_price) / entry
+    else:
+        pnl_usd = (exit_price - entry) * size
+        pnl_pct = (exit_price - entry) / entry
     commission = size * exit_price * 0.001
 
     opened_dt = pd.to_datetime(opened_at)
@@ -669,7 +742,7 @@ async def _close_paper_position(position: dict, exit_price: float, reason: str) 
 
     await db.insert("trades", {
         "symbol": symbol,
-        "side": "LONG",
+        "side": "SHORT" if is_short else "LONG",
         "size_units": size,
         "entry_price": entry,
         "exit_price": exit_price,

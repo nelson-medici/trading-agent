@@ -119,9 +119,11 @@ export default function OverviewView() {
   const [exitBreakdown, setExitBreakdown] = useState<ExitBreakdown[]>([]);
   const [diagOpen, setDiagOpen] = useState(false);
 
+  const [marketPulse, setMarketPulse] = useState<{ fg: number; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
+
   useEffect(() => {
     async function load() {
-      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes] = await Promise.all([
+      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
@@ -130,6 +132,7 @@ export default function OverviewView() {
         supabase.from("alerts").select("id, level, acknowledged").eq("acknowledged", false),
         supabase.from("v_effectiveness_summary").select("*").maybeSingle(),
         supabase.from("v_effectiveness_by_exit_reason").select("*"),
+        supabase.from("features").select("symbol, fear_greed, rsi, regime, adx, price_above_sma200, volatility_regime").in("symbol", ["BTC/USDT", "ETH/USDT"]).order("ts", { ascending: false }).limit(2),
       ]);
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
@@ -159,6 +162,18 @@ export default function OverviewView() {
       }
       if (effRes.data) setEffectiveness(effRes.data as Effectiveness);
       if (exitRes.data) setExitBreakdown(exitRes.data as ExitBreakdown[]);
+      if (marketRes.data && marketRes.data.length > 0) {
+        const btc = (marketRes.data as any[]).find((r: any) => r.symbol === "BTC/USDT");
+        const eth = (marketRes.data as any[]).find((r: any) => r.symbol === "ETH/USDT");
+        if (btc) setMarketPulse({
+          fg: Number(btc.fear_greed ?? 50),
+          regime: btc.regime ?? "neutral",
+          btc_rsi: Number(btc.rsi ?? 50),
+          eth_rsi: Number(eth?.rsi ?? 50),
+          btc_above_200: !!btc.price_above_sma200,
+          btc_adx: Number(btc.adx ?? 20),
+        });
+      }
     }
 
     load();
@@ -205,6 +220,77 @@ export default function OverviewView() {
         <KpiCard label="Drawdown" value={summary.current_dd != null ? formatPct(summary.current_dd) : "—"}
           tone={summary.current_dd && summary.current_dd > 0.08 ? "warn" : "neutral"} icon={Gauge} />
       </div>
+
+      {/* MERCADO — indicador de régimen */}
+      {marketPulse && (
+        <div className={`border p-3 flex items-center gap-4 flex-wrap ${
+          marketPulse.regime === "risk_off" ? "border-red-900/50 bg-red-950/10" :
+          marketPulse.regime === "risk_on" ? "border-emerald-900/50 bg-emerald-950/10" :
+          "border-zinc-800 bg-zinc-950"
+        }`}>
+          {/* Fear & Greed gauge */}
+          <div className="flex items-center gap-2">
+            <div className={`text-2xl font-light tabular-nums ${
+              marketPulse.fg <= 20 ? "text-red-400" :
+              marketPulse.fg <= 40 ? "text-amber-400" :
+              marketPulse.fg <= 60 ? "text-zinc-300" :
+              marketPulse.fg <= 80 ? "text-emerald-400" :
+              "text-emerald-300"
+            }`}>{marketPulse.fg}</div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500">Fear & Greed</div>
+              <div className={`text-[11px] font-medium ${
+                marketPulse.fg <= 20 ? "text-red-400" :
+                marketPulse.fg <= 40 ? "text-amber-400" :
+                marketPulse.fg <= 60 ? "text-zinc-400" :
+                "text-emerald-400"
+              }`}>
+                {marketPulse.fg <= 10 ? "Pánico" :
+                 marketPulse.fg <= 25 ? "Miedo extremo" :
+                 marketPulse.fg <= 40 ? "Miedo" :
+                 marketPulse.fg <= 60 ? "Neutral" :
+                 marketPulse.fg <= 75 ? "Codicia" :
+                 "Codicia extrema"}
+              </div>
+            </div>
+          </div>
+
+          <div className="w-px h-8 bg-zinc-800 hidden md:block" />
+
+          {/* Regime */}
+          <div className="flex items-center gap-1.5">
+            <span className={`w-2 h-2 rounded-full ${
+              marketPulse.regime === "risk_off" ? "bg-red-400" :
+              marketPulse.regime === "risk_on" ? "bg-emerald-400" :
+              "bg-zinc-500"
+            }`} />
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500">Régimen</div>
+              <div className={`text-[11px] font-medium ${
+                marketPulse.regime === "risk_off" ? "text-red-400" :
+                marketPulse.regime === "risk_on" ? "text-emerald-400" :
+                "text-zinc-400"
+              }`}>
+                {marketPulse.regime === "risk_off" ? "Risk Off — Priorizar SHORTs y cash" :
+                 marketPulse.regime === "risk_on" ? "Risk On — Buscar LONGs" :
+                 "Neutral — Operar selectivamente"}
+              </div>
+            </div>
+          </div>
+
+          <div className="w-px h-8 bg-zinc-800 hidden md:block" />
+
+          {/* Quick indicators */}
+          <div className="flex items-center gap-3 text-[11px]">
+            <span className="text-zinc-500">BTC RSI <span className={marketPulse.btc_rsi < 30 ? "text-red-400" : marketPulse.btc_rsi > 70 ? "text-emerald-400" : "text-zinc-300"}>{marketPulse.btc_rsi.toFixed(0)}</span></span>
+            <span className="text-zinc-500">ETH RSI <span className={marketPulse.eth_rsi < 30 ? "text-red-400" : marketPulse.eth_rsi > 70 ? "text-emerald-400" : "text-zinc-300"}>{marketPulse.eth_rsi.toFixed(0)}</span></span>
+            <span className="text-zinc-500">ADX <span className={marketPulse.btc_adx > 25 ? "text-zinc-200" : "text-zinc-500"}>{marketPulse.btc_adx.toFixed(0)}</span></span>
+            <span className={marketPulse.btc_above_200 ? "text-emerald-400" : "text-red-400"}>
+              {marketPulse.btc_above_200 ? "▲ SMA200" : "▼ SMA200"}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* EFECTIVIDAD — debajo de equity */}
       <div className="border border-zinc-800 bg-zinc-950 p-4">
