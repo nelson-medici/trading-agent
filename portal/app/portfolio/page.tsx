@@ -89,6 +89,41 @@ export default function PortfolioPage() {
     return () => clearInterval(iv);
   }, [supabase, loading]);
 
+  // ── Close position manually ──
+  async function handleClosePosition(pos: Position) {
+    if (!confirm(`¿Cerrar posición de ${pos.symbol} (${pos.pool})?\n\nPnL actual: $${(pos.unrealized_pnl_usd ?? 0).toFixed(2)}`)) return;
+    try {
+      const curr = pos.current_price ?? pos.entry_price;
+      const pnl = (pos.unrealized_pnl_usd ?? 0);
+      const pnlPct = (pos.unrealized_pnl_pct ?? 0);
+      const commission = pos.size_units * curr * 0.001;
+      // Insert trade record
+      await supabase.from("trades").insert({
+        symbol: pos.symbol, side: pos.side || "LONG",
+        size_units: pos.size_units, entry_price: pos.entry_price,
+        exit_price: curr, entry_at: pos.opened_at, exit_at: new Date().toISOString(),
+        pnl_usd: pnl - commission, pnl_pct: pnlPct,
+        commission_usd: commission, exit_reason: "manual",
+        pool: pos.pool, hold_hours: 0,
+        score_at_entry: pos.score_at_entry, score_at_exit: pos.current_score,
+        strategy_name: "manual_close",
+      });
+      // Delete position
+      await supabase.from("positions").delete().eq("id", pos.id);
+      // Create alert
+      await supabase.from("alerts").insert({
+        level: "info", category: "trade",
+        title: `[manual] ${pos.symbol} cerrado`,
+        message: `PnL: $${pnl.toFixed(2)} (${(pnlPct * 100).toFixed(2)}%)`,
+        metadata: { symbol: pos.symbol, pool: pos.pool },
+      });
+      // Refresh
+      setPositions((prev) => prev.filter((p) => p.id !== pos.id));
+    } catch (e) {
+      alert("Error cerrando posición: " + (e as Error).message);
+    }
+  }
+
   // Último snapshot POR POOL (no por pool y ts; una fila por pool)
   const latestByPool = useMemo(() => {
     const map = new Map<string, Equity>();
@@ -235,16 +270,35 @@ export default function PortfolioPage() {
                           </div>
                         </div>
                       </div>
+                      {/* Distance to stop bar */}
+                      {(() => {
+                        const curr = p.current_price ?? p.entry_price;
+                        const ds = curr > 0 ? ((curr - p.stop_price) / curr * 100) : 0;
+                        const dsColor = ds < 1 ? "bg-red-500" : ds < 3 ? "bg-amber-500" : "bg-zinc-600";
+                        const dsTextColor = ds < 1 ? "text-red-400" : ds < 3 ? "text-amber-400" : "text-zinc-500";
+                        return (
+                          <div className="mb-2">
+                            <div className="flex items-center justify-between text-[10px] mb-0.5">
+                              <span className={dsTextColor}>Dist. stop: {ds.toFixed(1)}%</span>
+                              {ds < 1 && <span className="text-red-400 text-[9px]">⚠ Peligro</span>}
+                            </div>
+                            <div className="h-1 bg-zinc-800 rounded-full overflow-hidden">
+                              <div className={`h-full rounded-full ${dsColor}`} style={{ width: `${Math.min(100, ds * 10)}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })()}
                       <div className="grid grid-cols-3 gap-2 text-[11px]">
                         <KV k="Entry" v={`$${p.entry_price.toFixed(4)}`} />
                         <KV k="Current" v={`$${(p.current_price ?? p.entry_price).toFixed(4)}`} />
-                        <KV k="Score" v={(p.current_score ?? 0).toFixed(1)} />
                         <KV k="Stop" v={`$${p.stop_price.toFixed(4)}`} tone="danger" />
-                        <KV k="Target" v={`$${p.target_price.toFixed(4)}`} tone="success" />
-                        <KV k="Size" v={p.size_units.toFixed(4)} />
                       </div>
-                      <div className="mt-2 pt-2 border-t border-zinc-900 text-[10px] text-zinc-500">
-                        Abierta {new Date(p.opened_at).toLocaleString()}
+                      <div className="mt-2 pt-2 border-t border-zinc-900 flex items-center justify-between">
+                        <span className="text-[10px] text-zinc-500">Abierta {new Date(p.opened_at).toLocaleString()}</span>
+                        <button onClick={() => handleClosePosition(p)}
+                          className="text-[10px] uppercase tracking-wider px-2 py-0.5 border border-zinc-800 text-zinc-500 hover:text-red-300 hover:border-red-800">
+                          Cerrar
+                        </button>
                       </div>
                     </div>
                   );
@@ -253,23 +307,38 @@ export default function PortfolioPage() {
 
               {/* DESKTOP: tabla */}
               <div className="hidden md:block">
-            <Table headers={["Symbol", "Pool", "Side", "Size", "Entry", "Current", "Stop", "Target", "PnL $", "PnL %", "Score", "Opened"]}>
+            <Table headers={["Symbol", "Pool", "Entry", "Current", "PnL", "Dist. Stop", "Stop", "Target", ""]}>
               {filteredPositions.map((p) => {
                 const pnlPos = (p.unrealized_pnl_usd ?? 0) >= 0;
+                const curr = p.current_price ?? p.entry_price;
+                const distStop = curr > 0 ? ((curr - p.stop_price) / curr * 100) : 0;
+                const distStopColor = distStop < 1 ? "text-red-400 font-medium" : distStop < 3 ? "text-amber-400" : "text-zinc-400";
                 return (
                   <tr key={p.id} className="border-b border-zinc-900">
-                    <td className="px-3 py-2 text-zinc-100 font-medium">{p.symbol}</td>
+                    <td className="px-3 py-2">
+                      <div className="text-zinc-100 font-medium">{p.symbol}</div>
+                      <div className="text-[9px] text-zinc-600 uppercase">{p.side}</div>
+                    </td>
                     <td className="px-3 py-2 text-[10px] uppercase text-zinc-500">{p.pool}</td>
-                    <td className="px-3 py-2 text-zinc-400">{p.side}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{p.size_units.toFixed(6)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">${p.entry_price.toFixed(4)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">${(p.current_price ?? p.entry_price).toFixed(4)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums text-red-400">${p.stop_price.toFixed(4)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums text-emerald-400">${p.target_price.toFixed(4)}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>{formatUsd(p.unrealized_pnl_usd ?? 0)}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>{((p.unrealized_pnl_pct ?? 0) * 100).toFixed(2)}%</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{(p.current_score ?? 0).toFixed(1)}</td>
-                    <td className="px-3 py-2 text-right text-zinc-500 text-[10px]">{new Date(p.opened_at).toLocaleString()}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">${curr.toFixed(4)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>
+                      <div>{formatUsd(p.unrealized_pnl_usd ?? 0)}</div>
+                      <div className="text-[10px]">{((p.unrealized_pnl_pct ?? 0) * 100).toFixed(2)}%</div>
+                    </td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${distStopColor}`} title={`Stop: $${p.stop_price.toFixed(4)}`}>
+                      {distStop.toFixed(1)}%
+                      {distStop < 1 && <span className="ml-1 text-[9px]">⚠</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums text-red-400/60 text-[11px]">${p.stop_price.toFixed(4)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-emerald-400/60 text-[11px]">${p.target_price.toFixed(4)}</td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        onClick={() => handleClosePosition(p)}
+                        className="text-[10px] uppercase tracking-wider px-2 py-1 border border-zinc-800 text-zinc-500 hover:text-red-300 hover:border-red-800 transition-colors"
+                        title="Cerrar posición manualmente"
+                      >Cerrar</button>
+                    </td>
                   </tr>
                 );
               })}

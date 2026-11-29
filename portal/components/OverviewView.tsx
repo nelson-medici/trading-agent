@@ -268,16 +268,17 @@ export default function OverviewView() {
             <MiniKpi label="Win Rate" value={`${effectiveness.win_rate_pct}%`}
               tone={effectiveness.win_rate_pct >= 50 ? "success" : effectiveness.win_rate_pct >= 35 ? "warn" : "danger"} />
             <MiniKpi label="Trades" value={`${effectiveness.wins}W / ${effectiveness.losses}L`} />
-            <MiniKpi label="Profit Factor"
-              value={effectiveness.profit_factor != null ? effectiveness.profit_factor.toFixed(2) : "—"}
+            <MiniKpi label="Por $1 perdido, ganó" hint="Profit Factor: ratio ganancia bruta / pérdida bruta. >1.5 = bueno"
+              value={effectiveness.profit_factor != null ? `$${effectiveness.profit_factor.toFixed(2)}` : "—"}
               tone={effectiveness.profit_factor != null ? (effectiveness.profit_factor >= 1.5 ? "success" : effectiveness.profit_factor >= 1 ? "warn" : "danger") : "neutral"} />
-            <MiniKpi label="R:R Real"
-              value={effectiveness.reward_risk_ratio != null ? effectiveness.reward_risk_ratio.toFixed(2) : "—"}
+            <MiniKpi label="Ganancia vs riesgo" hint="R:R real promedio: cuánto ganás por cada dólar arriesgado. >1.5 = bueno"
+              value={effectiveness.reward_risk_ratio != null ? `${effectiveness.reward_risk_ratio.toFixed(2)}:1` : "—"}
               tone={effectiveness.reward_risk_ratio != null && effectiveness.reward_risk_ratio >= 1.5 ? "success" : "neutral"} />
-            <MiniKpi label="EV / Trade"
+            <MiniKpi label="Ganancia prom. por trade" hint="Expected Value: cuánto ganás/perdés en promedio por cada trade"
               value={formatUsd(effectiveness.expected_value)}
               tone={effectiveness.expected_value > 0 ? "success" : effectiveness.expected_value < 0 ? "danger" : "neutral"} />
-            <MiniKpi label="Racha pérdidas" value={`${effectiveness.max_loss_streak}`}
+            <MiniKpi label="Pérdidas seguidas máx." hint="Mayor cantidad de trades perdedores consecutivos"
+              value={`${effectiveness.max_loss_streak}`}
               tone={effectiveness.max_loss_streak >= 4 ? "danger" : effectiveness.max_loss_streak >= 3 ? "warn" : "neutral"} />
           </div>
         )}
@@ -547,14 +548,22 @@ function scoreColor(score: number): string {
   return "text-zinc-500";
 }
 
-function MiniKpi({ label, value, tone = "neutral" }: { label: string; value: any; tone?: string }) {
+function MiniKpi({ label, value, tone = "neutral", hint }: { label: string; value: any; tone?: string; hint?: string }) {
   const color = {
     neutral: "text-zinc-200", success: "text-emerald-400", warn: "text-amber-400", danger: "text-red-400",
   }[tone] || "text-zinc-200";
   return (
-    <div className="bg-zinc-900/50 px-2.5 py-2 border border-zinc-900">
-      <div className="text-[9px] uppercase tracking-wider text-zinc-600">{label}</div>
+    <div className="bg-zinc-900/50 px-2.5 py-2 border border-zinc-900 group relative">
+      <div className="text-[9px] uppercase tracking-wider text-zinc-600 flex items-center gap-1">
+        {label}
+        {hint && <Info className="w-2.5 h-2.5 text-zinc-700 group-hover:text-zinc-400 cursor-help" />}
+      </div>
       <div className={`text-sm tabular-nums font-mono mt-0.5 ${color}`}>{value}</div>
+      {hint && (
+        <div className="absolute bottom-full left-0 mb-1 px-2 py-1 bg-zinc-800 border border-zinc-700 text-[10px] text-zinc-300 max-w-[220px] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50 leading-tight">
+          {hint}
+        </div>
+      )}
     </div>
   );
 }

@@ -136,12 +136,36 @@ export default function Shell({ current, children }: { current: View; children: 
   }
 
   const unreadAlerts = alerts.filter((a) => !a.acknowledged);
-  const unreadCount = unreadAlerts.length;
-  const highestSeverity = unreadAlerts.reduce((max, a) => {
+  // Bell only counts warn + critical (info goes to activity log)
+  const importantAlerts = unreadAlerts.filter((a) => a.severity === "warn" || a.severity === "critical");
+  const unreadCount = importantAlerts.length;
+  const highestSeverity = importantAlerts.reduce((max, a) => {
     const rank = { critical: 3, warn: 2, info: 1 }[a.severity] || 0;
     const maxRank = { critical: 3, warn: 2, info: 1 }[max] || 0;
     return rank > maxRank ? a.severity : max;
   }, "info");
+
+  // ── System status banner ──
+  const systemStatus = (() => {
+    if (!kpis) return null;
+    const engineDown = kpis.engine_status !== "healthy" || (kpis.engine_seconds_since_heartbeat ?? 999) > 120;
+    const hasCritical = importantAlerts.some((a) => a.severity === "critical");
+    // Drawdown check from equity
+    const gain = kpis.total_gain ?? 0;
+    const invested = kpis.total_invested ?? 1;
+    const ddPct = invested > 0 ? Math.abs(Math.min(0, gain)) / invested * 100 : 0;
+
+    if (engineDown || hasCritical) {
+      return { level: "danger" as const, text: engineDown ? "Engine sin respuesta" : importantAlerts.find(a => a.severity === "critical")?.title ?? "Alerta crítica activa" };
+    }
+    if (ddPct > 8 || (kpis.open_positions ?? 0) > 10) {
+      const reasons: string[] = [];
+      if (ddPct > 8) reasons.push(`Drawdown ${ddPct.toFixed(1)}%`);
+      if ((kpis.open_positions ?? 0) > 10) reasons.push(`${kpis.open_positions} posiciones abiertas`);
+      return { level: "warning" as const, text: reasons.join(" · ") };
+    }
+    return { level: "ok" as const, text: `${kpis.open_positions ?? 0} posiciones · Engine activo` };
+  })();
 
   const currentMeta = VIEW_META[current];
 
@@ -197,18 +221,16 @@ export default function Shell({ current, children }: { current: View; children: 
               </div>
             )}
 
-            {/* KPIs permanentes — completos solo en desktop (ya no incluyen el dot) */}
+            {/* Header KPIs: solo Equity + PnL del día (el detalle vive en el dashboard) */}
             {kpis && (
-              <div className="hidden md:flex items-center gap-4 border border-zinc-800 bg-zinc-950 px-3 py-1">
+              <div className="hidden md:flex items-center gap-3 border border-zinc-800 bg-zinc-950 px-3 py-1">
                 <KpiItem label="Equity" value={kpis.current_equity != null ? `$${kpis.current_equity.toFixed(2)}` : "—"} tone="accent" />
-                <KpiItem label="Inv" value={kpis.total_invested != null ? `$${kpis.total_invested.toFixed(0)}` : "—"} />
                 <KpiItem
-                  label="Gain"
+                  label="PnL"
                   value={kpis.total_gain != null ? `${kpis.total_gain >= 0 ? "+" : ""}$${kpis.total_gain.toFixed(2)}` : "—"}
                   sub={kpis.total_gain_pct != null ? `${(kpis.total_gain_pct * 100).toFixed(1)}%` : undefined}
                   tone={(kpis.total_gain ?? 0) > 0 ? "success" : (kpis.total_gain ?? 0) < 0 ? "danger" : "neutral"}
                 />
-                <KpiItem label="Pos" value={kpis.open_positions ?? 0} />
               </div>
             )}
 
@@ -246,11 +268,15 @@ export default function Shell({ current, children }: { current: View; children: 
                       )}
                     </div>
                     <div className="overflow-y-auto">
-                      {alerts.length === 0 ? (
-                        <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas aún.</div>
-                      ) : (
-                        alerts.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ackAlert(a.id)} />)
-                      )}
+                      {(() => {
+                        // Show only warn + critical by default in the bell
+                        const filtered = alerts.filter((a) => a.severity === "warn" || a.severity === "critical");
+                        const shown = filtered.length > 0 ? filtered : alerts.slice(0, 5);
+                        if (shown.length === 0) {
+                          return <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas importantes.</div>;
+                        }
+                        return shown.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ackAlert(a.id)} />);
+                      })()}
                     </div>
                     <div className="px-3 py-2 border-t border-zinc-900 flex items-center justify-between text-[10px]">
                       <Link href="/alerts" onClick={() => setNotifOpen(false)} className="text-violet-300 hover:underline">
@@ -372,7 +398,23 @@ export default function Shell({ current, children }: { current: View; children: 
         )}
       </header>
 
-      <div className="px-4 pt-4 md:pt-6 pb-3 md:pb-4">
+      {/* ── System Status Banner ── */}
+      {systemStatus && (
+        <div className={`px-4 py-1.5 text-[11px] flex items-center gap-2 ${
+          systemStatus.level === "danger" ? "bg-red-950/40 border-b border-red-900 text-red-300" :
+          systemStatus.level === "warning" ? "bg-amber-950/30 border-b border-amber-900 text-amber-300" :
+          "bg-emerald-950/20 border-b border-emerald-900/30 text-emerald-400/70"
+        }`}>
+          <span className={`w-2 h-2 rounded-full flex-shrink-0 ${
+            systemStatus.level === "danger" ? "bg-red-400 animate-pulse" :
+            systemStatus.level === "warning" ? "bg-amber-400" :
+            "bg-emerald-400"
+          }`} />
+          <span>{systemStatus.text}</span>
+        </div>
+      )}
+
+      <div className="px-4 pt-3 md:pt-4 pb-2 md:pb-3">
         <div className="flex items-baseline gap-3 flex-wrap">
           <h1 className="text-2xl md:text-3xl text-zinc-100" style={{ fontFamily: "Fraunces, serif", fontWeight: 300 }}>{currentMeta.label}</h1>
           <span className="text-[10px] text-zinc-600 font-mono" title={`Build time: ${process.env.NEXT_PUBLIC_BUILD_TIME}`}>
