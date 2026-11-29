@@ -79,6 +79,12 @@ async def _activate(store, sess: dict, now: datetime) -> dict | None:
         return None
 
     cfg["capital_pool"] = pool
+    # Merge session-specific params (like timeframe) into config
+    sess_params = sess.get("params") or {}
+    if isinstance(sess_params, dict):
+        for k, v in sess_params.items():
+            if v is not None:
+                cfg[k] = v
     upd = {
         "status": "active",
         "started_at": _iso(now),
@@ -110,8 +116,12 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     symbol = sess["symbol"]
     trade = await store.open_trade(sess["id"])
 
+    # Timeframe: session can operate on 1m or 5m candles
+    timeframe = p.get("timeframe", "1m")
+    candle_limit = 360 if timeframe == "1m" else 200  # 6h of 1m or ~16h of 5m
+
     try:
-        df = prepare(await market.fetch_candles(symbol, 360))
+        df = prepare(await market.fetch_candles(symbol, candle_limit, timeframe=timeframe))
         bid, ask = await market.fetch_quote(symbol)
     except Exception as e:  # sin datos no se decide nada; si expiró igual se cierra abajo
         log.error("scalper_market_fetch_failed", symbol=symbol, error=str(e))
@@ -120,7 +130,6 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     have_data = df is not None and len(df) > 0 and bid > 0 and ask > 0
     if not have_data:
         log.warning("scalper_no_data", symbol=symbol)
-        st["last_note"] = "sin datos de mercado — reintentando"
     st = {  # estado mutable de la sesión para este tick
         "trades_count": int(sess["trades_count"]), "wins": int(sess["wins"]), "losses": int(sess["losses"]),
         "consecutive_losses": int(sess["consecutive_losses"]),
@@ -129,6 +138,9 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
         "last_score": sess.get("last_score"), "last_note": sess.get("last_note"),
     }
     capital = float(sess["capital_usd"])
+
+    if not have_data:
+        st["last_note"] = "sin datos de mercado — reintentando"
 
     # 1) Gestionar trade abierto
     if trade and have_data:
@@ -149,7 +161,21 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     elif await store.kill_active():
         reason, detail = "kill_switch", "Kill switch activado durante la sesión."
     elif now >= _dt(sess["ends_at"]):
-        reason, detail = "time_expired", "Se cumplió la duración de la sesión."
+        # Time limit is a SOFT cap, not the primary exit
+        # If there's an active trade or the score is still high, extend the session
+        if trade:
+            # Don't cut while in a trade — let it play out
+            pass
+        elif st.get("last_score") is not None and float(st["last_score"]) >= p.get("min_regime_score", 40):
+            # Score still good — extend the session by 15 min
+            new_end = now + timedelta(minutes=15)
+            await store.update_session(sess["id"], {"ends_at": _iso(new_end)})
+            sess["ends_at"] = _iso(new_end)
+            st["last_note"] = f"sesión extendida: score {st['last_score']:.0f} aún activo"
+            log.info("scalper_session_extended", symbol=symbol, score=st["last_score"],
+                     new_end=_iso(new_end))
+        else:
+            reason, detail = "time_expired", "Tiempo cumplido y score bajo: oportunidad agotada."
     elif have_data and not p.get("allow_short", False) and (fc := flash_crash(df, p["flash_crash_pct"])) is not None:
         # Only kill session on flash crash if we CAN'T short — otherwise it's an opportunity
         reason, detail = "flash_crash", f"Caída de {fc * 100:.2f}% en 5 min: se sale (shorts no habilitados)."

@@ -124,7 +124,20 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             if prev_above:
                 persistent_symbols.add(symbol)
 
-            candidates.append({"symbol": symbol, "score": score, "persistent": symbol in persistent_symbols})
+            # Also check 5m candles — use the better timeframe
+            best_tf = "1m"
+            try:
+                df5 = await market.fetch_candles(symbol, 200, timeframe="5m")
+                score5, comp5, note5, _bias5 = scalp_score(df5, p)
+                if score5 > score:
+                    best_tf = "5m"
+                    log.info("scalper_5m_better", symbol=symbol, score_1m=round(score, 1),
+                             score_5m=round(score5, 1))
+            except Exception:
+                pass  # 5m fetch failed, stick with 1m
+
+            candidates.append({"symbol": symbol, "score": score, "persistent": symbol in persistent_symbols,
+                               "timeframe": best_tf})
             last = await store.last_opportunity_at(symbol)
             if last and (now - last).total_seconds() / 60 < p["alert_cooldown_min"]:
                 continue
@@ -208,11 +221,13 @@ async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datet
         log.info("scalper_auto_start_attempting", symbol=cand["symbol"], score=cand["score"],
                  auto_config=auto, recent_autos=len(autos), remaining_slots=remaining_slots)
         try:
+            tf = cand.get("timeframe", "1m")
             await store.insert_session({
                 "symbol": cand["symbol"], "duration_min": int(auto["duration_min"]),
                 "max_capital_usd": float(auto["capital_usd"]), "max_trades": int(auto["max_trades"]),
                 "status": "requested", "auto": True, "requested_at": now.isoformat(),
-                "last_note": f"auto-inicio por score {cand['score']:.0f}",
+                "last_note": f"auto-inicio por score {cand['score']:.0f} ({tf})",
+                "params": {"timeframe": tf},
             })
             log.info("scalper_auto_started", symbol=cand["symbol"], score=cand["score"])
             await store.insert_alert(

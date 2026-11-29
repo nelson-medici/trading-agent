@@ -40,7 +40,7 @@ class FakeMarket:
     def __init__(self, df, bid, ask):
         self.df, self.bid, self.ask = df, bid, ask
 
-    async def fetch_candles(self, symbol, limit=360):
+    async def fetch_candles(self, symbol, limit=360, timeframe="1m"):
         return self.df
 
     async def fetch_quote(self, symbol):
@@ -226,10 +226,24 @@ def test_time_stop_on_stalled_trade():
 def test_expiry_flattens_and_completes():
     store = FakeStore(new_session(duration_min=15))
     mkt, tr = _open_position(store, with_breakout(candles(**LIVE)))
-    mkt.bid = tr["entry_price"] * 1.002
-    run(tick(store, mkt, T0 + timedelta(minutes=16)))
-    assert tr["exit_reason"] in ("session_end", "time_stop")
-    assert store.session["status"] == "completed" and store.session["stop_reason"] == "time_expired"
+    # Stall the trade so time_stop kicks in at 10 min
+    mkt.bid = tr["entry_price"] * 1.0001
+    mkt.ask = mkt.bid * 1.0001
+    run(tick(store, mkt, T0 + timedelta(minutes=11)))
+    assert tr["exit_reason"] == "time_stop"
+    # Switch to dead market so score drops → session eventually stops
+    dead = candles(n=300, noise=0.00005)
+    mkt.df = dead
+    mkt.bid, mkt.ask = 100, 100.01
+    # Run multiple ticks to trigger regime_deteriorated (needs 3 low-score candles)
+    for i in range(1, 6):
+        df2 = dead.copy()
+        df2["ts"] = df2["ts"] + timedelta(minutes=15 + i)
+        mkt.df = df2
+        run(tick(store, mkt, T0 + timedelta(minutes=15 + i)))
+        if store.session["status"] in ("completed", "stopped"):
+            break
+    assert store.session["status"] in ("completed", "stopped")
     assert not [t for t in store.trades if t["status"] == "open"]
 
 

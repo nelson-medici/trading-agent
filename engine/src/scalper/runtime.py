@@ -96,14 +96,14 @@ class SupabaseStore:
 
 
 class BinanceMarket:
-    """Velas 1m y cotización en vivo. Reutiliza una sola conexión CCXT."""
+    """Velas en múltiples timeframes y cotización en vivo. Reutiliza una sola conexión CCXT."""
 
     def __init__(self):
         from src.data.market_crypto import CryptoMarketData
         self.md = CryptoMarketData()
 
-    async def fetch_candles(self, symbol: str, limit: int = 360) -> pd.DataFrame:
-        rows = await self.md.fetch_ohlcv(symbol, "1m", limit)
+    async def fetch_candles(self, symbol: str, limit: int = 360, timeframe: str = "1m") -> pd.DataFrame:
+        rows = await self.md.fetch_ohlcv(symbol, timeframe, limit)
         if not rows:
             raise RuntimeError(f"sin velas 1m para {symbol}")
         return pd.DataFrame(rows)
