@@ -6,6 +6,7 @@ import structlog
 log = structlog.get_logger()
 
 _market = None
+_realtime_market = None  # WebSocket-backed market wrapper
 
 
 class SupabaseStore:
@@ -138,13 +139,54 @@ def _mark_market_ok():
     _market_fail_count = 0
 
 
+async def _get_realtime_market(sessions: list[dict]) -> 'BinanceMarket | RealtimeMarket':
+    """Get a WebSocket-backed market if possible, falling back to REST."""
+    global _realtime_market
+    try:
+        from src.scalper.ws_feed import get_feed, RealtimeMarket
+        feed = get_feed()
+        symbols = list({s["symbol"] for s in sessions if s.get("symbol")})
+        if symbols:
+            # Determine timeframe from first session's params
+            tf = "1m"
+            for s in sessions:
+                p = s.get("params") or {}
+                if p.get("timeframe"):
+                    tf = p["timeframe"]
+                    break
+            # Start/update feed if needed
+            if not feed.is_running or set(symbols) != set(feed._symbols):
+                await feed.start(symbols, timeframe=tf)
+                log.info("realtime_market_started", symbols=symbols, tf=tf)
+
+            base_market = _get_market()
+            _realtime_market = RealtimeMarket(feed, base_market)
+            return _realtime_market
+    except Exception as e:
+        log.debug("realtime_market_fallback", error=str(e))
+    return _get_market()
+
+
+async def _stop_feed_if_idle() -> None:
+    """Stop the WebSocket feed when no sessions are active."""
+    try:
+        from src.scalper.ws_feed import get_feed
+        feed = get_feed()
+        if feed.is_running:
+            await feed.stop()
+            log.info("realtime_feed_stopped_idle")
+    except Exception:
+        pass
+
+
 async def run_tick() -> None:
     from src.scalper.session import tick
     store = SupabaseStore()
     sessions = await store.live_sessions()
     if not sessions:
+        await _stop_feed_if_idle()
         return  # camino barato: sin sesiones no se toca el exchange
-    market = _get_market()
+    market = await _get_realtime_market(sessions)
     for sess in sessions:
         await tick(store, market, sess=sess)
 
