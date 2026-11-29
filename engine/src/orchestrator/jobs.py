@@ -823,6 +823,33 @@ async def run_auto_analyzer() -> None:
         log.error("auto_analyzer_failed", error=str(e), exc_info=True)
 
 
+async def run_candle_watcher() -> None:
+    """Cada cierre de vela (~hora). Escanea patrones de price action en todos los símbolos."""
+    try:
+        from src.patterns.candle_watcher import run_candle_watcher
+        await run_candle_watcher()
+    except Exception as e:
+        log.error("candle_watcher_failed", error=str(e), exc_info=True)
+
+
+async def update_attention_levels() -> None:
+    """Cada 15 min. Evalúa qué nivel de atención merece cada símbolo."""
+    try:
+        from src.orchestrator.adaptive_monitor import update_attention_levels
+        await update_attention_levels()
+    except Exception as e:
+        log.error("attention_update_failed", error=str(e), exc_info=True)
+
+
+async def run_adaptive_scan() -> None:
+    """Cada 5 min. Escanea activos en modo watching/active con timeframes más cortos."""
+    try:
+        from src.orchestrator.adaptive_monitor import run_adaptive_scan
+        await run_adaptive_scan()
+    except Exception as e:
+        log.error("adaptive_scan_failed", error=str(e), exc_info=True)
+
+
 async def run_sentiment_scan() -> None:
     """Cada 30 min. Corre el provider de sentimiento configurado."""
     try:

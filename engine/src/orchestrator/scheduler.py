@@ -55,8 +55,21 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_trigger_monitor, IntervalTrigger(minutes=1), id="trigger_monitor",
                       max_instances=1, coalesce=True)
 
-    # Auto-analyzer: detecta patrones y crea triggers automáticamente cada 15 min
+    # Auto-analyzer: detecta patrones chartistas y crea triggers cada 15 min
     scheduler.add_job(jobs.run_auto_analyzer, IntervalTrigger(minutes=15), id="auto_analyzer",
+                      max_instances=1, coalesce=True)
+
+    # Candle Watcher: escanea price action en cada cierre de vela (cada hora, minuto 10)
+    # Corre después de la ingesta (min 5) y antes del scoring (min 15)
+    scheduler.add_job(jobs.run_candle_watcher, CronTrigger(minute=10), id="candle_watcher",
+                      max_instances=1, coalesce=True)
+
+    # Attention levels: evalúa qué símbolos necesitan más frecuencia (cada 15 min)
+    scheduler.add_job(jobs.update_attention_levels, IntervalTrigger(minutes=15), id="attention_levels",
+                      max_instances=1, coalesce=True)
+
+    # Adaptive scan: monitoreo intensivo para símbolos en watching/active (cada 5 min)
+    scheduler.add_job(jobs.run_adaptive_scan, IntervalTrigger(minutes=5), id="adaptive_scan",
                       max_instances=1, coalesce=True)
 
     # Sentiment scan: corre el provider de sentimiento cada 30 min
@@ -88,6 +101,7 @@ async def run_startup_jobs() -> None:
     try:
         await jobs.heartbeat()
         await jobs.ingest_market_data()
+        await jobs.run_candle_watcher()
         await jobs.compute_features_and_score()
         await jobs.evaluate_decisions()
         await jobs.evaluate_strategies()
