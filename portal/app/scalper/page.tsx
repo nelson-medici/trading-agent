@@ -272,9 +272,20 @@ export default function ScalperPage() {
           </section>
         ) : (
           <section className="border border-zinc-800 bg-zinc-950 p-3">
-            <div className="flex items-center gap-3 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap text-[11px]">
               <select value={symbol} onChange={(e) => setSymbol(e.target.value)} className={inputCls + " w-36"}>
-                {Array.from(new Set([...watchlist, symbol])).map((s) => <option key={s} value={s}>{s}</option>)}
+                {(() => {
+                  const sorted = Array.from(new Set([...watchlist, symbol])).sort();
+                  const major = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT"];
+                  const majors = sorted.filter((s) => major.includes(s));
+                  const rest = sorted.filter((s) => !major.includes(s));
+                  return (
+                    <>
+                      <optgroup label="Major">{majors.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
+                      <optgroup label="Altcoins">{rest.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>
+                    </>
+                  );
+                })()}
               </select>
               <Choice value={duration} onChange={setDuration} options={[15, 30, 60]} suffix="m" />
               <Choice value={capital} onChange={setCapital} options={[10, 25, 50]} prefix="$" />

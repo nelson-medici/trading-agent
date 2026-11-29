@@ -11,15 +11,21 @@ import { detectCandlePatterns, detectMarketStructure, type CandlePattern, type S
 import { detectChartPatterns, type ChartPattern } from "@/lib/chartPatterns";
 import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCircle, Save, ChevronDown, ChevronUp } from "lucide-react";
 
-const UNIVERSE_CRYPTO = [
-  "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT",
-  "DOGE/USDT", "ADA/USDT", "AVAX/USDT", "LINK/USDT", "DOT/USDT",
-  "SUI/USDT", "NEAR/USDT", "UNI/USDT", "LTC/USDT", "PEPE/USDT",
-  "TRX/USDT", "HYPE/USDT", "ENA/USDT", "ARB/USDT", "MATIC/USDT",
-  "OP/USDT", "FIL/USDT", "ATOM/USDT", "APT/USDT", "INJ/USDT",
-  "TIA/USDT", "SEI/USDT", "FET/USDT", "RENDER/USDT", "WLD/USDT",
+// Grouped and sorted alphabetically within each group
+const UNIVERSE_CRYPTO_GROUPS: { label: string; symbols: string[] }[] = [
+  { label: "Major", symbols: ["BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT", "XRP/USDT"] },
+  { label: "Layer 1", symbols: ["ADA/USDT", "APT/USDT", "ATOM/USDT", "AVAX/USDT", "DOT/USDT", "NEAR/USDT", "SEI/USDT", "SUI/USDT", "TIA/USDT"] },
+  { label: "DeFi", symbols: ["ENA/USDT", "FET/USDT", "INJ/USDT", "LINK/USDT", "RENDER/USDT", "UNI/USDT"] },
+  { label: "Otros", symbols: ["ARB/USDT", "DOGE/USDT", "FIL/USDT", "HYPE/USDT", "LTC/USDT", "MATIC/USDT", "OP/USDT", "PEPE/USDT", "TRX/USDT", "WLD/USDT"] },
 ];
-const UNIVERSE_EQUITIES = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "TSLA", "META", "AMZN"];
+const UNIVERSE_CRYPTO = UNIVERSE_CRYPTO_GROUPS.flatMap((g) => g.symbols);
+
+const UNIVERSE_EQUITIES_GROUPS: { label: string; symbols: string[] }[] = [
+  { label: "Índices", symbols: ["QQQ", "SPY", "VOO"] },
+  { label: "Tech", symbols: ["AAPL", "AMZN", "AVGO", "GOOGL", "META", "MSFT", "NVDA", "TSLA"] },
+  { label: "Sectores", symbols: ["AMD", "IBIT", "SMH", "XLE", "XLF", "XLK"] },
+];
+const UNIVERSE_EQUITIES = UNIVERSE_EQUITIES_GROUPS.flatMap((g) => g.symbols);
 
 interface Trade {
   symbol: string;
@@ -687,7 +693,7 @@ export default function ChartsPage() {
 
   if (loading) return null;
 
-  const options = assetClass === "crypto" ? UNIVERSE_CRYPTO : UNIVERSE_EQUITIES;
+  const groups = assetClass === "crypto" ? UNIVERSE_CRYPTO_GROUPS : UNIVERSE_EQUITIES_GROUPS;
 
   return (
     <Shell current="charts">
@@ -705,7 +711,11 @@ export default function ChartsPage() {
 
           <select value={symbol} onChange={(e) => setSymbol(e.target.value)}
             className="bg-black border border-zinc-800 px-2 py-1 text-xs text-zinc-100 focus:border-lime-500 outline-none font-mono">
-            {options.map((s) => <option key={s} value={s}>{s}</option>)}
+            {groups.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.symbols.map((s) => <option key={s} value={s}>{s}</option>)}
+              </optgroup>
+            ))}
           </select>
 
           <div className="flex items-center gap-1">
