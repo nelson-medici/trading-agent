@@ -270,13 +270,12 @@ export default function Shell({ current, children }: { current: View; children: 
                     </div>
                     <div className="overflow-y-auto">
                       {(() => {
-                        // Show only warn + critical by default in the bell
-                        const filtered = alerts.filter((a) => a.severity === "warn" || a.severity === "critical");
-                        const shown = filtered.length > 0 ? filtered : alerts.slice(0, 5);
-                        if (shown.length === 0) {
-                          return <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas importantes.</div>;
+                        // Bell only shows unread warn + critical alerts
+                        const filtered = alerts.filter((a) => !a.acknowledged && (a.severity === "warn" || a.severity === "critical"));
+                        if (filtered.length === 0) {
+                          return <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas pendientes.</div>;
                         }
-                        return shown.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ackAlert(a.id)} />);
+                        return filtered.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ackAlert(a.id)} />);
                       })()}
                     </div>
                     <div className="px-3 py-2 border-t border-zinc-900 flex items-center justify-between text-[10px]">
