@@ -239,8 +239,8 @@ export default function HistoryPage() {
             <div className="border border-zinc-800 bg-zinc-950 p-4 text-xs text-zinc-600">Sin trades en este filtro.</div>
           ) : (
             <>
-            {/* MOBILE: lista de cards clickeables (tap para expandir ficha) */}
-            <div className="md:hidden space-y-1.5">
+            {/* MOBILE: lista simplificada */}
+            <div className="md:hidden space-y-1">
               {filtered.map((t) => {
                 const isExpanded = expanded === t.id;
                 const isWin = t.pnl_usd >= 0;
@@ -251,21 +251,15 @@ export default function HistoryPage() {
                       setExpanded(willOpen ? t.id : null);
                       if (willOpen) loadDecision(t.id, t.symbol, t.entry_at);
                     }}
-                      className="w-full text-left p-2.5">
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="text-zinc-100 font-medium">{t.symbol}</span>
-                          <span className="text-[9px] uppercase text-zinc-500">{t.pool}</span>
-                          <span className={`text-[9px] uppercase px-1 py-0.5 border ${reasonBadge(t.exit_reason)}`}>{t.exit_reason}</span>
-                        </div>
-                        <div className={`text-sm tabular-nums font-medium ${isWin ? "text-emerald-400" : "text-red-400"}`}>
-                          {formatUsd(t.pnl_usd)} <span className="text-[10px]">({(t.pnl_pct * 100).toFixed(2)}%)</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] text-zinc-500 tabular-nums">
-                        <span>${t.entry_price.toFixed(4)} → ${t.exit_price.toFixed(4)}</span>
-                        <span>{(t.hold_hours ?? 0).toFixed(1)}h · {new Date(t.exit_at).toLocaleDateString()}</span>
-                      </div>
+                      className="w-full text-left px-2.5 py-2 flex items-center gap-3">
+                      <span className={`flex-shrink-0 w-5 h-5 rounded-full text-[10px] font-bold leading-5 text-center ${isWin ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"}`}>
+                        {isWin ? "W" : "L"}
+                      </span>
+                      <span className="text-xs text-zinc-100 font-medium min-w-[60px]">{t.symbol.replace("/USDT", "")}</span>
+                      <span className={`text-sm tabular-nums font-medium flex-1 ${isWin ? "text-emerald-400" : "text-red-400"}`}>
+                        {formatUsd(t.pnl_usd)}
+                      </span>
+                      <span className="text-[10px] text-zinc-500">{new Date(t.exit_at).toLocaleDateString()}</span>
                     </button>
                     {isExpanded && <ExpandedMobile trade={t} decision={decisions[t.id]} />}
                   </div>
@@ -273,23 +267,18 @@ export default function HistoryPage() {
               })}
             </div>
 
-            {/* DESKTOP: tabla */}
+            {/* DESKTOP: tabla simplificada */}
             <div className="hidden md:block border border-zinc-800 bg-zinc-950 overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-500">
                   <tr>
-                    <th className="w-6"></th>
+                    <th className="w-8 px-2 py-2"></th>
                     <th className="text-left px-3 py-2">Símbolo</th>
-                    <th className="text-left px-3 py-2">Pool</th>
-                    <th className="text-left px-3 py-2">Strategy</th>
-                    <th className="text-right px-3 py-2">Entry</th>
-                    <th className="text-right px-3 py-2">Exit</th>
-                    <th className="text-right px-3 py-2">PnL $</th>
-                    <th className="text-right px-3 py-2">PnL %</th>
-                    <th className="text-center px-3 py-2">Motivo</th>
-                    <th className="text-right px-3 py-2">Hold</th>
-                    <th className="text-right px-3 py-2">Score E / X</th>
-                    <th className="text-right px-3 py-2">Cerrado</th>
+                    <th className="text-right px-3 py-2">PnL</th>
+                    <th className="text-right px-3 py-2">%</th>
+                    <th className="text-left px-3 py-2">Estrategia</th>
+                    <th className="text-right px-3 py-2">Duración</th>
+                    <th className="text-right px-3 py-2">Fecha</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -305,22 +294,17 @@ export default function HistoryPage() {
                             if (willOpen) loadDecision(t.id, t.symbol, t.entry_at);
                           }}
                           className="border-b border-zinc-900 hover:bg-zinc-900/30 cursor-pointer">
-                          <td className="px-2 text-zinc-600">{isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}</td>
-                          <td className="px-3 py-2 text-zinc-100 font-medium">{t.symbol}</td>
-                          <td className="px-3 py-2 text-zinc-400 text-[10px] uppercase">{t.pool}</td>
-                          <td className="px-3 py-2 text-zinc-400 text-[10px]">{t.strategy_name || "score_based"}</td>
-                          <td className="px-3 py-2 text-right tabular-nums">${t.entry_price.toFixed(2)}</td>
-                          <td className="px-3 py-2 text-right tabular-nums">${t.exit_price.toFixed(2)}</td>
-                          <td className={`px-3 py-2 text-right tabular-nums ${isWin ? "text-emerald-400" : "text-red-400"}`}>{formatUsd(t.pnl_usd)}</td>
-                          <td className={`px-3 py-2 text-right tabular-nums ${isWin ? "text-emerald-400" : "text-red-400"}`}>{(t.pnl_pct * 100).toFixed(2)}%</td>
-                          <td className="px-3 py-2 text-center">
-                            <span className={`text-[10px] uppercase tracking-wider px-1.5 py-0.5 border ${reasonBadge(t.exit_reason)}`}>{t.exit_reason}</span>
+                          <td className="px-2 py-2 text-center">
+                            <span className={`inline-block w-5 h-5 rounded-full text-[10px] font-bold leading-5 text-center ${isWin ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"}`}>
+                              {isWin ? "W" : "L"}
+                            </span>
                           </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-zinc-400">{(t.hold_hours ?? 0).toFixed(1)}h</td>
-                          <td className="px-3 py-2 text-right tabular-nums text-zinc-500 text-[10px]">
-                            {t.score_at_entry != null ? t.score_at_entry.toFixed(0) : "—"} / {t.score_at_exit != null ? t.score_at_exit.toFixed(0) : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right text-zinc-500 text-[10px]">{new Date(t.exit_at).toLocaleString()}</td>
+                          <td className="px-3 py-2 text-zinc-100 font-medium">{t.symbol.replace("/USDT", "")}</td>
+                          <td className={`px-3 py-2 text-right tabular-nums font-medium ${isWin ? "text-emerald-400" : "text-red-400"}`}>{formatUsd(t.pnl_usd)}</td>
+                          <td className={`px-3 py-2 text-right tabular-nums text-[11px] ${isWin ? "text-emerald-400/70" : "text-red-400/70"}`}>{(t.pnl_pct * 100).toFixed(2)}%</td>
+                          <td className="px-3 py-2 text-zinc-500 text-[10px]">{t.strategy_name || "score_based"}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-zinc-400">{(t.hold_hours ?? 0) < 1 ? `${((t.hold_hours ?? 0) * 60).toFixed(0)}m` : `${(t.hold_hours ?? 0).toFixed(1)}h`}</td>
+                          <td className="px-3 py-2 text-right text-zinc-500 text-[10px]">{new Date(t.exit_at).toLocaleDateString()}</td>
                         </tr>
                         {isExpanded && <ExpandedRow trade={t} decision={decisions[t.id]} />}
                       </>
