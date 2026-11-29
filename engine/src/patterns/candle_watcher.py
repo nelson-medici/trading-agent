@@ -632,24 +632,25 @@ async def run_candle_watcher() -> None:
                                   reason=f"F&G={fg} risk_off")
                         continue
 
-                    # Verificar que no existe trigger activo para este patrón+símbolo
-                    existing = await db.select(
+                    # Verificar que no existe trigger RECIENTE para este patrón+símbolo
+                    # (any status — watching, triggered, expired — within last 6h)
+                    all_recent = await db.select(
                         "pattern_triggers",
-                        ["id"],
-                        {"symbol": symbol, "pattern_name": signal.pattern, "status": "watching"},
+                        ["id", "created_at"],
+                        {"symbol": symbol, "pattern_name": signal.pattern},
                     )
-                    if existing:
-                        continue
+                    # Filter to last 6 hours
+                    cutoff = (datetime.now(timezone.utc) - pd.Timedelta(hours=6))
+                    recent_triggers = [
+                        t for t in (all_recent or [])
+                        if pd.to_datetime(t.get("created_at", "2000-01-01"), utc=True).to_pydatetime() > cutoff
+                    ]
+                    if recent_triggers:
+                        continue  # already detected this pattern recently
 
-                    # Determinar acción según stage y confianza
-                    if signal.stage == "confirmed" and signal.confidence >= 70:
-                        action = "BUY" if signal.bias == "bullish" else "ALERT_ONLY"
-                    else:
-                        action = "ALERT_ONLY"
-
-                    # Responder a las condiciones del mercado
-                    if fg < 25 and signal.bias == "bullish":
-                        action = "ALERT_ONLY"  # solo alertar en bear market
+                    # Determinar acción — candle_watcher solo crea ALERT_ONLY
+                    # La ejecución la decide el trigger_monitor con sus filtros de mercado
+                    action = "ALERT_ONLY"
 
                     stop_mult = stops_cfg.get("atr_stop_multiplier", 2.5)
                     target_mult = stops_cfg.get("atr_target_multiplier", 4.0)
@@ -669,9 +670,9 @@ async def run_candle_watcher() -> None:
                         "max_capital_usd": 25,
                         "stop_atr_mult": stop_mult,
                         "target_atr_mult": target_mult,
-                        "status": "watching" if signal.stage == "forming" else "triggered",
-                        "trigger_detail": signal.details if signal.stage == "confirmed" else None,
-                        "triggered_at": _utc_now_iso() if signal.stage == "confirmed" else None,
+                        "status": "triggered",
+                        "trigger_detail": signal.details,
+                        "triggered_at": _utc_now_iso(),
                         "expires_at": datetime.fromtimestamp(
                             datetime.now(timezone.utc).timestamp() + 12 * 3600,
                             tz=timezone.utc
@@ -682,17 +683,19 @@ async def run_candle_watcher() -> None:
                     await db.insert("pattern_triggers", trigger)
                     total_signals += 1
 
-                    # Create alert for visibility
-                    emoji = "🟢" if signal.bias == "bullish" else "🔴"
-                    await db.insert("alerts", {
-                        "level": "info",
-                        "category": "pattern",
-                        "title": f"{emoji} {signal.pattern} · {symbol} ({signal.stage})",
-                        "message": f"{signal.details} | Confianza: {signal.confidence}% | Acción: {action}",
-                        "metadata": {
-                            "symbol": symbol,
-                            "pattern": signal.pattern,
-                            "bias": signal.bias,
+                    # Only create alert for high-confidence signals (≥75)
+                    # Lower confidence signals are logged but don't create noise
+                    if signal.confidence >= 75:
+                        emoji = "🟢" if signal.bias == "bullish" else "🔴"
+                        await db.insert("alerts", {
+                            "level": "info",
+                            "category": "pattern",
+                            "title": f"{emoji} {signal.pattern} · {symbol}",
+                            "message": f"{signal.details} | Confianza: {signal.confidence}%",
+                            "metadata": {
+                                "symbol": symbol,
+                                "pattern": signal.pattern,
+                                "bias": signal.bias,
                             "confidence": signal.confidence,
                             "href": f"/charts?symbol={symbol}",
                         },

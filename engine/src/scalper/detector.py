@@ -60,11 +60,14 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             if last and (now - last).total_seconds() / 60 < p["alert_cooldown_min"]:
                 continue
             await store.insert_opportunity({"symbol": symbol, "score": score, "components": comp, "price": price})
-            await store.insert_alert(
-                "warn", "scalper_opportunity", f"[scalper] {symbol} — oportunidad (score {score:.0f})",
-                f"Vol {comp.get('vol_ratio')}× · ATR {comp.get('atr_pct')}% · ADX {comp.get('adx')} · rango 5m {comp.get('range5_pct')}%",
-                {"symbol": symbol, "score": score, "href": f"/scalper?symbol={symbol}"},
-            )
+            # Only create alert for exceptional opportunities (≥90)
+            # Normal opportunities are visible in the radar — no need to spam alerts
+            if score >= 90:
+                await store.insert_alert(
+                    "info", "scalper_opportunity", f"[scalper] {symbol} — oportunidad excepcional (score {score:.0f})",
+                    f"Vol {comp.get('vol_ratio')}× · ATR {comp.get('atr_pct')}% · ADX {comp.get('adx')} · rango 5m {comp.get('range5_pct')}%",
+                    {"symbol": symbol, "score": score, "href": f"/scalper?symbol={symbol}"},
+                )
             alerted.append({"symbol": symbol, "score": score})
             log.info("scalper_opportunity", symbol=symbol, score=score)
         except Exception as e:
