@@ -82,8 +82,14 @@ def score_fundamental(features: dict, is_crypto: bool = True) -> float:
     return 50.0
 
 
-def score_sentiment(features: dict) -> float:
-    """Score de sentimiento 0-100 desde noticias procesadas por LLM."""
+def score_sentiment(features: dict, contrarian: bool = False) -> float:
+    """
+    Score de sentimiento 0-100 desde noticias + Fear & Greed.
+
+    contrarian=True (for core/hold pools): F&G bajo = bullish opportunity
+    (Buffett: "be greedy when others are fearful")
+    contrarian=False (default, for tactical/scalper): F&G directional
+    """
     raw = features.get("sentiment_score", 0)
     news_count = features.get("news_count_7d", 0)
     # Normalizar -1..1 a 0..100 con peso por volumen de noticias
@@ -92,7 +98,17 @@ def score_sentiment(features: dict) -> float:
     if news_count < 3:
         base = base * 0.3 + 50 * 0.7
     fear_greed = features.get("fear_greed", 50)
-    fg_norm = fear_greed  # 0-100
+
+    if contrarian:
+        # For hold positions: extreme fear = buy opportunity, extreme greed = sell warning
+        # F&G 0-25 → score 75-100 (great buy zone)
+        # F&G 25-50 → score 50-75 (decent buy zone)
+        # F&G 50-75 → score 25-50 (caution)
+        # F&G 75-100 → score 0-25 (overheated)
+        fg_norm = 100 - fear_greed
+    else:
+        fg_norm = fear_greed  # 0-100 directional
+
     combined = 0.6 * base + 0.4 * fg_norm
     return max(0, min(100, combined))
 
@@ -137,12 +153,12 @@ def score_timing(features: dict) -> float:
     return max(0, min(100, score))
 
 
-def compute_all_components(features: dict, is_crypto: bool = True) -> ScoreComponents:
+def compute_all_components(features: dict, is_crypto: bool = True, contrarian: bool = False) -> ScoreComponents:
     tech, aligned = score_technical(features)
     return ScoreComponents(
         technical=tech,
         fundamental=score_fundamental(features, is_crypto),
-        sentiment=score_sentiment(features),
+        sentiment=score_sentiment(features, contrarian=contrarian),
         risk=score_risk(features),
         timing=score_timing(features),
         indicators_aligned=aligned,

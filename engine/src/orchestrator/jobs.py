@@ -229,7 +229,9 @@ async def _score_pool(pool_name: str, cfg) -> None:
                 "has_event_in_48h": features.get("has_event_in_48h"),
             }, on_conflict="symbol,ts")
 
-            components = compute_all_components(features, is_crypto=True)
+            # Core pool uses contrarian sentiment (F&G low = buy opportunity)
+            is_contrarian = pool_name == "core"
+            components = compute_all_components(features, is_crypto=True, contrarian=is_contrarian)
             score_total = aggregate(components, weights)
 
             # Posición abierta en ESTE pool?
