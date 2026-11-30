@@ -486,17 +486,22 @@ async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_sh
     st["last_note"] = f"último trade: {reason} ${pnl:+.2f}"
     log.info("scalper_exit", symbol=trade["symbol"], reason=reason, pnl=round(pnl, 4))
 
-    # ── Post-trade analysis (auto-learning) ──
+    # ── Post-trade analysis + deep postmortem (auto-learning) ──
     try:
-        from src.learning.trade_analyzer import analyze_trade
         from src.core.db import get_db
+        _db = get_db()
         trade_data = {
             **trade,
             "exit_price": exit_price, "exit_reason": reason,
             "pnl_usd": pnl, "pnl_pct": pnl_pct,
             "closed_at": _iso(now), "pool": p.get("capital_pool", "scalper"),
         }
-        await analyze_trade(get_db(), trade_data)
+        # Quick classification
+        from src.learning.trade_analyzer import analyze_trade
+        await analyze_trade(_db, trade_data)
+        # Deep postmortem: find optimal entry, missed signals, lessons
+        from src.learning.postmortem import run_postmortem
+        await run_postmortem(_db, trade_data)
     except Exception as e:
         log.debug("post_trade_analysis_skip", error=str(e))
 
