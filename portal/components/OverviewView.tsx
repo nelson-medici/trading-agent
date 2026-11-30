@@ -429,26 +429,31 @@ export default function OverviewView() {
           )}
         </NavCard>
 
-        {/* SCALPER — shows ALL active sessions */}
+        {/* SCALPER — compact table of active sessions */}
         <NavCard href="/scalper" title="Scalper" icon={Timer}
-          badge={scalperSessions.length > 0 ? `${scalperSessions.length} sesión${scalperSessions.length > 1 ? "es" : ""}` : undefined}
+          badge={scalperSessions.length > 0 ? `${scalperSessions.length} activa${scalperSessions.length > 1 ? "s" : ""}` : undefined}
           badgeTone={scalperSessions.some(s => s.status === "active") ? "success" : "warn"}>
           {scalperSessions.length > 0 ? (
-            <div className="space-y-1.5">
-              {scalperSessions.slice(0, 4).map((s) => (
-                <div key={s.id} className="flex items-center justify-between text-[11px]">
-                  <span className="text-zinc-200 font-medium">{s.symbol.replace("/USDT", "")}</span>
-                  <div className="flex items-center gap-2">
-                    <span className={`tabular-nums ${s.realized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                      {formatUsd(s.realized_pnl_usd)}
+            <div className="space-y-0.5">
+              {scalperSessions.slice(0, 6).map((s) => {
+                const pnl = s.realized_pnl_usd;
+                const isWinning = pnl > 0;
+                return (
+                  <div key={s.id} className="flex items-center gap-2 text-[11px]">
+                    {s.auto
+                      ? <span className="text-violet-400 text-[9px]" title="Auto-iniciada">⚡</span>
+                      : <span className="text-zinc-600 text-[9px]" title="Manual">▸</span>}
+                    <span className="text-zinc-200 font-medium w-12">{s.symbol.replace("/USDT", "")}</span>
+                    <span className="text-zinc-500 tabular-nums w-6 text-center">{s.trades_count}</span>
+                    <span className="text-zinc-500 tabular-nums w-10 text-center text-[10px]">{s.wins}W/{s.losses}L</span>
+                    <span className={`tabular-nums flex-1 text-right ${isWinning ? "text-emerald-400" : pnl < 0 ? "text-red-400" : "text-zinc-500"}`}>
+                      {pnl === 0 ? "—" : formatUsd(pnl)}
                     </span>
-                    <span className="text-zinc-600 tabular-nums text-[10px]">{s.trades_count}t</span>
+                    <Link href={`/scalper?session=${s.id}`} onClick={(e) => e.stopPropagation()}
+                      className="text-[9px] text-lime-400 hover:underline ml-1">ver</Link>
                   </div>
-                </div>
-              ))}
-              {scalperSessions.length > 4 && (
-                <div className="text-[9px] text-zinc-600">+{scalperSessions.length - 4} más</div>
-              )}
+                );
+              })}
             </div>
           ) : (
             <div className="text-[11px] text-zinc-600">Sin sesión activa. El radar monitorea oportunidades.</div>
