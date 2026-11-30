@@ -107,6 +107,23 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             except Exception as e:
                 log.debug("scalper_dynamic_rule_skip", symbol=symbol, error=str(e))
 
+            # ── Similarity check: adjust score based on historical win rate of similar setups ──
+            try:
+                from src.learning.similarity import compute_current_fingerprint, find_similar_trades
+                current_fp = compute_current_fingerprint(df)
+                if current_fp:
+                    sim_result = await find_similar_trades(store.db, current_fp, pool="scalper")
+                    sim_adj = sim_result.get("score_adjustment", 0)
+                    if sim_adj != 0:
+                        score = max(0, min(100, score + sim_adj))
+                        sim_wr = sim_result.get("win_rate", 0)
+                        sim_note = f"similitud {sim_result['similar_count']} trades WR={sim_wr*100:.0f}% ({sim_adj:+d}pts)"
+                        note = f"{note} · {sim_note}" if note else sim_note
+                        comp["similarity_adjustment"] = sim_adj
+                        comp["similarity_win_rate"] = sim_wr
+            except Exception as e:
+                log.debug("scalper_similarity_skip", symbol=symbol, error=str(e))
+
             # Check if this symbol was already above threshold in the previous scan
             prev_scan = await store.get_scan(symbol) if hasattr(store, 'get_scan') else None
             prev_above = prev_scan and float(prev_scan.get("score", 0)) >= p["alert_threshold"] if prev_scan else False
