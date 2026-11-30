@@ -475,14 +475,22 @@ export default function OverviewView() {
                   </div>
                 ))}
               </div>
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="text-zinc-500">
-                  {recentTrades.filter(t => t.pnl_usd > 0).length}W / {recentTrades.filter(t => t.pnl_usd <= 0).length}L
-                </span>
-                <span className={`tabular-nums ${recentTrades.reduce((s, t) => s + t.pnl_usd, 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                  {formatUsd(recentTrades.reduce((s, t) => s + t.pnl_usd, 0))}
-                </span>
-              </div>
+              {(() => {
+                const w = recentTrades.filter(t => t.pnl_usd > 0).length;
+                const l = recentTrades.filter(t => t.pnl_usd <= 0).length;
+                const wr = recentTrades.length > 0 ? (w / recentTrades.length * 100) : 0;
+                const totalPnl = recentTrades.reduce((s, t) => s + t.pnl_usd, 0);
+                return (
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-zinc-500">
+                      {w}W / {l}L — <span className={wr >= 50 ? "text-emerald-400" : wr >= 30 ? "text-amber-400" : "text-red-400"}>{wr.toFixed(0)}%</span>
+                    </span>
+                    <span className={`tabular-nums ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                      {formatUsd(totalPnl)}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </NavCard>
@@ -517,32 +525,25 @@ export default function OverviewView() {
           )}
         </NavCard>
 
-        {/* HISTÓRICO */}
+        {/* HISTÓRICO — últimos 5 */}
         <NavCard href="/history" title="Histórico" icon={History}
-          badge={recentTrades.length > 0 ? `últimos ${recentTrades.length}` : undefined}>
+          badge={recentTrades.length > 0 ? `últimos 5` : undefined}>
           {recentTrades.length === 0 ? (
             <div className="text-[11px] text-zinc-600">Sin trades cerrados aún.</div>
           ) : (
-            <div className="space-y-1.5">
-              {recentTrades.map((t, i) => (
-                <div key={i} className="flex items-center justify-between text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <span className="text-zinc-200">{t.symbol}</span>
-                    <span className="text-[9px] text-zinc-600 uppercase">{t.exit_reason}</span>
-                  </div>
+            <div className="space-y-1">
+              {recentTrades.slice(0, 5).map((t, i) => (
+                <div key={i} className="flex items-center gap-2 text-[11px]">
+                  <span className={`w-4 h-4 flex items-center justify-center text-[8px] font-bold rounded-sm ${
+                    t.pnl_usd > 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"
+                  }`}>{t.pnl_usd > 0 ? "W" : "L"}</span>
+                  <span className="text-zinc-300 w-12">{t.symbol.replace("/USDT", "")}</span>
+                  <span className="text-[9px] text-zinc-600 uppercase flex-1">{t.exit_reason}</span>
                   <span className={`tabular-nums ${t.pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                    {t.pnl_usd >= 0 ? "+" : ""}{formatUsd(t.pnl_usd)}
+                    {formatUsd(t.pnl_usd)}
                   </span>
                 </div>
               ))}
-              {recentTrades.length > 0 && (
-                <div className="pt-1 border-t border-zinc-900 flex justify-between text-[10px]">
-                  <span className="text-zinc-500">Win rate (últimos {recentTrades.length})</span>
-                  <span className="tabular-nums text-zinc-300">
-                    {tradeWins}/{recentTrades.length} ({((tradeWins / recentTrades.length) * 100).toFixed(0)}%)
-                  </span>
-                </div>
-              )}
             </div>
           )}
         </NavCard>
