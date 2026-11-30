@@ -143,6 +143,24 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
                 "consecutive_hits": consec,
             })
 
+            # ── Timing prediction for high-score symbols ──
+            if score >= p["alert_threshold"]:
+                try:
+                    from src.learning.timing_predictor import predict_timing
+                    timing = await predict_timing(store.db, symbol, df, pool="scalper")
+                    if timing and timing.confidence >= 40:
+                        comp["timing_prediction"] = {
+                            "setup": timing.setup_type,
+                            "est_min": timing.estimated_minutes,
+                            "est_range": timing.estimated_range_pct,
+                            "direction": timing.direction,
+                            "confidence": timing.confidence,
+                        }
+                        timing_note = f"⏱ {timing.setup_type}: ~{timing.estimated_minutes:.0f}min → {timing.estimated_range_pct:.1f}%"
+                        note = f"{note} · {timing_note}" if note else timing_note
+                except Exception as e:
+                    log.debug("timing_prediction_skip", symbol=symbol, error=str(e))
+
             if score < p["alert_threshold"]:
                 continue
             # Skip symbols that already have an active session
