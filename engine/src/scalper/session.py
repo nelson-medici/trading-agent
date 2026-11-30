@@ -331,6 +331,55 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     if p.get("_last_entry_candle") == sig.candle_ts:
         return "ya se operó esta vela"
 
+    # ── Multi-signal confirmation (require 2+ confirmations) ──
+    is_short_sig = sig.detail and sig.detail.get("side") == "SHORT"
+    confirmations = 1  # the entry signal itself counts as 1
+    confirm_reasons = [sig.reason[:40]]
+    try:
+        import pandas as pd
+        if len(df) >= 20:
+            # 1. Volume confirmation: current vol > 1.3× avg
+            vol_avg = float(df["volume"].iloc[-20:].mean())
+            vol_now = float(df["volume"].iloc[-1])
+            if vol_avg > 0 and vol_now / vol_avg >= 1.3:
+                confirmations += 1
+                confirm_reasons.append(f"vol {vol_now/vol_avg:.1f}×")
+
+            # 2. RSI confirmation: favorable zone
+            delta = df["close"].diff()
+            gain = delta.clip(lower=0).rolling(14).mean()
+            loss = (-delta.clip(upper=0)).rolling(14).mean()
+            rs = gain / loss.replace(0, 1e-10)
+            rsi_series = 100 - (100 / (1 + rs))
+            rsi_val = rsi_series.iloc[-1] if not rsi_series.empty else None
+            if rsi_val is not None and not pd.isna(rsi_val):
+                rsi = float(rsi_val)
+                if not is_short_sig and 25 <= rsi <= 50:
+                    confirmations += 1
+                    confirm_reasons.append(f"rsi {rsi:.0f}")
+                elif is_short_sig and 50 <= rsi <= 75:
+                    confirmations += 1
+                    confirm_reasons.append(f"rsi {rsi:.0f}")
+
+            # 3. MACD histogram aligned with direction
+            ema12 = df["close"].ewm(span=12).mean()
+            ema26 = df["close"].ewm(span=26).mean()
+            macd_line = ema12 - ema26
+            macd_signal_line = macd_line.ewm(span=9).mean()
+            macd_hist = float((macd_line - macd_signal_line).iloc[-1])
+            if (not is_short_sig and macd_hist > 0) or (is_short_sig and macd_hist < 0):
+                confirmations += 1
+                confirm_reasons.append(f"macd {'+'if macd_hist>0 else ''}{macd_hist:.4f}")
+    except Exception:
+        pass
+
+    min_confirmations = int(p.get("min_confirmations", 2))
+    if confirmations < min_confirmations:
+        return f"solo {confirmations}/{min_confirmations} confirmaciones: {', '.join(confirm_reasons)}"
+
+    log.info("scalper_confirmed", symbol=symbol, confirmations=confirmations,
+             reasons=confirm_reasons)
+
     # ── Order Flow confirmation ──
     # Consulta el order book y datos de derivados para confirmar la señal
     is_short = sig.detail and sig.detail.get("side") == "SHORT"

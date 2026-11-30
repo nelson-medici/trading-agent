@@ -40,6 +40,7 @@ DEFAULTS = {
     "time_stop_min_r": 0.25,
     "cooldown_after_loss_min": 3,
     "symbol_cooldown_after_loss_min": 10,  # global per-symbol cooldown after a loss
+    "min_confirmations": 2,               # require N+ aligned signals before entry
     "no_entry_last_min": 3,
     # Cortes de sesión
     "max_consecutive_losses": 4,
