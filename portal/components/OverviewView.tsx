@@ -160,7 +160,7 @@ export default function OverviewView() {
       if (posRes.data) setPositions(posRes.data as Position[]);
       if (tradesRes.data) setRecentTrades(tradesRes.data as RecentTrade[]);
       if (scalperRes.data) setScalperSessions(scalperRes.data as ScalperSession[]);
-      else setScalperSession(null);
+      else setScalperSessions([]);
 
       if (alertsRes.data) {
         const list = alertsRes.data as { id: string; level: string; acknowledged: boolean }[];
