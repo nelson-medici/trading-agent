@@ -274,10 +274,10 @@ export default function Shell({ current, children }: { current: View; children: 
                         </button>
                       )}
                     </div>
-                    <div className="overflow-y-auto">
+                    <div className="overflow-y-auto overflow-x-hidden">
                       {(() => {
-                        // Bell only shows unread warn + critical alerts
-                        const filtered = alerts.filter((a) => !a.acknowledged && (a.severity === "warn" || a.severity === "critical"));
+                        // Show all unread alerts (info, warn, critical)
+                        const filtered = alerts.filter((a) => !a.acknowledged);
                         if (filtered.length === 0) {
                           return <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas pendientes.</div>;
                         }
@@ -433,12 +433,12 @@ function AlertRow({ alert, onAck, onDelete }: { alert: Alert; onAck: () => void;
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[11px]">
-              <span className="text-zinc-200 font-medium truncate">{alert.title}</span>
+              <span className="text-zinc-200 font-medium truncate max-w-[250px] block">{alert.title}</span>
             </div>
             <span className="text-[9px] text-zinc-600 tabular-nums whitespace-nowrap">{relTime}</span>
           </div>
           {alert.detail && (
-            <div className="text-[10px] text-zinc-500 mt-0.5 leading-snug">{alert.detail}</div>
+            <div className="text-[10px] text-zinc-500 mt-0.5 leading-snug break-words">{alert.detail}</div>
           )}
           <div className="flex items-center gap-2 mt-1">
             <span className="text-[9px] uppercase tracking-wider text-zinc-600">{alert.category}</span>
