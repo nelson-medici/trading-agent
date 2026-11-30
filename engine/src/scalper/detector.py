@@ -95,6 +95,18 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             except Exception as e:
                 log.debug("scalper_anticipation_skip", symbol=symbol, error=str(e))
 
+            # ── Dynamic rules: apply learned patterns to adjust score ──
+            try:
+                from src.learning.dynamic_rules import apply_dynamic_rules
+                rule_boost, rule_reason = await apply_dynamic_rules(store.db, symbol, df, pool="scalper")
+                if rule_boost != 0:
+                    score = max(0, min(100, score + rule_boost))
+                    note = f"{note} · {rule_reason}" if note else rule_reason
+                    comp["dynamic_rule_boost"] = rule_boost
+                    log.info("scalper_dynamic_rule", symbol=symbol, boost=rule_boost, reason=rule_reason)
+            except Exception as e:
+                log.debug("scalper_dynamic_rule_skip", symbol=symbol, error=str(e))
+
             # Check if this symbol was already above threshold in the previous scan
             prev_scan = await store.get_scan(symbol) if hasattr(store, 'get_scan') else None
             prev_above = prev_scan and float(prev_scan.get("score", 0)) >= p["alert_threshold"] if prev_scan else False
