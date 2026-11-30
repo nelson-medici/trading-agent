@@ -70,6 +70,13 @@ interface ScalperSession {
   auto: boolean;
 }
 
+interface RadarSignal {
+  symbol: string;
+  score: number;
+  note: string | null;
+  consecutive_hits: number | null;
+}
+
 interface AlertSummary {
   total: number;
   critical: number;
@@ -119,12 +126,13 @@ export default function OverviewView() {
   const [exitBreakdown, setExitBreakdown] = useState<ExitBreakdown[]>([]);
   const [diagOpen, setDiagOpen] = useState(false);
   const [savingsBalance, setSavingsBalance] = useState<number>(0);
+  const [radarSignals, setRadarSignals] = useState<RadarSignal[]>([]);
 
   const [marketPulse, setMarketPulse] = useState<{ fg: number; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
 
   useEffect(() => {
     async function load() {
-      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes] = await Promise.all([
+      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes, radarRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
@@ -135,6 +143,7 @@ export default function OverviewView() {
         supabase.from("v_effectiveness_by_exit_reason").select("*"),
         supabase.from("features").select("symbol, fear_greed, rsi, regime, adx, price_above_sma200, volatility_regime").in("symbol", ["BTC/USDT", "ETH/USDT"]).order("ts", { ascending: false }).limit(2),
         supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "savings"),
+        supabase.from("scalper_scan").select("symbol, score, note, consecutive_hits").gte("score", 68).order("score", { ascending: false }).limit(4),
       ]);
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
@@ -169,6 +178,7 @@ export default function OverviewView() {
         const bal = events.reduce((acc, e) => acc + (e.event_type === "deposit" ? Number(e.amount_usd) : -Number(e.amount_usd)), 0);
         setSavingsBalance(bal);
       }
+      if (radarRes.data) setRadarSignals(radarRes.data as RadarSignal[]);
       if (marketRes.data && marketRes.data.length > 0) {
         const btc = (marketRes.data as any[]).find((r: any) => r.symbol === "BTC/USDT");
         const eth = (marketRes.data as any[]).find((r: any) => r.symbol === "ETH/USDT");
@@ -532,20 +542,42 @@ export default function OverviewView() {
           )}
         </NavCard>
 
-        {/* CHARTS */}
-        <NavCard href="/charts" title="Charts" icon={CandlestickChart}>
-          <div className="text-[11px] text-zinc-600">
-            Gráficos de velas con indicadores técnicos.
-          </div>
-          {positions.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1">
-              {positions.slice(0, 3).map((p) => (
-                <Link key={p.symbol} href={`/charts?symbol=${encodeURIComponent(p.symbol)}`}
-                  className="text-[10px] border border-zinc-800 px-2 py-0.5 text-lime-400 hover:border-lime-700 transition-colors"
-                  onClick={(e) => e.stopPropagation()}>
-                  {p.symbol}
-                </Link>
-              ))}
+        {/* TOP SCALPER SIGNALS */}
+        <NavCard href="/scalper" title="Top señales" icon={CandlestickChart}>
+          {radarSignals.length === 0 ? (
+            <div className="text-[11px] text-zinc-600">Sin señales por encima del umbral.</div>
+          ) : (
+            <div className="space-y-1.5">
+              {radarSignals.map((r) => {
+                const isActive = scalperSessions.some(s => s.symbol === r.symbol);
+                return (
+                  <div key={r.symbol} className="flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-zinc-200 font-medium">{r.symbol.replace("/USDT", "")}</span>
+                      <span className={`tabular-nums font-medium ${Number(r.score) >= 90 ? "text-lime-400" : Number(r.score) >= 75 ? "text-amber-400" : "text-zinc-400"}`}>
+                        {Number(r.score).toFixed(0)}
+                      </span>
+                      {(r.consecutive_hits ?? 0) >= 2 && (
+                        <span className="text-[9px] text-violet-400">{r.consecutive_hits}×</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <Link href={`/charts?symbol=${encodeURIComponent(r.symbol)}&tf=1m`}
+                        className="text-[9px] px-1.5 py-0.5 border border-zinc-800 text-zinc-500 hover:text-zinc-200">
+                        📊
+                      </Link>
+                      {isActive ? (
+                        <span className="text-[9px] text-lime-500 uppercase px-1.5">activo</span>
+                      ) : (
+                        <Link href={`/scalper?symbol=${encodeURIComponent(r.symbol)}`}
+                          className="text-[9px] px-1.5 py-0.5 border border-lime-800 text-lime-400 hover:bg-lime-950/40">
+                          operar
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </NavCard>
