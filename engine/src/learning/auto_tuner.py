@@ -43,7 +43,7 @@ async def run_auto_tuner() -> dict:
         "adjustments_suggested": 0,
     }
 
-    # 0. Market Intelligence: learn patterns and rules from outcomes
+    # 0a. Market Intelligence: learn patterns and rules from outcomes
     try:
         mi_result = await learn_from_outcomes()
         summary["intelligence"] = mi_result
@@ -53,6 +53,28 @@ async def run_auto_tuner() -> dict:
                  stuck=mi_result.get("stuck_reports", 0))
     except Exception as e:
         log.error("market_intelligence_failed", error=str(e))
+
+    # 0b. Scalper trade analysis: compute stats and auto-adjust
+    try:
+        from .trade_analyzer import compute_strategy_stats, auto_adjust_config
+        scalper_stats = await compute_strategy_stats(db, pool="scalper", window_hours=72)
+        if scalper_stats.get("strategies"):
+            changes = await auto_adjust_config(db, scalper_stats, pool="scalper")
+            summary["scalper_stats"] = {
+                s: {"win_rate": d["win_rate"], "trades": d["total_trades"]}
+                for s, d in scalper_stats["strategies"].items()
+            }
+            summary["scalper_adjustments"] = changes
+            if changes:
+                await db.insert("alerts", {
+                    "level": "info", "category": "learning",
+                    "title": f"[auto-learning] Scalper: {len(changes)} ajuste{'s' if len(changes) > 1 else ''} automático{'s' if len(changes) > 1 else ''}",
+                    "message": " · ".join(changes),
+                    "metadata": {"stats": scalper_stats, "changes": changes},
+                })
+                log.info("scalper_auto_adjust", changes=changes)
+    except Exception as e:
+        log.error("scalper_auto_adjust_failed", error=str(e))
 
     # 1. Analyze
     try:

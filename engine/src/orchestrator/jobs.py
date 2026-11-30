@@ -825,6 +825,22 @@ async def _close_paper_position(position: dict, exit_price: float, reason: str) 
         "metadata": {"symbol": symbol, "pool": pool_name, "reason": reason, "pnl_usd": pnl_usd},
     })
 
+    # ── Post-trade analysis (auto-learning) ──
+    try:
+        from src.learning.trade_analyzer import analyze_trade
+        trade_data = {
+            "symbol": symbol, "pool": pool_name,
+            "entry_price": entry, "exit_price": exit_price,
+            "pnl_usd": pnl_usd, "pnl_pct": pnl_pct,
+            "exit_reason": reason, "opened_at": opened_at,
+            "closed_at": _utc_now_iso(), "stop_price": stop,
+            "target_price": target, "high_water": position.get("high_water", entry),
+            "entry_reason": strategy_name, "breakeven_moved": position.get("partial_tp_done", False),
+        }
+        await analyze_trade(db, trade_data)
+    except Exception as e:
+        log.debug("post_trade_analysis_skip", error=str(e))
+
     log.info("position_closed", pool=pool_name, symbol=symbol, reason=reason, pnl_usd=pnl_usd)
 
 

@@ -485,6 +485,21 @@ async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_sh
         st["cooldown_until"] = _iso(now + timedelta(minutes=p["cooldown_after_loss_min"]))
     st["last_note"] = f"último trade: {reason} ${pnl:+.2f}"
     log.info("scalper_exit", symbol=trade["symbol"], reason=reason, pnl=round(pnl, 4))
+
+    # ── Post-trade analysis (auto-learning) ──
+    try:
+        from src.learning.trade_analyzer import analyze_trade
+        from src.core.db import get_db
+        trade_data = {
+            **trade,
+            "exit_price": exit_price, "exit_reason": reason,
+            "pnl_usd": pnl, "pnl_pct": pnl_pct,
+            "closed_at": _iso(now), "pool": p.get("capital_pool", "scalper"),
+        }
+        await analyze_trade(get_db(), trade_data)
+    except Exception as e:
+        log.debug("post_trade_analysis_skip", error=str(e))
+
     return None
 
 

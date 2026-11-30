@@ -1050,6 +1050,9 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
     mode = force_mode or select_scalper_mode(df, p, fear_greed=fear_greed)
     allow_short = p.get("allow_short", False)
 
+    # Auto-learning: skip strategies that have been disabled due to 0% win rate
+    disabled = set(p.get("disabled_strategies", []))
+
     # When score ≥85, relax entry thresholds to catch more opportunities
     if high_confidence:
         p = dict(p)  # copy to avoid mutating
@@ -1063,27 +1066,31 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
 
     def _try_longs() -> EntrySignal | None:
         # 1. ORB breakout (highest conviction — consolidation → explosion)
-        orb_sig = orb_entry_signal(df, bid, ask, p, direction="long")
-        if orb_sig.ok:
-            return orb_sig
+        if "orb_breakout" not in disabled:
+            orb_sig = orb_entry_signal(df, bid, ask, p, direction="long")
+            if orb_sig.ok:
+                return orb_sig
 
         # 2. VWAP bounce
-        vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="long")
-        if vwap_sig.ok:
-            return vwap_sig
+        if "vwap_bounce" not in disabled:
+            vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="long")
+            if vwap_sig.ok:
+                return vwap_sig
 
         # 3. Trend pullback (catch continuations after breakout)
-        tp_sig = trend_pullback_signal(df, bid, ask, p, direction="long")
-        if tp_sig.ok:
-            return tp_sig
+        if "trend_pullback" not in disabled:
+            tp_sig = trend_pullback_signal(df, bid, ask, p, direction="long")
+            if tp_sig.ok:
+                return tp_sig
 
         # 4. Bollinger band bounce
-        bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="long")
-        if bb_sig.ok:
-            return bb_sig
+        if "bollinger_bounce" not in disabled:
+            bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="long")
+            if bb_sig.ok:
+                return bb_sig
 
         # 5. RSI oversold reversal
-        if mode in ("both", "rsi"):
+        if "rsi_cross" not in disabled and mode in ("both", "rsi"):
             rsi_sig = rsi_entry_signal(df, bid, ask, p)
             if rsi_sig.ok:
                 return rsi_sig
@@ -1102,34 +1109,40 @@ def scalper_entry(df: pd.DataFrame, bid: float, ask: float,
             return None
 
         # 1. ORB breakout SHORT
-        orb_sig = orb_entry_signal(df, bid, ask, p, direction="short")
-        if orb_sig.ok:
-            return orb_sig
+        if "orb_breakout" not in disabled:
+            orb_sig = orb_entry_signal(df, bid, ask, p, direction="short")
+            if orb_sig.ok:
+                return orb_sig
 
         # 2. VWAP rejection
-        vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="short")
-        if vwap_sig.ok:
-            return vwap_sig
+        if "vwap_bounce" not in disabled:
+            vwap_sig = vwap_bounce_signal(df, bid, ask, p, direction="short")
+            if vwap_sig.ok:
+                return vwap_sig
 
         # 3. Trend pullback SHORT
-        tp_sig = trend_pullback_signal(df, bid, ask, p, direction="short")
-        if tp_sig.ok:
-            return tp_sig
+        if "trend_pullback" not in disabled:
+            tp_sig = trend_pullback_signal(df, bid, ask, p, direction="short")
+            if tp_sig.ok:
+                return tp_sig
 
         # 4. Bollinger band rejection
-        bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="short")
-        if bb_sig.ok:
-            return bb_sig
+        if "bollinger_bounce" not in disabled:
+            bb_sig = bollinger_scalp_signal(df, bid, ask, p, direction="short")
+            if bb_sig.ok:
+                return bb_sig
 
         # 5. Short breakdown (momentum down)
-        short_mom = short_breakdown_signal(df, bid, ask, p)
-        if short_mom.ok:
-            return short_mom
+        if "momentum" not in disabled:
+            short_mom = short_breakdown_signal(df, bid, ask, p)
+            if short_mom.ok:
+                return short_mom
 
         # 6. Short RSI overbought reversal
-        short_rsi = short_rsi_signal(df, bid, ask, p)
-        if short_rsi.ok:
-            return short_rsi
+        if "rsi_cross" not in disabled:
+            short_rsi = short_rsi_signal(df, bid, ask, p)
+            if short_rsi.ok:
+                return short_rsi
 
         return short_mom  # rejection reason
 
