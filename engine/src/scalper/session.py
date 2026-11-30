@@ -239,6 +239,34 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     if cd and now < cd:
         return f"cooldown tras pérdida ({(cd - now).total_seconds():.0f}s)"
 
+    # ── Global symbol cooldown: skip if this symbol lost recently across ANY session ──
+    symbol = sess["symbol"]
+    symbol_cooldown_min = p.get("symbol_cooldown_after_loss_min", 10)
+    try:
+        recent_losses = await store.select(
+            "scalper_trades",
+            ["closed_at"],
+            {"symbol": symbol, "status": "closed"},
+            order="closed_at.desc", limit=1,
+        )
+        if recent_losses:
+            last_loss_row = recent_losses[0]
+            last_closed = _dt(last_loss_row["closed_at"])
+            if last_closed:
+                # Check if that last trade was a loss (pnl < 0)
+                last_trade = await store.select(
+                    "scalper_trades",
+                    ["pnl_usd", "closed_at"],
+                    {"symbol": symbol, "status": "closed"},
+                    order="closed_at.desc", limit=1,
+                )
+                if last_trade and float(last_trade[0].get("pnl_usd", 0)) < 0:
+                    elapsed = (now - last_closed).total_seconds() / 60
+                    if elapsed < symbol_cooldown_min:
+                        return f"cooldown global {symbol}: loss hace {elapsed:.0f}min (espera {symbol_cooldown_min}min)"
+    except Exception:
+        pass
+
     # Filtro de ventana horaria
     active, window_reason = is_active_window(now.hour, p)
     if not active:

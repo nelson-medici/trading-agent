@@ -39,6 +39,7 @@ DEFAULTS = {
     "time_stop_min": 10,
     "time_stop_min_r": 0.25,
     "cooldown_after_loss_min": 3,
+    "symbol_cooldown_after_loss_min": 10,  # global per-symbol cooldown after a loss
     "no_entry_last_min": 3,
     # Cortes de sesión
     "max_consecutive_losses": 4,
@@ -359,8 +360,8 @@ def trend_pullback_signal(df: pd.DataFrame, bid: float, ask: float,
             return EntrySignal(False, "EMA9 ≤ EMA21: sin tendencia alcista", ts)
         if not (e9_now > e9_prev):
             return EntrySignal(False, "EMA9 no sube: momentum débil", ts)
-        if move_pct < 0.005:  # need at least 0.5% move in 15 candles
-            return EntrySignal(False, f"movimiento reciente {move_pct*100:.2f}% < 0.5%: sin impulso", ts)
+        if move_pct < 0.010:  # need at least 1.0% move in 15 candles
+            return EntrySignal(False, f"movimiento reciente {move_pct*100:.2f}% < 1.0%: sin impulso", ts)
 
         # Price must have pulled back NEAR EMA9 (within 0.3% above it)
         dist_to_ema9 = (last_close - e9_now) / e9_now
@@ -398,8 +399,8 @@ def trend_pullback_signal(df: pd.DataFrame, bid: float, ask: float,
             return EntrySignal(False, "EMA9 ≥ EMA21: sin tendencia bajista", ts)
         if not (e9_now < e9_prev):
             return EntrySignal(False, "EMA9 no baja: momentum débil", ts)
-        if move_pct < 0.005:
-            return EntrySignal(False, f"movimiento reciente {move_pct*100:.2f}% < 0.5%: sin impulso", ts)
+        if move_pct < 0.010:
+            return EntrySignal(False, f"movimiento reciente {move_pct*100:.2f}% < 1.0%: sin impulso", ts)
 
         dist_to_ema9 = (e9_now - last_close) / e9_now
         if dist_to_ema9 > 0.003:
