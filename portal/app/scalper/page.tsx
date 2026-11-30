@@ -269,7 +269,7 @@ export default function ScalperPage() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <Link href={`/charts?symbol=${encodeURIComponent(ls.symbol)}`}
+                <Link href={`/charts?symbol=${encodeURIComponent(ls.symbol)}&tf=1m`}
                   className="border border-zinc-700 text-zinc-400 hover:text-lime-400 hover:border-lime-700 px-4 py-2 text-xs uppercase tracking-wider flex items-center gap-2">
                   <BarChart3 className="w-3 h-3" /> Chart
                 </Link>
@@ -518,7 +518,7 @@ export default function ScalperPage() {
                                   <span className="text-zinc-600">{t.entry_reason}</span>
                                 </div>
                               ))}
-                              <Link href={`/charts?symbol=${encodeURIComponent(s.symbol)}`} className="text-[10px] text-lime-400 hover:underline">→ chart</Link>
+                              <Link href={`/charts?symbol=${encodeURIComponent(s.symbol)}&tf=1m`} className="text-[10px] text-lime-400 hover:underline">→ chart</Link>
                             </td>
                           </tr>
                         )}

@@ -46,6 +46,20 @@ interface Position {
   opened_at: string;
 }
 
+interface ScalperTrade {
+  symbol: string;
+  opened_at: string;
+  closed_at: string | null;
+  entry_price: number;
+  exit_price: number | null;
+  pnl_usd: number | null;
+  exit_reason: string | null;
+  entry_reason: string;
+  stop_price: number;
+  target_price: number;
+  status: string;
+}
+
 interface StrategySignal {
   strategy_name: string;
   symbol: string;
@@ -64,12 +78,19 @@ export default function ChartsPage() {
   const [assetClass, setAssetClass] = useState<"crypto" | "equities">("crypto");
   const [symbol, setSymbol] = useState("BTC/USDT");
 
-  // Soporta links tipo /charts?symbol=SOL/USDT (desde histórico, decisiones, scalper)
+  // Soporta links tipo /charts?symbol=SOL/USDT&tf=1m (desde histórico, decisiones, scalper)
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get("symbol");
-    if (!q) return;
-    if (UNIVERSE_EQUITIES.includes(q)) { setAssetClass("equities"); setSymbol(q); }
-    else if (UNIVERSE_CRYPTO.includes(q)) { setAssetClass("crypto"); setSymbol(q); }
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("symbol");
+    const tf = params.get("tf");
+    if (q) {
+      if (UNIVERSE_EQUITIES.includes(q)) { setAssetClass("equities"); setSymbol(q); }
+      else if (UNIVERSE_CRYPTO.includes(q)) { setAssetClass("crypto"); setSymbol(q); }
+    }
+    if (tf && ["1m", "5m", "15m", "1h", "4h", "1d", "1w"].includes(tf)) {
+      setTimeframe(tf);
+      setLimit(defaultLimits[tf] || 120);
+    }
   }, []);
   const [timeframe, setTimeframe] = useState("1h");
   const [showEMA20, setShowEMA20] = useState(true);
@@ -108,6 +129,7 @@ export default function ChartsPage() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [signals, setSignals] = useState<StrategySignal[]>([]);
+  const [scalperTrades, setScalperTrades] = useState<ScalperTrade[]>([]);
   const [lastPrice, setLastPrice] = useState<number | null>(null);
 
   useEffect(() => {
@@ -172,20 +194,24 @@ export default function ChartsPage() {
   useEffect(() => {
     if (loading) return;
     async function load() {
-      const [candleData, tradesRes, posRes, sigRes] = await Promise.all([
+      const [candleData, tradesRes, posRes, sigRes, scalperRes] = await Promise.all([
         fetchCandles(),
         supabase.from("trades").select("*").eq("symbol", symbol).order("exit_at", { ascending: false }).limit(100),
         supabase.from("positions").select("*").eq("symbol", symbol),
         supabase.from("strategy_signals").select("*").eq("symbol", symbol).neq("action", "NONE").order("ts", { ascending: false }).limit(50),
+        supabase.from("scalper_trades").select("*").eq("symbol", symbol).order("opened_at", { ascending: false }).limit(50),
       ]);
       setCandles(candleData);
       if (candleData.length > 0) setLastPrice(candleData[candleData.length - 1].close);
       if (tradesRes.data) setTrades(tradesRes.data as Trade[]);
       if (posRes.data) setPositions(posRes.data as Position[]);
       if (sigRes.data) setSignals(sigRes.data as StrategySignal[]);
+      if (scalperRes.data) setScalperTrades(scalperRes.data as ScalperTrade[]);
     }
     load();
-    const iv = setInterval(load, 30000);
+    // Refresh faster on 1m/5m (10s) vs normal (30s)
+    const refreshMs = timeframe === "1m" ? 10000 : timeframe === "5m" ? 15000 : 30000;
+    const iv = setInterval(load, refreshMs);
     return () => clearInterval(iv);
   }, [loading, symbol, timeframe, limit, supabase]);
 
@@ -465,6 +491,31 @@ export default function ChartsPage() {
         }
       }
     }
+    // Scalper trades — well-marked entries and exits
+    if (showTrades) {
+      for (const st of scalperTrades) {
+        // Entry marker — always shown
+        const isShort = st.entry_reason?.toLowerCase().includes("short");
+        m.push({
+          time: st.opened_at,
+          position: isShort ? "aboveBar" : "belowBar",
+          color: "#fbbf24",
+          shape: isShort ? "arrowDown" : "arrowUp",
+          text: `${isShort ? "SHORT" : "LONG"} $${Number(st.entry_price).toFixed(2)}`,
+        });
+        // Exit marker — only if closed
+        if (st.status === "closed" && st.closed_at && st.exit_price != null) {
+          const pnl = Number(st.pnl_usd ?? 0);
+          m.push({
+            time: st.closed_at,
+            position: isShort ? "belowBar" : "aboveBar",
+            color: pnl >= 0 ? "#10b981" : "#ef4444",
+            shape: isShort ? "arrowUp" : "arrowDown",
+            text: `${(st.exit_reason ?? "close").toUpperCase()} ${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}`,
+          });
+        }
+      }
+    }
     // Rejection candles
     if (showRejections) {
       for (const r of rejectionCandles) {
@@ -567,7 +618,7 @@ export default function ChartsPage() {
       return ta - tb;
     });
     return m;
-  }, [trades, signals, showTrades, showSignals, showRejections, rejectionCandles, analysis, savedAnalyses, symbol, candles, showCandlePatterns, candlePatterns, showStructure, marketStructure, patternOverlayActive, patternOverlay]);
+  }, [trades, signals, scalperTrades, showTrades, showSignals, showRejections, rejectionCandles, analysis, savedAnalyses, symbol, candles, showCandlePatterns, candlePatterns, showStructure, marketStructure, patternOverlayActive, patternOverlay]);
 
   // Pattern zones for the top bar of the chart
   const patternZones: PatternZone[] = useMemo(() => {
@@ -641,6 +692,13 @@ export default function ChartsPage() {
         lines.push({ price: p.entry_price, color: "#a1a1aa", title: `entry [${p.pool}]` });
         lines.push({ price: p.stop_price, color: "#ef4444", title: "stop" });
         lines.push({ price: p.target_price, color: "#10b981", title: "target" });
+      }
+      // Scalper open trades — show entry/stop/target lines
+      for (const st of scalperTrades) {
+        if (st.status !== "open") continue;
+        lines.push({ price: Number(st.entry_price), color: "#fbbf24", title: "⚡ scalper entry" });
+        lines.push({ price: Number(st.stop_price), color: "#ef4444", title: "⚡ stop" });
+        lines.push({ price: Number(st.target_price), color: "#10b981", title: "⚡ target" });
       }
     }
 
