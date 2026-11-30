@@ -40,6 +40,7 @@ export default function TriggersPage() {
   const [loading, setLoading] = useState(true);
   const [triggers, setTriggers] = useState<Trigger[]>([]);
   const [tab, setTab] = useState<TabFilter>("watching");
+  const [symbolFilter, setSymbolFilter] = useState<string>("all");
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -116,6 +117,12 @@ export default function TriggersPage() {
     status === "triggered" ? "bg-emerald-950/20 border-emerald-900/30" :
     "bg-zinc-900/30 border-zinc-800";
 
+  // Unique symbols for filter
+  const uniqueSymbols = [...new Set(triggers.map(t => t.symbol))].sort();
+  const filteredTriggers = symbolFilter === "all"
+    ? triggers
+    : triggers.filter(t => t.symbol === symbolFilter);
+
   function timeAgo(ts: string): string {
     const diff = Date.now() - new Date(ts).getTime();
     const mins = Math.floor(diff / 60000);
@@ -185,9 +192,26 @@ export default function TriggersPage() {
           ))}
         </div>
 
+        {/* Symbol filter */}
+        {uniqueSymbols.length > 1 && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] text-zinc-600 uppercase tracking-wider">Activo:</span>
+            <button onClick={() => setSymbolFilter("all")}
+              className={`text-[10px] px-2 py-1 border transition-colors ${
+                symbolFilter === "all" ? "border-zinc-500 text-zinc-200 bg-zinc-800" : "border-zinc-800 text-zinc-600 hover:text-zinc-300"
+              }`}>Todos</button>
+            {uniqueSymbols.map(s => (
+              <button key={s} onClick={() => setSymbolFilter(s)}
+                className={`text-[10px] px-2 py-1 border transition-colors font-mono ${
+                  symbolFilter === s ? "border-zinc-500 text-zinc-200 bg-zinc-800" : "border-zinc-800 text-zinc-600 hover:text-zinc-300"
+                }`}>{s.replace("/USDT", "")}</button>
+            ))}
+          </div>
+        )}
+
         {/* Lista de triggers */}
         <div className="space-y-2">
-          {triggers.length === 0 && (
+          {filteredTriggers.length === 0 && (
             <div className="border border-zinc-800 bg-zinc-950 p-8 text-center text-zinc-600 text-xs">
               {tab === "watching" ? "No hay triggers activos. El auto-analyzer crea triggers cada 15 min." :
                tab === "triggered" ? "No hay triggers ejecutados aún." :
@@ -195,7 +219,7 @@ export default function TriggersPage() {
             </div>
           )}
 
-          {triggers.map((t) => {
+          {filteredTriggers.map((t) => {
             // Explicación "para humanos" del trigger
             const humanExplain = (() => {
               const sym = t.symbol.replace("/USDT", "");
@@ -293,18 +317,18 @@ export default function TriggersPage() {
                   <div className="flex items-center gap-2">
                     {t.decision_id && (
                       <Link href="/decisions"
-                        className="text-[9px] text-violet-400 hover:text-violet-300 flex items-center gap-0.5">
-                        decisión <ExternalLink className="w-2.5 h-2.5" />
+                        className="text-[10px] text-violet-400 hover:text-violet-300 flex items-center gap-1">
+                        decisión <ExternalLink className="w-3 h-3" />
                       </Link>
                     )}
-                    <Link href={`/charts?symbol=${encodeURIComponent(t.symbol)}`}
-                      className="text-[9px] text-zinc-500 hover:text-zinc-300 flex items-center gap-0.5">
-                      chart <ExternalLink className="w-2.5 h-2.5" />
+                    <Link href={`/charts?symbol=${encodeURIComponent(t.symbol)}&tf=${t.timeframe}`}
+                      className="text-[10px] px-2 py-0.5 border border-zinc-700 text-zinc-300 hover:text-white hover:border-zinc-500 flex items-center gap-1 transition-colors">
+                      Ver gráfico {t.timeframe} <ExternalLink className="w-3 h-3" />
                     </Link>
                     {t.status === "watching" && (
                       <button onClick={() => cancelTrigger(t.id)}
-                        className="text-[9px] text-zinc-600 hover:text-red-400 flex items-center gap-0.5 transition-colors">
-                        <Trash2 className="w-3 h-3" />
+                        className="text-[10px] text-zinc-600 hover:text-red-400 flex items-center gap-0.5 transition-colors">
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </div>

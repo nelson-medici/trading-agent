@@ -149,30 +149,33 @@ export default function ChartsPage() {
     }
   }, [assetClass]);
 
-  // Fetch de velas: 1m/5m/1d/1w directo de Binance API, el resto de Supabase
-  const binanceTimeframes = ["1m", "5m", "1d", "1w"];
+  // Fetch de velas: primero intenta Binance para crypto, fallback a DB
+  async function fetchFromBinance(tf: string, lim: number): Promise<Candle[]> {
+    const binanceSymbol = symbol.replace("/", "");
+    const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${tf}&limit=${lim}`;
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return [];
+      const data = await resp.json();
+      return (data as any[]).map((k: any) => ({
+        time: new Date(k[0]).toISOString(),
+        open: Number(k[1]),
+        high: Number(k[2]),
+        low: Number(k[3]),
+        close: Number(k[4]),
+        volume: Number(k[5]),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  const binanceTimeframes = ["1m", "5m", "4h", "1d", "1w"];
   async function fetchCandles(): Promise<Candle[]> {
     if (assetClass === "crypto" && binanceTimeframes.includes(timeframe)) {
-      // Binance public API — no necesita auth
-      const binanceSymbol = symbol.replace("/", "");
-      const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${timeframe}&limit=${limit}`;
-      try {
-        const resp = await fetch(url);
-        if (!resp.ok) return [];
-        const data = await resp.json();
-        return (data as any[]).map((k: any) => ({
-          time: new Date(k[0]).toISOString(),
-          open: Number(k[1]),
-          high: Number(k[2]),
-          low: Number(k[3]),
-          close: Number(k[4]),
-          volume: Number(k[5]),
-        }));
-      } catch {
-        return [];
-      }
+      return fetchFromBinance(timeframe, limit);
     }
-    // DB para 15m, 1h, 4h
+    // DB para 15m, 1h — with Binance fallback if DB is empty
     const { data } = await supabase
       .from("ohlcv")
       .select("ts, open, high, low, close, volume")
@@ -180,7 +183,11 @@ export default function ChartsPage() {
       .eq("timeframe", timeframe)
       .order("ts", { ascending: false })
       .limit(limit);
-    if (!data) return [];
+    if (!data || data.length === 0) {
+      // Fallback to Binance if crypto and DB has no data
+      if (assetClass === "crypto") return fetchFromBinance(timeframe, limit);
+      return [];
+    }
     return [...data].reverse().map((r: any) => ({
       time: r.ts,
       open: Number(r.open),
