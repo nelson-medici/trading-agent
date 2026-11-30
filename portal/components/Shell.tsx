@@ -141,7 +141,7 @@ export default function Shell({ current, children }: { current: View; children: 
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   }
 
-  const unreadAlerts = alerts.filter((a) => !a.acknowledged);
+  const unreadAlerts = alerts.filter((a) => !a.acknowledged && a.category !== "pattern");
   // Bell only counts warn + critical (info goes to activity log)
   const importantAlerts = unreadAlerts.filter((a) => a.severity === "warn" || a.severity === "critical");
   const unreadCount = importantAlerts.length;
@@ -276,8 +276,8 @@ export default function Shell({ current, children }: { current: View; children: 
                     </div>
                     <div className="overflow-y-auto overflow-x-hidden">
                       {(() => {
-                        // Show all unread alerts (info, warn, critical)
-                        const filtered = alerts.filter((a) => !a.acknowledged);
+                        // Show unread alerts except pattern noise (BOS, FVG, candle patterns go to /alerts)
+                        const filtered = alerts.filter((a) => !a.acknowledged && a.category !== "pattern");
                         if (filtered.length === 0) {
                           return <div className="p-6 text-center text-[11px] text-zinc-600">Sin alertas pendientes.</div>;
                         }

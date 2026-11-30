@@ -683,9 +683,9 @@ async def run_candle_watcher() -> None:
                     await db.insert("pattern_triggers", trigger)
                     total_signals += 1
 
-                    # Only create alert for high-confidence signals (≥75)
-                    # Lower confidence signals are logged but don't create noise
-                    if signal.confidence >= 75:
+                    # Only create alert for very high-confidence signals (≥90)
+                    # Lower signals are in the patterns table but don't clutter the bell
+                    if signal.confidence >= 90:
                         emoji = "🟢" if signal.bias == "bullish" else "🔴"
                         await db.insert("alerts", {
                             "level": "info",
