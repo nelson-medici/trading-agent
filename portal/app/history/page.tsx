@@ -51,8 +51,14 @@ export default function HistoryPage() {
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  // Filters
-  const [fPool, setFPool] = useState<string>("all");
+  // Filters (support ?pool=scalper from portfolio link)
+  const [fPool, setFPool] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search).get("pool");
+      if (p) return p;
+    }
+    return "all";
+  });
   const [fStrategy, setFStrategy] = useState<string>("all");
   const [fReason, setFReason] = useState<string>("all");
   const [fSymbol, setFSymbol] = useState<string>("all");

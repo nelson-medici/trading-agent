@@ -353,65 +353,12 @@ export default function PortfolioPage() {
           )}
         </section>
 
-        {/* Historial trades */}
+        {/* Link to full history */}
         <section>
-          <h2 className="text-[11px] uppercase tracking-[0.2em] text-zinc-500 mb-2">// Historial de trades ({filteredTrades.length})</h2>
-          {filteredTrades.length === 0 ? (
-            <div className="border border-zinc-800 bg-zinc-950 p-4 text-xs text-zinc-600">Sin trades cerrados en este pool.</div>
-          ) : (
-            <>
-              {/* MOBILE: cards compactas */}
-              <div className="md:hidden space-y-1.5">
-                {filteredTrades.slice(0, 50).map((t) => {
-                  const pnlPos = t.pnl_usd >= 0;
-                  return (
-                    <div key={t.id} className="border border-zinc-800 bg-zinc-950 p-2.5 text-xs">
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-zinc-100 font-medium">{t.symbol}</span>
-                          <span className="text-[9px] uppercase text-zinc-500">{t.pool}</span>
-                          <span className={`text-[9px] uppercase px-1 py-0.5 border ${t.exit_reason === "target" ? "border-emerald-700 text-emerald-400" : t.exit_reason === "stop" ? "border-red-700 text-red-400" : "border-zinc-800 text-zinc-500"}`}>{t.exit_reason}</span>
-                        </div>
-                        <div className={`text-sm tabular-nums font-medium ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>
-                          {formatUsd(t.pnl_usd)} <span className="text-[10px]">({(t.pnl_pct * 100).toFixed(2)}%)</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] text-zinc-500 tabular-nums">
-                        <span>${t.entry_price.toFixed(4)} → ${t.exit_price.toFixed(4)}</span>
-                        <span>{(t.hold_hours ?? 0).toFixed(1)}h · {new Date(t.exit_at).toLocaleDateString()}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* DESKTOP: tabla */}
-              <div className="hidden md:block">
-            <Table headers={["Symbol", "Pool", "Strategy", "Entry", "Exit", "PnL $", "PnL %", "Reason", "Hold (h)", "Closed"]}>
-              {filteredTrades.slice(0, 50).map((t) => {
-                const pnlPos = t.pnl_usd >= 0;
-                return (
-                  <tr key={t.id} className="border-b border-zinc-900">
-                    <td className="px-3 py-2 text-zinc-100 font-medium">{t.symbol}</td>
-                    <td className="px-3 py-2 text-[10px] uppercase text-zinc-500">{t.pool}</td>
-                    <td className="px-3 py-2 text-[10px] text-zinc-400">{t.strategy_name || "—"}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">${t.entry_price.toFixed(4)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">${t.exit_price.toFixed(4)}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>{formatUsd(t.pnl_usd)}</td>
-                    <td className={`px-3 py-2 text-right tabular-nums ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>{(t.pnl_pct * 100).toFixed(2)}%</td>
-                    <td className="px-3 py-2 text-zinc-400 uppercase text-[10px]">{t.exit_reason}</td>
-                    <td className="px-3 py-2 text-right tabular-nums text-zinc-400">{(t.hold_hours ?? 0).toFixed(1)}</td>
-                    <td className="px-3 py-2 text-right text-zinc-500 text-[10px]">{new Date(t.exit_at).toLocaleString()}</td>
-                  </tr>
-                );
-              })}
-            </Table>
-              </div>
-            </>
-          )}
-          {filteredTrades.length > 50 && (
-            <div className="mt-2 text-[10px] text-zinc-600">Mostrando 50 de {filteredTrades.length} · ver todos en /history</div>
-          )}
+          <div className="border border-zinc-800 bg-zinc-950 p-3 flex items-center justify-between">
+            <span className="text-[11px] text-zinc-500">{filteredTrades.length} trades cerrados</span>
+            <a href={`/history${selectedPool !== "all" ? `?pool=${selectedPool}` : ""}`} className="text-[11px] text-lime-400 hover:underline uppercase tracking-wider">Ver historial completo →</a>
+          </div>
         </section>
 
       </div>
