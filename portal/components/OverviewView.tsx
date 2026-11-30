@@ -312,85 +312,28 @@ export default function OverviewView() {
         </div>
       )}
 
-      {/* EFECTIVIDAD — debajo de equity */}
-      <div className="border border-zinc-800 bg-zinc-950 p-4">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <Target className="w-4 h-4 text-zinc-500 flex-shrink-0" />
-            <span className="text-[11px] uppercase tracking-[0.15em] text-zinc-300 flex-shrink-0">Efectividad · 30d</span>
-            {/* CTA diagnóstico */}
-            {effectiveness && effectiveness.total_trades > 0 && (
-              <div className="relative flex-shrink-0">
-                <button onClick={() => setDiagOpen(!diagOpen)}
-                  className="flex items-center gap-1 border border-sky-800 bg-sky-950/20 px-2 py-0.5 text-[9px] uppercase tracking-wider text-sky-300 hover:bg-sky-950/40 transition-colors">
-                  <Info className="w-3 h-3" /> diagnóstico
-                </button>
-                {diagOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setDiagOpen(false)} />
-                    <div className="absolute left-0 top-full mt-1 bg-zinc-950 border border-sky-800/50 w-[min(420px,calc(100vw-2rem))] z-50 shadow-2xl">
-                      <div className="px-3 py-2 border-b border-sky-900/30 flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-sky-300">
-                          <Info className="w-3 h-3" /> diagnóstico automático
-                        </div>
-                        <button onClick={() => setDiagOpen(false)} className="text-zinc-500 hover:text-zinc-300">
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="p-3">
-                        <EffectivenessDiagnosis eff={effectiveness} exits={exitBreakdown} />
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-            {/* Salidas inline */}
-            {exitBreakdown.length > 0 && (
-              <div className="flex items-center gap-1.5 ml-2 overflow-x-auto flex-shrink min-w-0">
-                <span className="text-[9px] uppercase tracking-wider text-zinc-600 flex-shrink-0">salidas</span>
-                {exitBreakdown.map((e) => (
-                  <span key={e.exit_reason}
-                    className="flex items-center gap-1 text-[10px] border border-zinc-800 px-1.5 py-0.5 whitespace-nowrap flex-shrink-0">
-                    <span className="text-zinc-400 uppercase">{humanizeExit(e.exit_reason)}</span>
-                    <span className="text-zinc-500 tabular-nums">{e.trades}</span>
-                    <span className={`tabular-nums ${e.total_pnl >= 0 ? "text-emerald-400/70" : "text-red-400/70"}`}>
-                      {e.total_pnl >= 0 ? "+" : ""}{e.total_pnl.toFixed(2)}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            )}
+      {/* EFECTIVIDAD — compact inline KPIs */}
+      {effectiveness && effectiveness.total_trades > 0 && (
+        <div className="border border-zinc-800 bg-zinc-950 px-4 py-2 flex items-center gap-4 flex-wrap text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <Target className="w-3 h-3 text-zinc-600" />
+            <span className="text-zinc-500 uppercase tracking-wider text-[9px]">30d</span>
           </div>
-          <Link href="/history" className="text-[10px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1 flex-shrink-0 ml-2">
-            trades <ChevronRight className="w-3 h-3" />
+          <span className={effectiveness.win_rate_pct >= 50 ? "text-emerald-400" : effectiveness.win_rate_pct >= 35 ? "text-amber-400" : "text-red-400"}>
+            WR {effectiveness.win_rate_pct}%
+          </span>
+          <span className="text-zinc-400 tabular-nums">{effectiveness.wins}W/{effectiveness.losses}L</span>
+          <span className={`tabular-nums ${effectiveness.expected_value >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+            EV {formatUsd(effectiveness.expected_value)}
+          </span>
+          <span className={`tabular-nums ${effectiveness.profit_factor != null && effectiveness.profit_factor >= 1 ? "text-zinc-300" : "text-red-400"}`}>
+            PF {effectiveness.profit_factor?.toFixed(2) ?? "—"}
+          </span>
+          <Link href="/history" className="text-zinc-600 hover:text-zinc-300 ml-auto text-[10px]">
+            más →
           </Link>
         </div>
-
-        {!effectiveness || effectiveness.total_trades === 0 ? (
-          <div className="text-[11px] text-zinc-600">Sin trades cerrados en los últimos 30 días.</div>
-        ) : (
-          <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
-            <MiniKpi label="Win Rate" value={`${effectiveness.win_rate_pct}%`}
-              tone={effectiveness.win_rate_pct >= 50 ? "success" : effectiveness.win_rate_pct >= 35 ? "warn" : "danger"}
-              href="/history" />
-            <MiniKpi label="Trades" value={`${effectiveness.wins}W / ${effectiveness.losses}L`}
-              href="/history" />
-            <MiniKpi label="Por $1 perdido, ganó" hint="Profit Factor: ratio ganancia bruta / pérdida bruta. >1.5 = bueno"
-              value={effectiveness.profit_factor != null ? `$${effectiveness.profit_factor.toFixed(2)}` : "—"}
-              tone={effectiveness.profit_factor != null ? (effectiveness.profit_factor >= 1.5 ? "success" : effectiveness.profit_factor >= 1 ? "warn" : "danger") : "neutral"} />
-            <MiniKpi label="Ganancia vs riesgo" hint="R:R real promedio: cuánto ganás por cada dólar arriesgado. >1.5 = bueno"
-              value={effectiveness.reward_risk_ratio != null ? `${effectiveness.reward_risk_ratio.toFixed(2)}:1` : "—"}
-              tone={effectiveness.reward_risk_ratio != null && effectiveness.reward_risk_ratio >= 1.5 ? "success" : "neutral"} />
-            <MiniKpi label="Ganancia prom. por trade" hint="Expected Value: cuánto ganás/perdés en promedio por cada trade"
-              value={formatUsd(effectiveness.expected_value)}
-              tone={effectiveness.expected_value > 0 ? "success" : effectiveness.expected_value < 0 ? "danger" : "neutral"} />
-            <MiniKpi label="Pérdidas seguidas máx." hint="Mayor cantidad de trades perdedores consecutivos"
-              value={`${effectiveness.max_loss_streak}`}
-              tone={effectiveness.max_loss_streak >= 4 ? "danger" : effectiveness.max_loss_streak >= 3 ? "warn" : "neutral"} />
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Tarjetas navegables — fila 1: Portfolio, Scalper, Alertas */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
