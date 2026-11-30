@@ -113,7 +113,7 @@ export default function OverviewView() {
   const [scores, setScores] = useState<Score[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [recentTrades, setRecentTrades] = useState<RecentTrade[]>([]);
-  const [scalperSession, setScalperSession] = useState<ScalperSession | null>(null);
+  const [scalperSessions, setScalperSessions] = useState<ScalperSession[]>([]);
   const [alertSummary, setAlertSummary] = useState<AlertSummary>({ total: 0, critical: 0, warn: 0, info: 0 });
   const [effectiveness, setEffectiveness] = useState<Effectiveness | null>(null);
   const [exitBreakdown, setExitBreakdown] = useState<ExitBreakdown[]>([]);
@@ -128,8 +128,8 @@ export default function OverviewView() {
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
-        supabase.from("trades").select("symbol, pnl_usd, exit_reason, exit_at, pool").order("exit_at", { ascending: false }).limit(5),
-        supabase.from("scalper_sessions").select("*").in("status", ["active", "requested"]).order("requested_at", { ascending: false }).limit(1).maybeSingle(),
+        supabase.from("trades").select("symbol, pnl_usd, exit_reason, exit_at, pool").order("exit_at", { ascending: false }).limit(10),
+        supabase.from("scalper_sessions").select("*").in("status", ["active", "requested"]).order("requested_at", { ascending: false }).limit(10),
         supabase.from("alerts").select("id, level, acknowledged").eq("acknowledged", false),
         supabase.from("v_effectiveness_summary").select("*").maybeSingle(),
         supabase.from("v_effectiveness_by_exit_reason").select("*"),
@@ -150,7 +150,7 @@ export default function OverviewView() {
 
       if (posRes.data) setPositions(posRes.data as Position[]);
       if (tradesRes.data) setRecentTrades(tradesRes.data as RecentTrade[]);
-      if (scalperRes.data) setScalperSession(scalperRes.data as ScalperSession);
+      if (scalperRes.data) setScalperSessions(scalperRes.data as ScalperSession[]);
       else setScalperSession(null);
 
       if (alertsRes.data) {
@@ -419,36 +419,25 @@ export default function OverviewView() {
           )}
         </NavCard>
 
-        {/* SCALPER */}
+        {/* SCALPER — shows ALL active sessions */}
         <NavCard href="/scalper" title="Scalper" icon={Timer}
-          badge={scalperSession ? (scalperSession.status === "active" ? "SESIÓN ACTIVA" : "ESPERANDO") : undefined}
-          badgeTone={scalperSession?.status === "active" ? "success" : "warn"}>
-          {scalperSession ? (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-zinc-200 font-medium">{scalperSession.symbol}</span>
-                <span className={`text-[10px] uppercase tracking-wider ${scalperSession.status === "active" ? "text-lime-400" : "text-amber-400"}`}>
-                  {scalperSession.status}
-                </span>
-              </div>
-              {scalperSession.status === "active" && (
-                <>
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-500">PnL sesión</span>
-                    <span className={`tabular-nums ${scalperSession.realized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                      {formatUsd(scalperSession.realized_pnl_usd)}
+          badge={scalperSessions.length > 0 ? `${scalperSessions.length} sesión${scalperSessions.length > 1 ? "es" : ""}` : undefined}
+          badgeTone={scalperSessions.some(s => s.status === "active") ? "success" : "warn"}>
+          {scalperSessions.length > 0 ? (
+            <div className="space-y-1.5">
+              {scalperSessions.slice(0, 4).map((s) => (
+                <div key={s.id} className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-200 font-medium">{s.symbol.replace("/USDT", "")}</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`tabular-nums ${s.realized_pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                      {formatUsd(s.realized_pnl_usd)}
                     </span>
+                    <span className="text-zinc-600 tabular-nums text-[10px]">{s.trades_count}t</span>
                   </div>
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-500">Trades</span>
-                    <span className="text-zinc-300 tabular-nums">
-                      {scalperSession.trades_count} ({scalperSession.wins}W/{scalperSession.losses}L)
-                    </span>
-                  </div>
-                </>
-              )}
-              {scalperSession.auto && (
-                <div className="text-[9px] text-violet-400 uppercase tracking-wider mt-1">auto-iniciada</div>
+                </div>
+              ))}
+              {scalperSessions.length > 4 && (
+                <div className="text-[9px] text-zinc-600">+{scalperSessions.length - 4} más</div>
               )}
             </div>
           ) : (
@@ -456,29 +445,29 @@ export default function OverviewView() {
           )}
         </NavCard>
 
-        {/* ALERTAS */}
-        <NavCard href="/alerts" title="Alertas" icon={Bell}
-          badge={alertSummary.total > 0 ? `${alertSummary.total} sin leer` : undefined}
-          badgeTone={alertSummary.critical > 0 ? "danger" : alertSummary.warn > 0 ? "warn" : "violet"}>
-          {alertSummary.total === 0 ? (
-            <div className="text-[11px] text-zinc-600">Sin alertas pendientes.</div>
+        {/* ÚLTIMOS 10 TRADES — W/L visual */}
+        <NavCard href="/history" title="Últimos trades" icon={History}>
+          {recentTrades.length === 0 ? (
+            <div className="text-[11px] text-zinc-600">Sin trades recientes.</div>
           ) : (
-            <div className="flex items-center gap-4 text-[11px]">
-              {alertSummary.critical > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <AlertOctagon className="w-3 h-3 text-red-400" />
-                  <span className="text-red-400 tabular-nums">{alertSummary.critical} críticas</span>
-                </div>
-              )}
-              {alertSummary.warn > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <AlertTriangle className="w-3 h-3 text-amber-400" />
-                  <span className="text-amber-400 tabular-nums">{alertSummary.warn} warn</span>
-                </div>
-              )}
-              {alertSummary.info > 0 && (
-                <span className="text-zinc-500 tabular-nums">{alertSummary.info} info</span>
-              )}
+            <div className="space-y-1">
+              <div className="flex items-center gap-1">
+                {recentTrades.slice(0, 10).map((t, i) => (
+                  <div key={i} className={`w-5 h-5 flex items-center justify-center text-[9px] font-bold rounded-sm ${
+                    t.pnl_usd > 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"
+                  }`} title={`${t.symbol} ${formatUsd(t.pnl_usd)}`}>
+                    {t.pnl_usd > 0 ? "W" : "L"}
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-zinc-500">
+                  {recentTrades.filter(t => t.pnl_usd > 0).length}W / {recentTrades.filter(t => t.pnl_usd <= 0).length}L
+                </span>
+                <span className={`tabular-nums ${recentTrades.reduce((s, t) => s + t.pnl_usd, 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                  {formatUsd(recentTrades.reduce((s, t) => s + t.pnl_usd, 0))}
+                </span>
+              </div>
             </div>
           )}
         </NavCard>
