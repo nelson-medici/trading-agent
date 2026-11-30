@@ -262,8 +262,13 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
             _htf_rsi = float(feat.get("rsi", 50) or 50)
             if _regime == "risk_off" and not _above_sma200:
                 _htf_trend = "bearish"
-            elif _regime == "risk_on" and _above_sma200:
+            elif _above_sma200:
+                # Price above SMA200 → bullish bias, block shorts
+                # (even if regime is mixed/risk_off, the long-term trend is up)
                 _htf_trend = "bullish"
+            elif _regime == "risk_off":
+                # Below SMA200 + risk_off → bearish
+                _htf_trend = "bearish"
             else:
                 _htf_trend = "neutral"
     except Exception:
