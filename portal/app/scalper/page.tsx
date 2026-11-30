@@ -441,13 +441,20 @@ export default function ScalperPage() {
                           const hasSessionForSymbol = liveSessions.some((s) => s.symbol === r.symbol);
                           const hasSlots = liveSessions.length < MAX_CONCURRENT;
                           if (hasSessionForSymbol) return <span className="text-[9px] uppercase tracking-wider text-lime-500">en curso</span>;
-                          if (!hasSlots) return null;
                           return (
-                            <button onClick={() => isHot ? quickStart(r.symbol) : (() => { setSymbol(r.symbol); window.scrollTo({ top: 0, behavior: "smooth" }); })()}
-                              disabled={busy}
-                              className={`text-[10px] uppercase tracking-wider px-2 py-1 border disabled:opacity-50 ${isHot ? "border-lime-700 text-lime-400 hover:bg-lime-950/40" : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
-                              {isHot ? "⚡ operar" : "ver"}
-                            </button>
+                            <div className="flex items-center gap-1">
+                              <Link href={`/charts?symbol=${encodeURIComponent(r.symbol)}&tf=1m`}
+                                className="text-[10px] uppercase tracking-wider px-2 py-1 border border-zinc-800 text-zinc-500 hover:text-zinc-200 hover:border-zinc-600">
+                                📊
+                              </Link>
+                              {hasSlots && (
+                                <button onClick={() => isHot ? quickStart(r.symbol) : (() => { setSymbol(r.symbol); window.scrollTo({ top: 0, behavior: "smooth" }); })()}
+                                  disabled={busy}
+                                  className={`text-[10px] uppercase tracking-wider px-2 py-1 border disabled:opacity-50 ${isHot ? "border-lime-700 text-lime-400 hover:bg-lime-950/40" : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
+                                  {isHot ? "⚡ operar" : "ver"}
+                                </button>
+                              )}
+                            </div>
                           );
                         })()}
                       </div>
