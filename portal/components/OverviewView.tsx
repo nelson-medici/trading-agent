@@ -7,7 +7,7 @@ import {
   Wallet, Gauge, TrendingUp, DollarSign,
   Layers, Brain, Timer, Bell, History,
   CandlestickChart, ArrowRight, AlertOctagon,
-  AlertTriangle, ChevronRight, Target, Info, X,
+  AlertTriangle, ChevronRight, Target, Info, X, Zap,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
@@ -312,26 +312,40 @@ export default function OverviewView() {
         </div>
       )}
 
-      {/* EFECTIVIDAD — compact inline KPIs */}
+      {/* EFECTIVIDAD — KPI cards */}
       {effectiveness && effectiveness.total_trades > 0 && (
-        <div className="border border-zinc-800 bg-zinc-950 px-4 py-2 flex items-center gap-4 flex-wrap text-[11px]">
-          <div className="flex items-center gap-1.5">
-            <Target className="w-3 h-3 text-zinc-600" />
-            <span className="text-zinc-500 uppercase tracking-wider text-[9px]">30d</span>
-          </div>
-          <span className={effectiveness.win_rate_pct >= 50 ? "text-emerald-400" : effectiveness.win_rate_pct >= 35 ? "text-amber-400" : "text-red-400"}>
-            WR {effectiveness.win_rate_pct}%
-          </span>
-          <span className="text-zinc-400 tabular-nums">{effectiveness.wins}W/{effectiveness.losses}L</span>
-          <span className={`tabular-nums ${effectiveness.expected_value >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-            EV {formatUsd(effectiveness.expected_value)}
-          </span>
-          <span className={`tabular-nums ${effectiveness.profit_factor != null && effectiveness.profit_factor >= 1 ? "text-zinc-300" : "text-red-400"}`}>
-            PF {effectiveness.profit_factor?.toFixed(2) ?? "—"}
-          </span>
-          <Link href="/history" className="text-zinc-600 hover:text-zinc-300 ml-auto text-[10px]">
-            más →
-          </Link>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          <MiniKpi
+            label="Win / Loss"
+            value={`${effectiveness.wins}W / ${effectiveness.losses}L — ${effectiveness.win_rate_pct}%`}
+            tone={effectiveness.win_rate_pct >= 50 ? "success" : effectiveness.win_rate_pct >= 35 ? "warn" : "danger"}
+            hint="Trades ganados vs perdidos y win rate (30d)"
+            href="/history"
+          />
+          <MiniKpi
+            label="Avg Win"
+            value={formatUsd(effectiveness.avg_win)}
+            tone="success"
+            hint="Promedio de trades ganadores"
+          />
+          <MiniKpi
+            label="Avg Loss"
+            value={formatUsd(effectiveness.avg_loss)}
+            tone="danger"
+            hint="Promedio de trades perdedores"
+          />
+          <MiniKpi
+            label="EV"
+            value={formatUsd(effectiveness.expected_value)}
+            tone={effectiveness.expected_value >= 0 ? "success" : "danger"}
+            hint="Valor esperado por trade"
+          />
+          <MiniKpi
+            label="Profit Factor"
+            value={effectiveness.profit_factor?.toFixed(2) ?? "—"}
+            tone={effectiveness.profit_factor != null && effectiveness.profit_factor >= 1 ? "success" : "danger"}
+            hint="Ratio ganancia bruta / pérdida bruta"
+          />
         </div>
       )}
 
@@ -377,41 +391,40 @@ export default function OverviewView() {
           badge={scalperSessions.length > 0 ? `${scalperSessions.length} activa${scalperSessions.length > 1 ? "s" : ""}` : undefined}
           badgeTone={scalperSessions.some(s => s.status === "active") ? "success" : "warn"}>
           {scalperSessions.length > 0 ? (
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {scalperSessions.slice(0, 6).map((s) => {
                 const pnl = s.realized_pnl_usd;
-                const isWinning = pnl > 0;
                 return (
-                  <div key={s.id} className="flex items-center gap-2 text-[11px]">
-                    {s.auto
-                      ? <span className="text-violet-400 text-[9px]" title="Auto-iniciada">⚡</span>
-                      : <span className="text-zinc-600 text-[9px]" title="Manual">▸</span>}
-                    <span className="text-zinc-200 font-medium w-12">{s.symbol.replace("/USDT", "")}</span>
-                    <span className="text-zinc-500 tabular-nums w-6 text-center">{s.trades_count}</span>
-                    <span className="text-zinc-500 tabular-nums w-10 text-center text-[10px]">{s.wins}W/{s.losses}L</span>
-                    <span className={`tabular-nums flex-1 text-right ${isWinning ? "text-emerald-400" : pnl < 0 ? "text-red-400" : "text-zinc-500"}`}>
+                  <div key={s.id} className="flex items-center gap-2 text-xs">
+                    <span className={`text-[10px] ${s.auto ? "text-violet-400" : "text-zinc-600"}`} title={s.auto ? "Auto" : "Manual"}>
+                      {s.auto ? "⚡" : "▸"}
+                    </span>
+                    <span className="text-zinc-100 font-medium w-14">{s.symbol.replace("/USDT", "")}</span>
+                    <span className="text-zinc-500 tabular-nums">{s.trades_count}t</span>
+                    <span className="text-zinc-500 tabular-nums text-[11px]">{s.wins}W/{s.losses}L</span>
+                    <span className={`tabular-nums flex-1 text-right font-medium ${pnl > 0 ? "text-emerald-400" : pnl < 0 ? "text-red-400" : "text-zinc-600"}`}>
                       {pnl === 0 ? "—" : formatUsd(pnl)}
                     </span>
                     <Link href={`/scalper?session=${s.id}`} onClick={(e) => e.stopPropagation()}
-                      className="text-[9px] text-lime-400 hover:underline ml-1">ver</Link>
+                      className="text-[10px] text-lime-400 hover:underline">ver</Link>
                   </div>
                 );
               })}
             </div>
           ) : (
-            <div className="text-[11px] text-zinc-600">Sin sesión activa. El radar monitorea oportunidades.</div>
+            <div className="text-xs text-zinc-600">Sin sesión activa</div>
           )}
         </NavCard>
 
         {/* ÚLTIMOS 10 TRADES — W/L visual */}
         <NavCard href="/history" title="Últimos trades" icon={History}>
           {recentTrades.length === 0 ? (
-            <div className="text-[11px] text-zinc-600">Sin trades recientes.</div>
+            <div className="text-xs text-zinc-600">Sin trades recientes.</div>
           ) : (
-            <div className="space-y-1">
-              <div className="flex items-center gap-1">
+            <div className="space-y-2">
+              <div className="flex items-center gap-0.5">
                 {recentTrades.slice(0, 10).map((t, i) => (
-                  <div key={i} className={`w-5 h-5 flex items-center justify-center text-[9px] font-bold rounded-sm ${
+                  <div key={i} className={`flex-1 h-6 flex items-center justify-center text-[10px] font-bold ${
                     t.pnl_usd > 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"
                   }`} title={`${t.symbol} ${formatUsd(t.pnl_usd)}`}>
                     {t.pnl_usd > 0 ? "W" : "L"}
@@ -424,11 +437,11 @@ export default function OverviewView() {
                 const wr = recentTrades.length > 0 ? (w / recentTrades.length * 100) : 0;
                 const totalPnl = recentTrades.reduce((s, t) => s + t.pnl_usd, 0);
                 return (
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="text-zinc-500">
-                      {w}W / {l}L — <span className={wr >= 50 ? "text-emerald-400" : wr >= 30 ? "text-amber-400" : "text-red-400"}>{wr.toFixed(0)}%</span>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-zinc-400">
+                      {w}W / {l}L — <span className={`font-medium ${wr >= 50 ? "text-emerald-400" : wr >= 30 ? "text-amber-400" : "text-red-400"}`}>{wr.toFixed(0)}%</span>
                     </span>
-                    <span className={`tabular-nums ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                    <span className={`tabular-nums font-medium ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
                       {formatUsd(totalPnl)}
                     </span>
                   </div>
@@ -474,15 +487,15 @@ export default function OverviewView() {
           {recentTrades.length === 0 ? (
             <div className="text-[11px] text-zinc-600">Sin trades cerrados aún.</div>
           ) : (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {recentTrades.slice(0, 5).map((t, i) => (
-                <div key={i} className="flex items-center gap-2 text-[11px]">
-                  <span className={`w-4 h-4 flex items-center justify-center text-[8px] font-bold rounded-sm ${
+                <div key={i} className="flex items-center gap-2 text-xs">
+                  <span className={`w-5 h-5 flex items-center justify-center text-[10px] font-bold rounded-sm ${
                     t.pnl_usd > 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"
                   }`}>{t.pnl_usd > 0 ? "W" : "L"}</span>
-                  <span className="text-zinc-300 w-12">{t.symbol.replace("/USDT", "")}</span>
-                  <span className="text-[9px] text-zinc-600 uppercase flex-1">{t.exit_reason}</span>
-                  <span className={`tabular-nums ${t.pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                  <span className="text-zinc-200 font-medium w-14">{t.symbol.replace("/USDT", "")}</span>
+                  <span className="text-[10px] text-zinc-600 uppercase flex-1">{t.exit_reason}</span>
+                  <span className={`tabular-nums font-medium ${t.pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
                     {formatUsd(t.pnl_usd)}
                   </span>
                 </div>
@@ -492,34 +505,34 @@ export default function OverviewView() {
         </NavCard>
 
         {/* TOP SCALPER SIGNALS */}
-        <NavCard href="/scalper" title="Top señales" icon={CandlestickChart}>
+        <NavCard href="/scalper" title="Top señales" icon={Zap}>
           {radarSignals.length === 0 ? (
-            <div className="text-[11px] text-zinc-600">Sin señales por encima del umbral.</div>
+            <div className="text-xs text-zinc-600">Sin señales por encima del umbral.</div>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               {radarSignals.map((r) => {
                 const isActive = scalperSessions.some(s => s.symbol === r.symbol);
+                const sc = Number(r.score);
                 return (
-                  <div key={r.symbol} className="flex items-center justify-between text-[11px]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-zinc-200 font-medium">{r.symbol.replace("/USDT", "")}</span>
-                      <span className={`tabular-nums font-medium ${Number(r.score) >= 90 ? "text-lime-400" : Number(r.score) >= 75 ? "text-amber-400" : "text-zinc-400"}`}>
-                        {Number(r.score).toFixed(0)}
-                      </span>
-                      {(r.consecutive_hits ?? 0) >= 2 && (
-                        <span className="text-[9px] text-violet-400">{r.consecutive_hits}×</span>
-                      )}
-                    </div>
+                  <div key={r.symbol} className="flex items-center gap-2 text-xs">
+                    <span className="text-zinc-100 font-medium w-14">{r.symbol.replace("/USDT", "")}</span>
+                    <span className={`tabular-nums font-medium ${sc >= 90 ? "text-lime-400" : sc >= 75 ? "text-amber-400" : "text-zinc-400"}`}>
+                      {sc.toFixed(0)}
+                    </span>
+                    {(r.consecutive_hits ?? 0) >= 2 && (
+                      <span className="text-[10px] text-violet-400">{r.consecutive_hits}×</span>
+                    )}
+                    <span className="flex-1" />
                     <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                       <Link href={`/charts?symbol=${encodeURIComponent(r.symbol)}&tf=1m`}
-                        className="text-[9px] px-1.5 py-0.5 border border-zinc-800 text-zinc-500 hover:text-zinc-200">
-                        📊
+                        className="text-[10px] px-1.5 py-0.5 border border-zinc-800 text-zinc-500 hover:text-zinc-200 hover:border-zinc-600">
+                        chart
                       </Link>
                       {isActive ? (
-                        <span className="text-[9px] text-lime-500 uppercase px-1.5">activo</span>
+                        <span className="text-[10px] text-lime-500 uppercase font-medium">activo</span>
                       ) : (
                         <Link href={`/scalper?symbol=${encodeURIComponent(r.symbol)}`}
-                          className="text-[9px] px-1.5 py-0.5 border border-lime-800 text-lime-400 hover:bg-lime-950/40">
+                          className="text-[10px] px-1.5 py-0.5 border border-lime-800 text-lime-400 hover:bg-lime-950/40">
                           operar
                         </Link>
                       )}
@@ -577,21 +590,21 @@ function NavCard({ href, title, icon: Icon, badge, badgeTone = "neutral", childr
 
   return (
     <Link href={href}
-      className="border border-zinc-800 bg-zinc-950 p-4 hover:border-zinc-600 transition-colors group flex flex-col">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <Icon className="w-4 h-4 text-zinc-500 group-hover:text-zinc-300 transition-colors" />
-          <span className="text-[11px] uppercase tracking-[0.15em] text-zinc-300 group-hover:text-zinc-100 transition-colors">
+      className="border border-zinc-800 bg-zinc-950 px-3 py-2.5 hover:border-zinc-600 transition-colors group flex flex-col">
+      <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center gap-1.5">
+          <Icon className="w-3.5 h-3.5 text-zinc-600 group-hover:text-zinc-400 transition-colors" />
+          <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-400 group-hover:text-zinc-200 transition-colors font-medium">
             {title}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {badge && (
             <span className={`text-[9px] uppercase tracking-wider border px-1.5 py-0.5 ${badgeColor}`}>
               {badge}
             </span>
           )}
-          <ChevronRight className="w-3.5 h-3.5 text-zinc-700 group-hover:text-zinc-400 group-hover:translate-x-0.5 transition-all" />
+          <ChevronRight className="w-3 h-3 text-zinc-700 group-hover:text-zinc-400 group-hover:translate-x-0.5 transition-all" />
         </div>
       </div>
       <div className="flex-1">{children}</div>
