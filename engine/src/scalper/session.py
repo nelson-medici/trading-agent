@@ -373,6 +373,22 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     except Exception:
         pass
 
+    # 4. Candle pattern confirmation (hammer, engulfing, pin bar, etc.)
+    try:
+        from src.patterns.candle_watcher import scan_candles
+        candle_dicts = df.tail(30).reset_index().to_dict("records")
+        atr_val = float(df["close"].diff().abs().rolling(14).mean().iloc[-1]) if len(df) >= 15 else 0
+        candle_signals = scan_candles(candle_dicts, atr_val, symbol, "1m")
+        # Check if any candle pattern aligns with our direction
+        for cs in candle_signals:
+            if cs.confidence >= 60:
+                if (not is_short_sig and cs.bias == "bullish") or (is_short_sig and cs.bias == "bearish"):
+                    confirmations += 1
+                    confirm_reasons.append(f"candle:{cs.pattern}({cs.confidence}%)")
+                    break  # one candle confirmation is enough
+    except Exception:
+        pass
+
     min_confirmations = int(p.get("min_confirmations", 2))
     if confirmations < min_confirmations:
         return f"solo {confirmations}/{min_confirmations} confirmaciones: {', '.join(confirm_reasons)}"

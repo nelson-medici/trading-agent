@@ -107,6 +107,27 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             except Exception as e:
                 log.debug("scalper_dynamic_rule_skip", symbol=symbol, error=str(e))
 
+            # ── Candle pattern detection: boost score when strong patterns align ──
+            try:
+                from src.patterns.candle_watcher import scan_candles
+                candle_dicts = df.tail(30).reset_index().to_dict("records")
+                atr_val = float(df["close"].diff().abs().rolling(14).mean().iloc[-1]) if len(df) >= 15 else 0
+                candle_signals = scan_candles(candle_dicts, atr_val, symbol, "1m")
+                strong_patterns = [cs for cs in candle_signals if cs.confidence >= 65]
+                if strong_patterns:
+                    best = max(strong_patterns, key=lambda x: x.confidence)
+                    candle_boost = min(15, best.confidence // 5)  # 65→13, 80→16 (capped at 15)
+                    score = max(0, min(100, score + candle_boost))
+                    pattern_note = f"🕯 {best.pattern}({best.bias},{best.confidence}%) +{candle_boost}pts"
+                    note = f"{note} · {pattern_note}" if note else pattern_note
+                    comp["candle_pattern"] = best.pattern
+                    comp["candle_confidence"] = best.confidence
+                    comp["candle_boost"] = candle_boost
+                    log.info("scalper_candle_pattern", symbol=symbol, pattern=best.pattern,
+                             bias=best.bias, confidence=best.confidence, boost=candle_boost)
+            except Exception as e:
+                log.debug("scalper_candle_skip", symbol=symbol, error=str(e))
+
             # ── Similarity check: adjust score based on historical win rate of similar setups ──
             try:
                 from src.learning.similarity import compute_current_fingerprint, find_similar_trades
