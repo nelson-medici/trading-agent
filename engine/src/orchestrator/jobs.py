@@ -873,7 +873,20 @@ async def snapshot_equity() -> None:
     cfg = DBConfig(db)
     await cfg.refresh()
 
-    for pool_name in cfg.enabled_pools():
+    # Include all pools that have capital events (scalper has its own config key)
+    pools = set(cfg.enabled_pools())
+    # Always include scalper — it has trades and capital but no pools.scalper config
+    pools.add("scalper")
+    # Also include any pool that has capital events
+    try:
+        cap_pools = await db.select("capital_events", ["pool"])
+        for cp in cap_pools:
+            if cp.get("pool"):
+                pools.add(cp["pool"])
+    except Exception:
+        pass
+
+    for pool_name in pools:
         await _snapshot_pool(pool_name)
 
 
