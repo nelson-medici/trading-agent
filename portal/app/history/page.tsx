@@ -259,7 +259,7 @@ export default function HistoryPage() {
                       <span className={`text-sm tabular-nums font-medium flex-1 ${isWin ? "text-emerald-400" : "text-red-400"}`}>
                         {formatUsd(t.pnl_usd)}
                       </span>
-                      <span className="text-[10px] text-zinc-500">{new Date(t.exit_at).toLocaleDateString()}</span>
+                      <span className="text-[10px] text-zinc-500 tabular-nums">{new Date(t.exit_at).toLocaleDateString("es-AR", { day: "2-digit", month: "short" })} {new Date(t.exit_at).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
                     </button>
                     {isExpanded && <ExpandedMobile trade={t} decision={decisions[t.id]} />}
                   </div>
@@ -278,7 +278,7 @@ export default function HistoryPage() {
                     <th className="text-right px-3 py-2">%</th>
                     <th className="text-left px-3 py-2">Estrategia</th>
                     <th className="text-right px-3 py-2">Duración</th>
-                    <th className="text-right px-3 py-2">Fecha</th>
+                    <th className="text-right px-3 py-2">Fecha / Hora</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -304,7 +304,7 @@ export default function HistoryPage() {
                           <td className={`px-3 py-2 text-right tabular-nums text-[11px] ${isWin ? "text-emerald-400/70" : "text-red-400/70"}`}>{(t.pnl_pct * 100).toFixed(2)}%</td>
                           <td className="px-3 py-2 text-zinc-500 text-[10px]">{t.strategy_name || "score_based"}</td>
                           <td className="px-3 py-2 text-right tabular-nums text-zinc-400">{(t.hold_hours ?? 0) < 1 ? `${((t.hold_hours ?? 0) * 60).toFixed(0)}m` : `${(t.hold_hours ?? 0).toFixed(1)}h`}</td>
-                          <td className="px-3 py-2 text-right text-zinc-500 text-[10px]">{new Date(t.exit_at).toLocaleDateString()}</td>
+                          <td className="px-3 py-2 text-right text-zinc-500 text-[10px] tabular-nums whitespace-nowrap">{new Date(t.exit_at).toLocaleDateString("es-AR", { day: "2-digit", month: "short" })} {new Date(t.exit_at).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false })}</td>
                         </tr>
                         {isExpanded && <ExpandedRow trade={t} decision={decisions[t.id]} />}
                       </>
