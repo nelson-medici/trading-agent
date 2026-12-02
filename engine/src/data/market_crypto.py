@@ -76,8 +76,40 @@ class CryptoMarketData:
                 for row in ohlcv
             ]
         except Exception as e:
-            log.error("fetch_ohlcv_failed", symbol=symbol, error=str(e))
+            error_str = str(e)
+            log.error("fetch_ohlcv_failed", symbol=symbol, error=error_str)
+            # Detect IP/API key error and alert user
+            if "-2015" in error_str or "Invalid API-key" in error_str:
+                await self._alert_ip_change(error_str)
             return []
+
+    async def _alert_ip_change(self, error: str) -> None:
+        """Send alert when Binance rejects API key (usually IP change)."""
+        try:
+            # Check current public IP
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.get("https://api.ipify.org", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                    current_ip = await resp.text()
+
+            # Only alert once per hour
+            existing = await self.db.select("alerts", ["id"], {
+                "category": "system", "level": "critical",
+            })
+            recent = [a for a in existing if "IP" in str(a.get("title", ""))]
+            if len(recent) > 5:  # don't spam
+                return
+
+            await self.db.insert("alerts", {
+                "level": "critical",
+                "category": "system",
+                "title": "⚠️ Binance API key rechazada — IP cambió",
+                "message": f"Tu IP actual es {current_ip}. Entrá a Binance → API Management → actualizá la IP autorizada y reiniciá el engine.",
+                "metadata": {"current_ip": current_ip, "error": error[:200]},
+            })
+            log.error("binance_ip_changed", current_ip=current_ip)
+        except Exception:
+            pass
 
     async def fetch_ticker(self, symbol: str) -> dict:
         await self._ensure_time_sync()
