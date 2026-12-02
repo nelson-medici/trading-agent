@@ -112,15 +112,15 @@ export default function ChartsPage() {
   const [patternOverlayActive, setPatternOverlayActive] = useState(false);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
 
-  // Límites por timeframe: 1m→120 (2h), 5m→120 (10h), 15m+→500
+  // Velas a mostrar por timeframe. Crypto viene directo de Binance (máx 1000 por pedido).
   const limitOptions: Record<string, number[]> = {
-    "1m": [60, 120, 240],
-    "5m": [60, 120, 240],
-    "15m": [100, 200, 500],
-    "1h": [100, 200, 500],
-    "4h": [100, 200, 500],
-    "1d": [30, 90, 365],
-    "1w": [26, 52, 104],
+    "1m": [120, 240, 500, 1000],   // hasta ~16h
+    "5m": [120, 288, 500, 1000],   // hasta ~3.5 días
+    "15m": [200, 500, 1000],       // hasta ~10 días
+    "1h": [200, 500, 1000],        // hasta ~6 semanas
+    "4h": [200, 500, 1000],        // hasta ~5.5 meses
+    "1d": [90, 365, 1000],         // hasta ~2.7 años
+    "1w": [52, 104, 260],
   };
   const defaultLimits: Record<string, number> = { "1m": 120, "5m": 120, "15m": 200, "1h": 500, "4h": 200, "1d": 90, "1w": 52 };
   const [limit, setLimit] = useState(defaultLimits[timeframe] || 500);
@@ -170,12 +170,14 @@ export default function ChartsPage() {
     }
   }
 
-  const binanceTimeframes = ["1m", "5m", "4h", "1d", "1w"];
   async function fetchCandles(): Promise<Candle[]> {
-    if (assetClass === "crypto" && binanceTimeframes.includes(timeframe)) {
-      return fetchFromBinance(timeframe, limit);
+    // Crypto: siempre el historial completo de Binance (la DB solo tiene lo que el engine
+    // guardó mientras estuvo prendido, con huecos). La DB queda como respaldo.
+    if (assetClass === "crypto") {
+      const fromBinance = await fetchFromBinance(timeframe, limit);
+      if (fromBinance.length > 0) return fromBinance;
     }
-    // DB para 15m, 1h — with Binance fallback if DB is empty
+    // Equities, o crypto si Binance no respondió
     const { data } = await supabase
       .from("ohlcv")
       .select("ts, open, high, low, close, volume")
@@ -183,11 +185,7 @@ export default function ChartsPage() {
       .eq("timeframe", timeframe)
       .order("ts", { ascending: false })
       .limit(limit);
-    if (!data || data.length === 0) {
-      // Fallback to Binance if crypto and DB has no data
-      if (assetClass === "crypto") return fetchFromBinance(timeframe, limit);
-      return [];
-    }
+    if (!data || data.length === 0) return [];
     return [...data].reverse().map((r: any) => ({
       time: r.ts,
       open: Number(r.open),

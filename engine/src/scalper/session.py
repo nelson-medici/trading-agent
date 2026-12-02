@@ -243,29 +243,22 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     symbol = sess["symbol"]
     symbol_cooldown_min = p.get("symbol_cooldown_after_loss_min", 10)
     try:
-        recent_losses = await store.select(
+        # store has no generic select(); the previous call raised AttributeError that was
+        # swallowed below, so this cooldown never actually ran.
+        last_trade = await store.db.select(
             "scalper_trades",
-            ["closed_at"],
+            ["pnl_usd", "closed_at"],
             {"symbol": symbol, "status": "closed"},
-            order="closed_at.desc", limit=1,
+            order_by="-closed_at", limit=1,
         )
-        if recent_losses:
-            last_loss_row = recent_losses[0]
-            last_closed = _dt(last_loss_row["closed_at"])
+        if last_trade and float(last_trade[0].get("pnl_usd") or 0) < 0:
+            last_closed = _dt(last_trade[0]["closed_at"])
             if last_closed:
-                # Check if that last trade was a loss (pnl < 0)
-                last_trade = await store.select(
-                    "scalper_trades",
-                    ["pnl_usd", "closed_at"],
-                    {"symbol": symbol, "status": "closed"},
-                    order="closed_at.desc", limit=1,
-                )
-                if last_trade and float(last_trade[0].get("pnl_usd", 0)) < 0:
-                    elapsed = (now - last_closed).total_seconds() / 60
-                    if elapsed < symbol_cooldown_min:
-                        return f"cooldown global {symbol}: loss hace {elapsed:.0f}min (espera {symbol_cooldown_min}min)"
-    except Exception:
-        pass
+                elapsed = (now - last_closed).total_seconds() / 60
+                if elapsed < symbol_cooldown_min:
+                    return f"cooldown global {symbol}: loss hace {elapsed:.0f}min (espera {symbol_cooldown_min}min)"
+    except Exception as e:
+        log.warning("symbol_cooldown_check_failed", symbol=symbol, error=str(e))
 
     # Filtro de ventana horaria
     active, window_reason = is_active_window(now.hour, p)
@@ -596,7 +589,7 @@ async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_sh
         from src.learning.postmortem import run_postmortem
         await run_postmortem(_db, trade_data)
     except Exception as e:
-        log.debug("post_trade_analysis_skip", error=str(e))
+        log.warning("post_trade_analysis_failed", error=str(e))
 
     return None
 

@@ -8,7 +8,13 @@ from src.orchestrator import jobs
 
 log = structlog.get_logger()
 
-scheduler = AsyncIOScheduler(timezone="UTC")
+# misfire_grace_time: the default (1s) silently SKIPS a job whenever the event loop
+# is busy at its fire time. The DB client is synchronous, so that happens constantly
+# and low-frequency jobs (prediction evaluator, auto-tuner) were never running.
+scheduler = AsyncIOScheduler(
+    timezone="UTC",
+    job_defaults={"misfire_grace_time": 300, "coalesce": True, "max_instances": 1},
+)
 
 
 def setup_jobs() -> None:

@@ -97,7 +97,7 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
         if not rows or len(rows) < 10:
             # Try fetching from Binance directly for scalper trades
             candles = await _fetch_binance_candles(symbol, tf, lookback_start, lookafter_end)
-            if not candles or len(candles) < 10:
+            if candles is None or len(candles) < 10:
                 log.debug("postmortem_no_candles", symbol=symbol)
                 return None
             df = candles
@@ -172,6 +172,8 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
 
     # Entry delay
     optimal_time = pd.Timestamp(times[optimal_idx])
+    if optimal_time.tzinfo is None:  # .values drops the tz → naive vs aware subtraction crashed
+        optimal_time = optimal_time.tz_localize("UTC")
     entry_delay = (opened_dt - optimal_time).total_seconds() / 60
 
     # ── Analyze signals at optimal entry point ──
