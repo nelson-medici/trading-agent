@@ -16,6 +16,15 @@ import structlog
 def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
     """Configura structlog. Llamar una vez al startup."""
 
+    # Windows arranca la consola en cp1252: cualquier "→", "×" o nombre de moneda en chino rompía el
+    # handler con UnicodeEncodeError y volcaba un traceback por línea. Forzamos UTF-8 y, si el
+    # destino igual no puede representar algo, se reemplaza en vez de fallar.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError):
+            pass
+
     logging.basicConfig(
         format="%(message)s",
         stream=sys.stdout,

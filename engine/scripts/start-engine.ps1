@@ -24,4 +24,10 @@ $date = Get-Date -Format "yyyy-MM-dd"
 $logFile = Join-Path $logDir "engine-$date.log"
 Set-Location (Join-Path $PSScriptRoot "..")
 Write-Host "[engine] Starting engine... (log: $logFile)"
+# Consola y log en UTF-8: sin esto PowerShell relee la salida del engine como cp1252 y los
+# acentos/flechas llegan rotos al Tee y al archivo.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONIOENCODING = "utf-8"
+$env:PYTHONUTF8 = "1"
 poetry run python -m src.cli.main run *>&1 | Tee-Object -FilePath $logFile -Append
