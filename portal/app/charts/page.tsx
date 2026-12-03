@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
 import CandlestickChart, { Candle, EmaOverlay, Marker, HorizontalLine, TrendLine, type ChartHandle, type PatternZone } from "@/components/CandlestickChart";
 import { computeEMA, formatUsd } from "@/lib/utils";
+import { computeProjection } from "@/lib/projection";
 import { detectLevels, detectFVG, detectRejections, computeVolumeProfile, type PriceLevel, type FVGZone, type Rejection, type VolumeProfileBar } from "@/lib/patterns";
 import { analyzeMarket, type AnalysisResult } from "@/lib/analyzer";
 import { detectCandlePatterns, detectMarketStructure, type CandlePattern, type StructurePoint, type MarketStructure } from "@/lib/candlePatterns";
@@ -294,6 +295,12 @@ export default function ChartsPage() {
     return detectChartPatterns(candles);
   }, [candles, analysis, showStructure]);
 
+  // Proyección: continuación de la tendencia (ponderada por volumen) + rango esperado
+  const projection = useMemo(
+    () => (analysis && candles.length >= 20 ? computeProjection(candles) : null),
+    [analysis, candles],
+  );
+
   // Trend lines: triangle boundaries + structure channels + chart patterns
   const trendLines: TrendLine[] = useMemo(() => {
     const lines: TrendLine[] = [];
@@ -320,48 +327,12 @@ export default function ChartsPage() {
       }
     }
 
-    // Price projection (expected path based on analysis)
-    if (analysis && candles.length > 5) {
-      const lastCandle = candles[candles.length - 1];
-      const price = analysis.price;
-      const nearSup = analysis.levels.filter((l) => l.kind === "support" && l.price < price).sort((a, b) => b.price - a.price)[0];
-      const nearRes = analysis.levels.filter((l) => l.kind === "resistance" && l.price > price).sort((a, b) => a.price - b.price)[0];
-
-      // Calculate time steps for future projection (extend beyond chart)
-      const lastTime = typeof lastCandle.time === "string" ? new Date(lastCandle.time).getTime() / 1000 : lastCandle.time;
-      const barDuration = candles.length >= 2
-        ? ((typeof candles[candles.length - 1].time === "string" ? new Date(candles[candles.length - 1].time).getTime() : (candles[candles.length - 1].time as number) * 1000) -
-           (typeof candles[candles.length - 2].time === "string" ? new Date(candles[candles.length - 2].time).getTime() : (candles[candles.length - 2].time as number) * 1000)) / 1000
-        : 3600;
-
-      const projPoints: { time: number | string; value: number }[] = [{ time: lastCandle.time, value: price }];
-
-      if (analysis.action === "BUY" || (analysis.action === "WATCH" && analysis.bias === "bullish")) {
-        // Bullish projection: dip to support → bounce to target
-        const dip = nearSup ? nearSup.price : price * 0.98;
-        const target = nearRes ? nearRes.price : price * 1.04;
-        projPoints.push({ time: lastTime + barDuration * 3, value: dip });
-        projPoints.push({ time: lastTime + barDuration * 8, value: target });
-      } else if (analysis.action === "SELL" || (analysis.action === "WATCH" && analysis.bias === "bearish")) {
-        // Bearish projection: bounce to resistance → fall to target
-        const bounce = nearRes ? nearRes.price : price * 1.02;
-        const target = nearSup ? nearSup.price : price * 0.96;
-        projPoints.push({ time: lastTime + barDuration * 3, value: bounce });
-        projPoints.push({ time: lastTime + barDuration * 8, value: target });
-      } else {
-        // Lateral: oscillate
-        const mid = price;
-        const range = analysis.atrPct / 100 * price * 2;
-        projPoints.push({ time: lastTime + barDuration * 4, value: mid + range * 0.5 });
-        projPoints.push({ time: lastTime + barDuration * 8, value: mid - range * 0.3 });
-      }
-
-      lines.push({
-        points: projPoints,
-        color: analysis.bias === "bullish" ? "#fbbf2480" : analysis.bias === "bearish" ? "#f97316" : "#71717a80",
-        lineWidth: 2,
-        lineStyle: 1 as any, // Dotted
-      });
+    // Proyección: línea central = si la tendencia reciente continúa; banda = rango esperado (±1σ)
+    if (projection) {
+      const midColor = projection.direction === "up" ? "#34d399" : projection.direction === "down" ? "#f87171" : "#a1a1aa";
+      lines.push({ points: projection.central, color: midColor, lineWidth: 2, lineStyle: 2 as any });
+      lines.push({ points: projection.upper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+      lines.push({ points: projection.lower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
     }
 
     // Structure channels from market structure pivots
@@ -461,7 +432,7 @@ export default function ChartsPage() {
     }
 
     return lines;
-  }, [analysis, showStructure, marketStructure, chartPatternsDetected, patternOverlayActive, patternOverlay, candles]);
+  }, [analysis, projection, showStructure, marketStructure, chartPatternsDetected, patternOverlayActive, patternOverlay, candles]);
 
   // Markers: trades (entry + exit) y signals
   const markers: Marker[] = useMemo(() => {
@@ -1010,6 +981,35 @@ export default function ChartsPage() {
                   analysis.action === "WATCH" ? "text-amber-200" : "text-zinc-500"
                 }`}>{analysis.forecast}</div>
               </div>
+
+              {/* Proyección — qué significan las líneas punteadas a la derecha del gráfico */}
+              {projection && (() => {
+                const fmt = (v: number) => v.toLocaleString("en", { maximumSignificantDigits: 5 });
+                const pct = (v: number) => `${v >= analysis.price ? "+" : ""}${((v / analysis.price - 1) * 100).toFixed(1)}%`;
+                const dirLabel = projection.direction === "up" ? "▲ alcista" : projection.direction === "down" ? "▼ bajista" : "— lateral";
+                const dirColor = projection.direction === "up" ? "text-emerald-400" : projection.direction === "down" ? "text-red-400" : "text-zinc-400";
+                const volUp = Math.round(projection.volumeUpShare * 100);
+                const volAgrees = (projection.direction === "up" && volUp >= 55) || (projection.direction === "down" && volUp <= 45);
+                const volAgainst = (projection.direction === "up" && volUp <= 45) || (projection.direction === "down" && volUp >= 55);
+                return (
+                  <div className="px-3 py-2 border-b border-zinc-800 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] uppercase tracking-wider text-zinc-500">Proyección · próximas {projection.horizon} velas</span>
+                      <span className={`text-[10px] font-medium ${dirColor}`}>{dirLabel} · tendencia {projection.strength}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[10px] tabular-nums">
+                      <div><div className="text-zinc-600">Piso del rango</div><div className="text-zinc-300">${fmt(projection.endLower)} <span className="text-zinc-600">{pct(projection.endLower)}</span></div></div>
+                      <div><div className="text-zinc-600">Si la tendencia sigue</div><div className={dirColor}>${fmt(projection.endCentral)} <span className="text-zinc-600">{pct(projection.endCentral)}</span></div></div>
+                      <div><div className="text-zinc-600">Techo del rango</div><div className="text-zinc-300">${fmt(projection.endUpper)} <span className="text-zinc-600">{pct(projection.endUpper)}</span></div></div>
+                    </div>
+                    <div className="text-[10px] text-zinc-500 leading-snug">
+                      Línea de rayas: continuación de la tendencia de las últimas {projection.lookback} velas (pesan más las de mayor volumen).
+                      Líneas de puntos: rango donde el precio termina unas 2 de cada 3 veces según la volatilidad reciente.
+                      {" "}Volumen: {volUp}% en velas alcistas{volAgrees ? ", acompaña la tendencia." : volAgainst ? ", va en contra de la tendencia." : ", sin sesgo claro."}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Indicadores como barras visuales */}
               <div className="px-3 py-2 space-y-1.5">
