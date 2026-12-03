@@ -1141,8 +1141,18 @@ export default function ChartsPage() {
                 className="text-[9px] text-zinc-600 hover:text-zinc-300 uppercase">limpiar</button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {patternOverlay.map((cp, i) => (
-                <div key={i} className={`border px-3 py-2 ${
+              {patternOverlay.map((cp, i) => {
+                // Mismo id que la zona del gráfico → la tarjeta y la zona se resaltan juntas
+                const times = cp.lines.flatMap((l) => l.points.map((pt) => pt.time));
+                const zoneId = times.length >= 2 ? `po-${cp.nameEn}-${times[0]}` : null;
+                const isSelected = zoneId != null && selectedZoneId === zoneId;
+                const isOther = selectedZoneId != null && !isSelected;
+                return (
+                <div key={i}
+                  onClick={zoneId ? () => setSelectedZoneId(isSelected ? null : zoneId) : undefined}
+                  title={zoneId ? "Click para resaltar este patrón en el gráfico" : undefined}
+                  className={`border px-3 py-2 transition-opacity ${zoneId ? "cursor-pointer" : ""} ${
+                  isSelected ? "ring-1 ring-cyan-400 " : ""}${isOther ? "opacity-40 " : ""}${
                   cp.bias === "bullish" ? "border-emerald-900/50 bg-emerald-950/10" : "border-red-900/50 bg-red-950/10"
                 }`}>
                   <div className="flex items-center justify-between mb-1">
@@ -1169,7 +1179,8 @@ export default function ChartsPage() {
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
             {patternOverlay.length === 0 && (
               <div className="text-[11px] text-zinc-600 text-center py-2">
