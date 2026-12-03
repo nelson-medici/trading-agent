@@ -702,8 +702,15 @@ async def watch_positions() -> None:
                         partial_done = pos.get("partial_tp_done", False)
                         if not partial_done:
                             half_size = size * 0.5
+                            # Vender la mitad en el broker (paper: simulado; Alpaca/Binance: orden real)
+                            from src.execution.executor import execute_sell
+                            fill = await execute_sell({**pos, "size_units": half_size}, current_price, "partial_tp", pos["pool"])
+                            if fill is None:
+                                log.warning("partial_tp_not_filled", symbol=pos["symbol"])
+                                continue
+                            current_price = float(fill.get("avg_fill_price") or current_price)
                             partial_pnl = (current_price - entry) * half_size
-                            commission = half_size * current_price * 0.001
+                            commission = float(fill.get("commission") or 0)
                             await db.insert("trades", {
                                 "symbol": pos["symbol"], "side": "LONG",
                                 "size_units": half_size,
@@ -765,7 +772,10 @@ async def watch_positions() -> None:
 
 
 async def _close_paper_position(position: dict, exit_price: float, reason: str) -> None:
+    """Cierra la posición: vende en el broker (paper simula) y registra el trade. Si el broker no
+    llena la venta, la posición queda abierta y se reintenta en la próxima vuelta."""
     from src.core.db import get_db
+    from src.execution.executor import execute_sell
     db = get_db()
 
     symbol = position["symbol"]
@@ -773,16 +783,24 @@ async def _close_paper_position(position: dict, exit_price: float, reason: str) 
     entry = float(position["entry_price"])
     size = float(position["size_units"])
     opened_at = position["opened_at"]
+    stop = float(position.get("stop_price") or 0)
+    target = float(position.get("target_price") or 0)
+
+    fill = await execute_sell(position, exit_price, reason, pool_name)
+    if fill is None:
+        log.warning("close_position_not_filled", symbol=symbol, pool=pool_name, reason=reason)
+        return
+    exit_price = float(fill.get("avg_fill_price") or exit_price)
+    commission = float(fill.get("commission") or 0)
 
     # Detect SHORT: stop above entry means it was a short position
-    is_short = float(position.get("stop_price", 0)) > entry
+    is_short = stop > entry
     if is_short:
         pnl_usd = (entry - exit_price) * size
         pnl_pct = (entry - exit_price) / entry
     else:
         pnl_usd = (exit_price - entry) * size
         pnl_pct = (exit_price - entry) / entry
-    commission = size * exit_price * 0.001
 
     opened_dt = pd.to_datetime(opened_at)
     hold_hours = (datetime.now(timezone.utc) - opened_dt).total_seconds() / 3600
@@ -965,6 +983,34 @@ async def detect_scalper_opportunities() -> None:
         await run_scan()
     except Exception as e:
         log.error("scalper_scan_job_failed", error=str(e), exc_info=True)
+
+
+async def check_brokers() -> None:
+    """Al arrancar: conecta con el broker de cada mercado, loguea el modo y el saldo, y avisa si falla."""
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.execution.factory import get_broker, current_mode, CRYPTO, EQUITIES
+    db = get_db()
+    cfg = DBConfig(db)
+    await cfg.refresh()
+    for ac in (CRYPTO, EQUITIES):
+        try:
+            broker = await get_broker(cfg, asset_class=ac, force_new=True)
+            mode = current_mode(ac)
+            bal = await broker.get_balance() if mode != "paper" else {"cash_usd": None}
+            log.info("broker_ready", asset_class=ac, mode=mode, cash_usd=bal.get("cash_usd"),
+                     holdings=bal.get("holdings"), account_status=bal.get("account_status"))
+        except Exception as e:
+            log.error("broker_check_failed", asset_class=ac, error=str(e))
+            try:
+                await db.insert("alerts", {
+                    "level": "error", "category": "system",
+                    "title": f"[broker] No se pudo conectar el broker de {ac}",
+                    "message": str(e)[:300],
+                    "metadata": {"asset_class": ac},
+                })
+            except Exception:
+                pass
 
 
 async def run_capitulation_bounce() -> None:

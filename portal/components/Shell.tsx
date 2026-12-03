@@ -65,6 +65,7 @@ export default function Shell({ current, children }: { current: View; children: 
   const [kpis, setKpis] = useState<HeaderKPIs | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [brokerMode, setBrokerMode] = useState<string>("paper");
+  const [equitiesBrokerMode, setEquitiesBrokerMode] = useState<string>("paper");
   const router = useRouter();
   const supabase = createClient();
 
@@ -81,12 +82,17 @@ export default function Shell({ current, children }: { current: View; children: 
 
   useEffect(() => {
     async function loadKpis() {
-      const [kpiRes, brokerRes] = await Promise.all([
+      const [kpiRes, brokerRes, eqBrokerRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select(
           "current_equity, total_invested, total_gain, total_gain_pct, open_positions, engine_status, engine_last_heartbeat, engine_seconds_since_heartbeat"
         ).single(),
         supabase.from("config").select("value").eq("key", "execution.broker").single(),
+        supabase.from("config").select("value").eq("key", "execution.equities_broker").maybeSingle(),
       ]);
+      if (eqBrokerRes.data) {
+        const v = eqBrokerRes.data.value;
+        setEquitiesBrokerMode(typeof v === "object" && v?.broker ? v.broker : "paper");
+      }
       if (kpiRes.data) setKpis(kpiRes.data as HeaderKPIs);
       if (brokerRes.data) {
         const val = brokerRes.data.value;
@@ -203,6 +209,13 @@ export default function Shell({ current, children }: { current: View; children: 
                   "border-zinc-700 text-zinc-500"
                 }`}>
                   {brokerMode === "binance" ? "LIVE" : brokerMode === "binance_testnet" ? "TESTNET" : "PAPER"}
+                </span>
+                <span title="Broker de acciones" className={`px-1.5 py-0.5 text-[8px] border ${
+                  equitiesBrokerMode === "alpaca" ? "border-red-500 text-red-400 bg-red-950/30 animate-pulse" :
+                  equitiesBrokerMode === "alpaca_paper" ? "border-amber-600 text-amber-400 bg-amber-950/30" :
+                  "border-zinc-700 text-zinc-500"
+                }`}>
+                  {equitiesBrokerMode === "alpaca" ? "ALPACA LIVE" : equitiesBrokerMode === "alpaca_paper" ? "ALPACA PAPER" : "ACCIONES PAPER"}
                 </span>
               </div>
             </div>

@@ -110,6 +110,7 @@ async def run_startup_jobs() -> None:
     log.info("startup_jobs_begin")
     try:
         await jobs.heartbeat()
+        await jobs.check_brokers()
         await jobs.run_capitulation_bounce()   # sensible al tiempo: la ventaja se pierde en horas
         await jobs.ingest_market_data()
         await jobs.run_candle_watcher()

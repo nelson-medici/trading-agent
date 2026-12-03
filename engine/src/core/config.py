@@ -36,6 +36,11 @@ class EnvSettings(BaseSettings):
     binance_testnet_api_key: str = ""
     binance_testnet_api_secret: str = ""
 
+    # Alpaca (acciones y ETFs). Las claves de la cuenta paper y de la real son distintas:
+    # poner las de la cuenta que indique execution.equities_broker.
+    alpaca_api_key: str = ""
+    alpaca_api_secret: str = ""
+
     # LLM
     anthropic_api_key: str = ""
     groq_api_key: str = ""
