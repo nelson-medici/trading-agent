@@ -11,7 +11,10 @@ log = structlog.get_logger()
 class BinanceBroker(BrokerBase):
     def __init__(self, testnet: bool = False):
         env = get_env()
-        opts = {"enableRateLimit": True}
+        # adjustForTimeDifference: ccxt mide el desfase con el reloj de Binance y lo corrige en cada
+        # firma; sin esto, un PC con el reloj unos segundos adelantado recibe -1021 en toda orden.
+        opts = {"enableRateLimit": True,
+                "options": {"adjustForTimeDifference": True, "recvWindow": 10000, "defaultType": "spot"}}
         if testnet:
             opts["apiKey"] = env.binance_testnet_api_key
             opts["secret"] = env.binance_testnet_api_secret

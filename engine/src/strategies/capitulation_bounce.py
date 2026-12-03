@@ -148,9 +148,11 @@ async def run(db, md, cfg: dict, now: datetime | None = None, execute=None, equi
     for symbol, sig in sorted(candidates, key=lambda t: t[1].z):
         try:
             exit_at = sig.trigger_at + pd.Timedelta(hours=int(c["hold_hours"]))
-            # ¿ya se operó este disparo? (una entrada por disparo, aunque la posición ya se haya cerrado)
+            # ¿ya se operó este disparo? (una entrada por disparo, aunque la posición ya se haya cerrado).
+            # Una decisión que falló en el broker no cuenta: se reintenta mientras el disparo siga fresco.
             recent = await db.select("decisions", filters={"symbol": symbol, "pool": pool}, order_by="-created_at", limit=5)
             if any((d.get("justification") or "").startswith(TAG)
+                   and d.get("status") not in ("failed", "blocked")
                    and pd.to_datetime(d["created_at"], utc=True) >= sig.trigger_at - pd.Timedelta(hours=1)
                    for d in recent):
                 continue
