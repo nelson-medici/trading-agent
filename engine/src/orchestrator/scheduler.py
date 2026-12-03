@@ -41,6 +41,9 @@ def setup_jobs() -> None:
 
     # Reconcile orders cada 5 min
     scheduler.add_job(jobs.reconcile_orders, IntervalTrigger(minutes=5), id="reconcile", max_instances=1)
+    # Cierres manuales pedidos desde el portal: el engine vende por el broker
+    scheduler.add_job(jobs.process_close_requests, IntervalTrigger(seconds=30), id="close_requests",
+                      max_instances=1, coalesce=True)
 
     # Equity snapshot cada 15 min
     scheduler.add_job(jobs.snapshot_equity, IntervalTrigger(minutes=15), id="equity", max_instances=1)

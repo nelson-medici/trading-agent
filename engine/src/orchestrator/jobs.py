@@ -783,6 +783,61 @@ async def watch_positions() -> None:
         await equities_md.close()
 
 
+async def process_close_requests() -> None:
+    """Cada 30 s. Cierres manuales pedidos desde el portal (position_close_requests): vende por el
+    broker con el mismo camino que stop/target y deja el resultado en el pedido."""
+    from src.core.db import get_db
+    from src.data.market_crypto import CryptoMarketData
+    from src.data.market_equities import EquitiesMarketData, is_equity_symbol
+    db = get_db()
+    pending = await db.select("position_close_requests", filters={"status": "pending"}, order_by="requested_at", limit=10)
+    if not pending:
+        return
+    crypto_md, equities_md = None, None
+    try:
+        for req in pending:
+            rid = req["id"]
+            await db.update("position_close_requests", {"status": "processing"}, {"id": rid})
+            try:
+                pos_rows = await db.select("positions", filters={"id": req["position_id"]}, limit=1)
+                if not pos_rows:
+                    await db.update("position_close_requests", {"status": "not_found", "processed_at": _utc_now_iso(),
+                                                                "error": "la posición ya no existe"}, {"id": rid})
+                    continue
+                pos = pos_rows[0]
+                if is_equity_symbol(pos["symbol"]):
+                    equities_md = equities_md or EquitiesMarketData()
+                    md = equities_md
+                else:
+                    crypto_md = crypto_md or CryptoMarketData()
+                    md = crypto_md
+                ticker = await md.fetch_ticker(pos["symbol"])
+                price = float(ticker.get("last") or pos.get("current_price") or pos["entry_price"])
+                await _close_paper_position(pos, price, "manual")
+                still_open = await db.select("positions", filters={"id": req["position_id"]}, limit=1)
+                if still_open:
+                    await db.update("position_close_requests", {
+                        "status": "failed", "processed_at": _utc_now_iso(),
+                        "error": "el broker no llenó la venta (mercado cerrado o rechazo); la posición sigue abierta",
+                    }, {"id": rid})
+                    continue
+                trade = await db.select("trades", filters={"symbol": pos["symbol"], "pool": pos["pool"]}, order_by="-exit_at", limit=1)
+                t = trade[0] if trade else {}
+                await db.update("position_close_requests", {
+                    "status": "done", "processed_at": _utc_now_iso(),
+                    "exit_price": t.get("exit_price", price), "pnl_usd": t.get("pnl_usd"),
+                }, {"id": rid})
+                log.info("close_request_done", symbol=pos["symbol"], pool=pos["pool"], pnl=t.get("pnl_usd"))
+            except Exception as e:
+                log.error("close_request_failed", id=rid, error=str(e), exc_info=True)
+                await db.update("position_close_requests", {"status": "failed", "processed_at": _utc_now_iso(),
+                                                            "error": str(e)[:300]}, {"id": rid})
+    finally:
+        for md in (crypto_md, equities_md):
+            if md is not None:
+                await md.close()
+
+
 async def _close_paper_position(position: dict, exit_price: float, reason: str) -> None:
     """Cierra la posición: vende en el broker (paper simula) y registra el trade. Si el broker no
     llena la venta, la posición queda abierta y se reintenta en la próxima vuelta."""

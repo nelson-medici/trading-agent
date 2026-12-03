@@ -35,6 +35,17 @@ interface DecisionLite {
   status: string;
 }
 
+interface CloseRequest {
+  id: string;
+  position_id: string;
+  symbol: string;
+  pool: string;
+  status: "pending" | "processing" | "done" | "failed" | "not_found";
+  requested_at: string;
+  error: string | null;
+  pnl_usd: number | null;
+}
+
 interface Trade {
   id: string;
   symbol: string;
@@ -110,39 +121,33 @@ export default function PortfolioPage() {
     return () => clearInterval(iv);
   }, [supabase, loading]);
 
-  // ── Close position manually ──
-  async function handleClosePosition(pos: Position) {
-    if (!confirm(`¿Cerrar posición de ${pos.symbol} (${pos.pool})?\n\nPnL actual: $${(pos.unrealized_pnl_usd ?? 0).toFixed(2)}`)) return;
-    try {
-      const curr = pos.current_price ?? pos.entry_price;
-      const pnl = (pos.unrealized_pnl_usd ?? 0);
-      const pnlPct = (pos.unrealized_pnl_pct ?? 0);
-      const commission = pos.size_units * curr * 0.001;
-      // Insert trade record
-      await supabase.from("trades").insert({
-        symbol: pos.symbol, side: pos.side || "LONG",
-        size_units: pos.size_units, entry_price: pos.entry_price,
-        exit_price: curr, entry_at: pos.opened_at, exit_at: new Date().toISOString(),
-        pnl_usd: pnl - commission, pnl_pct: pnlPct,
-        commission_usd: commission, exit_reason: "manual",
-        pool: pos.pool, hold_hours: 0,
-        score_at_entry: pos.score_at_entry, score_at_exit: pos.current_score,
-        strategy_name: "manual_close",
-      });
-      // Delete position
-      await supabase.from("positions").delete().eq("id", pos.id);
-      // Create alert
-      await supabase.from("alerts").insert({
-        level: "info", category: "trade",
-        title: `[manual] ${pos.symbol} cerrado`,
-        message: `PnL: $${pnl.toFixed(2)} (${(pnlPct * 100).toFixed(2)}%)`,
-        metadata: { symbol: pos.symbol, pool: pos.pool },
-      });
-      // Refresh
-      setPositions((prev) => prev.filter((p) => p.id !== pos.id));
-    } catch (e) {
-      alert("Error cerrando posición: " + (e as Error).message);
+  // ── Cierre manual: el portal pide, el engine ejecuta (vende por el broker y registra el trade) ──
+  const [closeReqs, setCloseReqs] = useState<CloseRequest[]>([]);
+  useEffect(() => {
+    if (loading) return;
+    async function loadReqs() {
+      const { data } = await supabase.from("position_close_requests").select("*")
+        .gte("requested_at", new Date(Date.now() - 6 * 3600_000).toISOString()).order("requested_at", { ascending: false }).limit(50);
+      if (data) setCloseReqs(data as CloseRequest[]);
     }
+    loadReqs();
+    const iv = setInterval(loadReqs, 5000);
+    return () => clearInterval(iv);
+  }, [supabase, loading]);
+
+  function requestFor(pos: Position): CloseRequest | undefined {
+    return closeReqs.find((r) => r.position_id === pos.id && (r.status === "pending" || r.status === "processing"))
+      ?? closeReqs.find((r) => r.position_id === pos.id && r.status === "failed");
+  }
+
+  async function handleClosePosition(pos: Position) {
+    if (!confirm(`¿Cerrar ${pos.symbol} (${pos.pool}) a mercado?\n\nEl engine vende por el broker en los próximos 30 s. PnL actual: $${(pos.unrealized_pnl_usd ?? 0).toFixed(2)}`)) return;
+    const { data: { user } } = await supabase.auth.getUser();
+    const { error } = await supabase.from("position_close_requests").insert({
+      position_id: pos.id, symbol: pos.symbol, pool: pos.pool, requested_by: user?.email ?? null,
+    });
+    if (error) { alert("No se pudo pedir el cierre: " + error.message); return; }
+    setCloseReqs((prev) => [{ id: "tmp-" + pos.id, position_id: pos.id, symbol: pos.symbol, pool: pos.pool, status: "pending", requested_at: new Date().toISOString(), error: null, pnl_usd: null }, ...prev]);
   }
 
   /** Motivo de entrada: la decisión BUY ejecutada más reciente del mismo símbolo y pool, anterior o cercana a la apertura. */
@@ -345,10 +350,7 @@ export default function PortfolioPage() {
                       </div>
                       <div className="mt-2 pt-2 border-t border-zinc-900 flex items-center justify-between">
                         <span className="text-[10px] text-zinc-500">Abierta {new Date(p.opened_at).toLocaleString()}</span>
-                        <button onClick={() => handleClosePosition(p)}
-                          className="text-[10px] uppercase tracking-wider px-2 py-0.5 border border-zinc-800 text-zinc-500 hover:text-red-300 hover:border-red-800">
-                          Cerrar
-                        </button>
+                        <CloseButton req={requestFor(p)} onClick={() => handleClosePosition(p)} />
                       </div>
                     </div>
                   );
@@ -395,11 +397,7 @@ export default function PortfolioPage() {
                       {hl ? <span className="text-amber-400" title={`Salida por tiempo ${new Date(p.max_hold_until!).toLocaleString("es-AR")}`}>⏱ {hl}</span> : <span className="text-zinc-600">stop / target</span>}
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <button
-                        onClick={() => handleClosePosition(p)}
-                        className="text-[10px] uppercase tracking-wider px-2 py-1 border border-zinc-800 text-zinc-500 hover:text-red-300 hover:border-red-800 transition-colors"
-                        title="Cerrar posición manualmente"
-                      >Cerrar</button>
+                      <CloseButton req={requestFor(p)} onClick={() => handleClosePosition(p)} />
                     </td>
                   </tr>
                 );
@@ -420,6 +418,28 @@ export default function PortfolioPage() {
 
       </div>
     </Shell>
+  );
+}
+
+function CloseButton({ req, onClick }: { req?: CloseRequest; onClick: () => void }) {
+  if (req && (req.status === "pending" || req.status === "processing")) {
+    const secs = Math.floor((Date.now() - new Date(req.requested_at).getTime()) / 1000);
+    return (
+      <span className="text-[10px] uppercase tracking-wider px-2 py-1 border border-amber-800 text-amber-400 animate-pulse whitespace-nowrap"
+        title="El engine vende por el broker; si tarda más de 2 min, revisá que esté corriendo">
+        cerrando… {secs}s
+      </span>
+    );
+  }
+  return (
+    <div className="flex flex-col items-end gap-0.5">
+      <button onClick={onClick}
+        className="text-[10px] uppercase tracking-wider px-2 py-1 border border-zinc-800 text-zinc-500 hover:text-red-300 hover:border-red-800 transition-colors"
+        title="Pedir cierre a mercado (lo ejecuta el engine por el broker)">
+        Cerrar
+      </button>
+      {req?.status === "failed" && <span className="text-[9px] text-red-400 max-w-[180px] text-right leading-tight" title={req.error ?? ""}>falló: {req.error}</span>}
+    </div>
   );
 }
 
