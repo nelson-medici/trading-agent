@@ -1,9 +1,19 @@
 """
-Detector de oportunidades de scalping.
+Radar del scalper.
 
-Corre cada ~3 min sobre la watchlist: calcula el scalp score de cada símbolo,
-actualiza el radar (scalper_scan) y, si supera el umbral:
-  - emite UNA alerta accionable (cooldown por símbolo, silenciada con sesión viva)
+Corre cada ~3 min sobre la watchlist y publica, por símbolo, la PROBABILIDAD de un movimiento
+grande en las próximas 4 horas (src.forecast.volatility). El score del radar es esa probabilidad
+en porcentaje: es un número calibrado (cuando dice 40%, pasa ~40% de las veces) y no dice nada
+sobre el sentido del movimiento.
+
+Hasta dic-2026 el score era una suma de puntos por indicadores, patrones de velas, señales de
+"anticipación" (squeeze, acumulación) y ajustes aprendidos. El estudio de anticipación mostró que
+ninguno de esos elementos predice el sentido y que la compresión predice MENOS movimiento, no más,
+así que se quitaron del score. scalp_score se sigue calculando: sus componentes se muestran en el
+radar y eligen entre 1m y 5m.
+
+Si la probabilidad supera vol_alert_prob:
+  - registra la oportunidad (cooldown por símbolo, silenciada con sesión viva)
   - si auto_start está habilitado, lanza una sesión sobre el mejor candidato,
     sujeto a los frenos de auto-inicio (máx. por 24h, separación mínima,
     pérdida acumulada 24h, kill switch).
@@ -12,19 +22,31 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import structlog
 from src.scalper.indicators import merged_params, scalp_score
+from src.forecast import volatility as volf
 log = structlog.get_logger()
 
-# Cache BTC candles for correlation detection (refreshed each scan cycle)
-_btc_cache: pd.DataFrame | None = None
+# Velas de 1h por símbolo para el pronóstico. Cambian una vez por hora: se refrescan cada 10 min.
+_H1_TTL_SEC = 600
+_h1_cache: dict[str, tuple[datetime, pd.DataFrame]] = {}
 
-def _import_anticipator():
-    """Lazy import to avoid crashing scan if anticipator has issues."""
+
+async def _closed_1h(market, symbol: str, now: datetime) -> pd.DataFrame | None:
+    """Últimas ~1000 velas de 1h CERRADAS, con índice datetime UTC (hora de apertura)."""
+    hit = _h1_cache.get(symbol)
+    if hit and (now - hit[0]).total_seconds() < _H1_TTL_SEC:
+        return hit[1]
     try:
-        from src.scalper.anticipator import run_all_detectors, anticipation_score_boost
-        return run_all_detectors, anticipation_score_boost
+        raw = await market.fetch_candles(symbol, 1000, timeframe="1h")
     except Exception as e:
-        log.warning("anticipator_import_failed", error=str(e))
-        return None, None
+        log.warning("radar_1h_fetch_failed", symbol=symbol, error=str(e))
+        return hit[1] if hit else None
+    df = raw[["ts", "open", "high", "low", "close", "volume"]].copy()
+    df["ts"] = pd.to_datetime(df["ts"], utc=True)
+    df = df.drop_duplicates("ts").set_index("ts").sort_index().astype(float)
+    df = df[df.index + pd.Timedelta(hours=1) <= pd.Timestamp(now)]   # la vela en formación no entra al modelo
+    _h1_cache[symbol] = (now, df)
+    return df
+
 
 AUTO_DEFAULTS = {
     "enabled": True, "duration_min": 30, "capital_usd": 25, "max_trades": 5,
@@ -59,101 +81,44 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
     slots_free = max_concurrent - len(live_sessions)
     alerted, candidates = [], []
 
-    # Track persistent signals and anticipatory detectors
-    global _btc_cache
     persistent_symbols = set()
+    threshold = float(p["vol_alert_prob"])          # % de probabilidad a partir del cual hay alerta
 
-    # Pre-fetch BTC candles for correlation detection (once per scan cycle)
-    try:
-        if "BTC/USDT" in watchlist:
-            _btc_cache = await market.fetch_candles("BTC/USDT", 400)
-    except Exception:
-        pass
+    btc_1h = await _closed_1h(market, "BTC/USDT", now)
 
     for symbol in watchlist:
         try:
             df = await market.fetch_candles(symbol, 400)
-            score, comp, note, _bias = scalp_score(df, p)
+            base_score, comp, _base_note, _bias = scalp_score(df, p)
             price = float(pd.to_numeric(df["close"]).iloc[-1]) if len(df) else None
+            comp["scalp_score"] = round(float(base_score), 1)
 
-            # ── Anticipatory signals: boost the score when patterns predict movement ──
-            btc_df = _btc_cache if symbol != "BTC/USDT" and _btc_cache is not None else None
-            try:
-                _run_det, _score_boost = _import_anticipator()
-                if not _run_det:
-                    raise ImportError("anticipator not available")
-                anticipation_signals = _run_det(df, btc_df=btc_df)
-                boost, boost_reason = _score_boost(anticipation_signals)
-                if boost > 0:
-                    score = min(100, score + boost)
-                    note = f"{note} · {boost_reason}" if note else boost_reason
-                    comp["anticipation_boost"] = boost
-                    comp["anticipation_signals"] = [s.name for s in anticipation_signals]
-                    log.info("scalper_anticipation", symbol=symbol, boost=boost,
-                             signals=[s.detail for s in anticipation_signals],
-                             new_score=round(score, 1))
-            except Exception as e:
-                log.debug("scalper_anticipation_skip", symbol=symbol, error=str(e))
-
-            # ── Dynamic rules: apply learned patterns to adjust score ──
-            try:
-                from src.learning.dynamic_rules import apply_dynamic_rules
-                rule_boost, rule_reason = await apply_dynamic_rules(store.db, symbol, df, pool="scalper")
-                if rule_boost != 0:
-                    score = max(0, min(100, score + rule_boost))
-                    note = f"{note} · {rule_reason}" if note else rule_reason
-                    comp["dynamic_rule_boost"] = rule_boost
-                    log.info("scalper_dynamic_rule", symbol=symbol, boost=rule_boost, reason=rule_reason)
-            except Exception as e:
-                log.debug("scalper_dynamic_rule_skip", symbol=symbol, error=str(e))
-
-            # ── Candle pattern detection: boost score when strong patterns align ──
-            try:
-                from src.patterns.candle_watcher import scan_candles
-                candle_dicts = df.tail(30).reset_index().to_dict("records")
-                atr_val = float(df["close"].diff().abs().rolling(14).mean().iloc[-1]) if len(df) >= 15 else 0
-                candle_signals = scan_candles(candle_dicts, atr_val, symbol, "1m")
-                strong_patterns = [cs for cs in candle_signals if cs.confidence >= 65]
-                if strong_patterns:
-                    best = max(strong_patterns, key=lambda x: x.confidence)
-                    candle_boost = min(15, best.confidence // 5)  # 65→13, 80→16 (capped at 15)
-                    score = max(0, min(100, score + candle_boost))
-                    pattern_note = f"🕯 {best.pattern}({best.bias},{best.confidence}%) +{candle_boost}pts"
-                    note = f"{note} · {pattern_note}" if note else pattern_note
-                    comp["candle_pattern"] = best.pattern
-                    comp["candle_confidence"] = best.confidence
-                    comp["candle_boost"] = candle_boost
-                    log.info("scalper_candle_pattern", symbol=symbol, pattern=best.pattern,
-                             bias=best.bias, confidence=best.confidence, boost=candle_boost)
-            except Exception as e:
-                log.debug("scalper_candle_skip", symbol=symbol, error=str(e))
-
-            # ── Similarity check: adjust score based on historical win rate of similar setups ──
-            try:
-                from src.learning.similarity import compute_current_fingerprint, find_similar_trades
-                current_fp = compute_current_fingerprint(df)
-                if current_fp:
-                    sim_result = await find_similar_trades(store.db, current_fp, pool="scalper")
-                    sim_adj = sim_result.get("score_adjustment", 0)
-                    if sim_adj != 0:
-                        score = max(0, min(100, score + sim_adj))
-                        sim_wr = sim_result.get("win_rate", 0)
-                        sim_note = f"similitud {sim_result['similar_count']} trades WR={sim_wr*100:.0f}% ({sim_adj:+d}pts)"
-                        note = f"{note} · {sim_note}" if note else sim_note
-                        comp["similarity_adjustment"] = sim_adj
-                        comp["similarity_win_rate"] = sim_wr
-            except Exception as e:
-                log.debug("scalper_similarity_skip", symbol=symbol, error=str(e))
+            h1 = await _closed_1h(market, symbol, now)
+            fc = volf.forecast(h1, btc_1h) if h1 is not None else None
+            if fc is None:
+                score = 0.0
+                note = "sin historia suficiente de 1h para pronosticar (hacen falta ~35 días)"
+            else:
+                score = round(fc.prob * 100, 1)
+                d = fc.drivers
+                comp["vol_forecast"] = {
+                    "prob_pct": score, "move_pct": round(fc.move_pct, 2), "horizon_h": volf.HORIZON_H,
+                    "base_rate_pct": round(fc.base_rate * 100, 1), "lift": round(fc.lift, 2),
+                    "as_of": fc.as_of.isoformat(), "drivers": d,
+                }
+                note = (f"{score:.0f}% de probabilidad de un movimiento de ±{fc.move_pct:.1f}% o más en {volf.HORIZON_H}h "
+                        f"({fc.lift:.1f}× lo habitual) · sin sesgo de dirección"
+                        f" · volatilidad 24h {d.get('volatilidad_24h_vs_30d')}× · volumen 24h {d.get('volumen_24h_vs_30d')}× su promedio")
 
             # Check if this symbol was already above threshold in the previous scan
             prev_scan = await store.get_scan(symbol) if hasattr(store, 'get_scan') else None
-            prev_above = prev_scan and float(prev_scan.get("score", 0)) >= p["alert_threshold"] if prev_scan else False
+            prev_above = prev_scan and float(prev_scan.get("score", 0)) >= threshold if prev_scan else False
 
             consec = 0
             try:
-                if prev_above and score >= p["alert_threshold"]:
+                if prev_above and score >= threshold:
                     consec = int(prev_scan.get("consecutive_hits") or 0) + 1
-                elif score >= p["alert_threshold"]:
+                elif score >= threshold:
                     consec = 1
             except Exception:
                 consec = 0
@@ -164,25 +129,7 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
                 "consecutive_hits": consec,
             })
 
-            # ── Timing prediction for high-score symbols ──
-            if score >= p["alert_threshold"]:
-                try:
-                    from src.learning.timing_predictor import predict_timing
-                    timing = await predict_timing(store.db, symbol, df, pool="scalper")
-                    if timing and timing.confidence >= 40:
-                        comp["timing_prediction"] = {
-                            "setup": timing.setup_type,
-                            "est_min": timing.estimated_minutes,
-                            "est_range": timing.estimated_range_pct,
-                            "direction": timing.direction,
-                            "confidence": timing.confidence,
-                        }
-                        timing_note = f"⏱ {timing.setup_type}: ~{timing.estimated_minutes:.0f}min → {timing.estimated_range_pct:.1f}%"
-                        note = f"{note} · {timing_note}" if note else timing_note
-                except Exception as e:
-                    log.debug("timing_prediction_skip", symbol=symbol, error=str(e))
-
-            if score < p["alert_threshold"]:
+            if score < threshold:
                 continue
             # Skip symbols that already have an active session
             if symbol in live_symbols:
@@ -197,9 +144,9 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             try:
                 df5 = await market.fetch_candles(symbol, 200, timeframe="5m")
                 score5, comp5, note5, _bias5 = scalp_score(df5, p)
-                if score5 > score:
+                if score5 > base_score:
                     best_tf = "5m"
-                    log.info("scalper_5m_better", symbol=symbol, score_1m=round(score, 1),
+                    log.info("scalper_5m_better", symbol=symbol, score_1m=round(base_score, 1),
                              score_5m=round(score5, 1))
             except Exception:
                 pass  # 5m fetch failed, stick with 1m
@@ -210,12 +157,12 @@ async def scan(store, market, now: datetime | None = None) -> list[dict]:
             if last and (now - last).total_seconds() / 60 < p["alert_cooldown_min"]:
                 continue
             await store.insert_opportunity({"symbol": symbol, "score": score, "components": comp, "price": price})
-            # Only create alert for exceptional opportunities (≥90)
-            # Normal opportunities are visible in the radar — no need to spam alerts
-            if score >= 90:
+            # Alerta solo para probabilidades excepcionales; el resto se ve en el radar
+            if score >= float(p["vol_alert_exceptional"]) and fc is not None:
                 await store.insert_alert(
-                    "info", "scalper_opportunity", f"[scalper] {symbol} — oportunidad excepcional (score {score:.0f})",
-                    f"Vol {comp.get('vol_ratio')}× · ATR {comp.get('atr_pct')}% · ADX {comp.get('adx')} · rango 5m {comp.get('range5_pct')}%",
+                    "info", "scalper_opportunity", f"[radar] {symbol} — {score:.0f}% de probabilidad de movimiento grande en {volf.HORIZON_H}h",
+                    f"Movimiento esperado de ±{fc.move_pct:.1f}% o más, sin sesgo de dirección. "
+                    f"Volatilidad 24h {fc.drivers.get('volatilidad_24h_vs_30d')}× · volumen 24h {fc.drivers.get('volumen_24h_vs_30d')}× su promedio de 30 días.",
                     {"symbol": symbol, "score": score, "href": f"/scalper?symbol={symbol}"},
                 )
             alerted.append({"symbol": symbol, "score": score})
@@ -294,12 +241,12 @@ async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datet
                 "symbol": cand["symbol"], "duration_min": int(auto["duration_min"]),
                 "max_capital_usd": float(auto["capital_usd"]), "max_trades": int(auto["max_trades"]),
                 "status": "requested", "auto": True, "requested_at": now.isoformat(),
-                "last_note": f"auto-inicio por score {cand['score']:.0f} ({tf})",
+                "last_note": f"auto-inicio: {cand['score']:.0f}% prob. de movimiento grande en 4h ({tf})",
                 "params": {"timeframe": tf},
             })
             log.info("scalper_auto_started", symbol=cand["symbol"], score=cand["score"])
             await store.insert_alert(
-                "info", "scalper", f"[scalper] Auto-start · {cand['symbol']} (score {cand['score']:.0f})",
+                "info", "scalper", f"[scalper] Auto-start · {cand['symbol']} ({cand['score']:.0f}% prob. de movimiento)",
                 f"Sesión automática iniciada: {int(auto['duration_min'])} min, ${float(auto['capital_usd'])}, máx {int(auto['max_trades'])} trades",
                 {"symbol": cand["symbol"], "score": cand["score"], "auto": True},
             )
@@ -312,7 +259,7 @@ async def _maybe_auto_start(store, raw: dict, candidates: list[dict], now: datet
             try:
                 await store.insert_alert(
                     "error", "scalper", f"[scalper] Auto-start falló · {cand['symbol']}",
-                    f"Score {cand['score']:.0f} pero no pudo crear sesión: {str(e)[:200]}",
+                    f"Probabilidad {cand['score']:.0f}% pero no pudo crear sesión: {str(e)[:200]}",
                     {"symbol": cand["symbol"], "score": cand["score"], "error": str(e)[:200]},
                 )
             except Exception:

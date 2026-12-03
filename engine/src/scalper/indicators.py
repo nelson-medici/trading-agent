@@ -52,6 +52,8 @@ DEFAULTS = {
     "flash_crash_pct": 0.015,
     # Detector
     "alert_threshold": 75,
+    "vol_alert_prob": 45,           # radar: % de probabilidad de movimiento grande (4h) que dispara alerta / auto-inicio
+    "vol_alert_exceptional": 65,    # radar: a partir de acá además genera una alerta en el portal
     "alert_cooldown_min": 60,
     # Ventanas horarias activas (UTC)
     "active_windows_utc": [

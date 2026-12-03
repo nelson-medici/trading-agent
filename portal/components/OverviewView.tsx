@@ -143,7 +143,7 @@ export default function OverviewView() {
         supabase.from("v_effectiveness_by_exit_reason").select("*"),
         supabase.from("features").select("symbol, fear_greed, rsi, regime, adx, price_above_sma200, volatility_regime").in("symbol", ["BTC/USDT", "ETH/USDT"]).order("ts", { ascending: false }).limit(2),
         supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "savings"),
-        supabase.from("scalper_scan").select("symbol, score, note, consecutive_hits").gte("score", 68).order("score", { ascending: false }).limit(4),
+        supabase.from("scalper_scan").select("symbol, score, note, consecutive_hits").gte("score", 25).order("score", { ascending: false }).limit(4),
       ]);
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
@@ -501,9 +501,9 @@ export default function OverviewView() {
         </NavCard>
 
         {/* TOP SCALPER SIGNALS */}
-        <NavCard href="/scalper" title="Top señales" icon={Zap}>
+        <NavCard href="/scalper" title="Movimiento probable (4h)" icon={Zap}>
           {radarSignals.length === 0 ? (
-            <div className="text-xs text-zinc-600">Sin señales por encima del umbral.</div>
+            <div className="text-xs text-zinc-600">Mercado tranquilo: ningún activo con probabilidad alta de movimiento.</div>
           ) : (
             <div className="space-y-1.5">
               {radarSignals.map((r) => {
@@ -512,8 +512,8 @@ export default function OverviewView() {
                 return (
                   <div key={r.symbol} className="flex items-center text-xs">
                     <span className="text-zinc-100 font-medium flex-[3] min-w-0 truncate">{r.symbol.replace("/USDT", "")}</span>
-                    <span className={`tabular-nums font-medium flex-1 text-center ${sc >= 90 ? "text-lime-400" : sc >= 75 ? "text-amber-400" : "text-zinc-400"}`}>
-                      {sc.toFixed(0)}
+                    <span className={`tabular-nums font-medium flex-1 text-center ${sc >= 45 ? "text-lime-400" : sc >= 30 ? "text-amber-400" : "text-zinc-400"}`}>
+                      {sc.toFixed(0)}%
                     </span>
                     {(r.consecutive_hits ?? 0) >= 2 && (
                       <span className="text-[10px] text-violet-400 shrink-0 mx-1">{r.consecutive_hits}×</span>

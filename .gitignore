@@ -52,3 +52,11 @@ logs/
 # Local scratch
 scratch/
 tmp/
+
+# Research data and backtest outputs (regenerable / large)
+engine/data/
+engine/.bt_cache/
+engine/backtest_trades.csv
+engine/anticipation_*.csv
+engine/flows_*.csv
+engine/patterns_*.csv

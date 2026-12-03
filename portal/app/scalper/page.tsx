@@ -152,7 +152,8 @@ export default function ScalperPage() {
   const openTrade = useMemo(() => (live ? trades.find((t) => t.session_id === live.id && t.status === "open") || null : null), [trades, live]);
   const MAX_CONCURRENT = 2;
   const watchlist: string[] = cfg.watchlist?.length ? cfg.watchlist : DEFAULT_WATCHLIST;
-  const threshold = Number(cfg.alert_threshold ?? 75);
+  // El score del radar es la probabilidad (%) de un movimiento grande en 4h; el umbral también.
+  const threshold = Number(cfg.vol_alert_prob ?? 45);
   const engineUp = engine === "healthy" || engine === "stale";
 
   async function start() {
@@ -372,14 +373,14 @@ export default function ScalperPage() {
         {/* RADAR — botón OPERAR lanza sesión directo */}
         <section>
           <div className="flex items-center justify-between mb-2">
-            <h2 className="text-[11px] uppercase tracking-[0.2em] text-zinc-500 flex items-center gap-2"><Radar className="w-3.5 h-3.5" /> // Radar de oportunidades</h2>
-            <span className="text-[10px] text-zinc-600">umbral {threshold} · cada 3 min</span>
+            <h2 className="text-[11px] uppercase tracking-[0.2em] text-zinc-500 flex items-center gap-2"><Radar className="w-3.5 h-3.5" /> // Radar de volatilidad</h2>
+            <span className="text-[10px] text-zinc-600" title="Probabilidad de que el precio se mueva fuerte (hacia arriba o hacia abajo) en las próximas 4 horas. No indica dirección.">prob. de movimiento grande en 4h · alerta desde {threshold}% · cada 3 min</span>
           </div>
           {scan.length === 0 ? (
             <div className="border border-zinc-800 bg-zinc-950 p-4 text-xs text-zinc-600">Sin lecturas todavía. El detector corre con el engine prendido.</div>
           ) : (
             <div className="space-y-1.5">
-              {[...scan].sort((a, b) => Number(b.score) - Number(a.score)).filter((r) => Number(r.score) >= threshold * 0.5).map((r) => {
+              {[...scan].sort((a, b) => Number(b.score) - Number(a.score)).map((r) => {
                 const score = Number(r.score);
                 const stale = now - new Date(r.updated_at).getTime() > 10 * 60_000;
                 const c = r.components || {};
@@ -388,7 +389,8 @@ export default function ScalperPage() {
                 const isWarm = score >= threshold * 0.8 && !isHot;
                 const barColor = isHot ? "bg-lime-500" : isWarm ? "bg-amber-500" : "bg-zinc-700";
                 const textColor = isHot ? "text-lime-400" : isWarm ? "text-amber-400" : "text-zinc-500";
-                const label = isHot ? "APTO" : isWarm ? "CERCA" : score >= threshold * 0.5 ? "TIBIO" : "FRÍO";
+                const label = isHot ? "ALERTA" : isWarm ? "CERCA" : score >= threshold * 0.5 ? "TIBIO" : "FRÍO";
+                const vf = c.vol_forecast as { move_pct?: number; lift?: number } | undefined;
                 const labelColor = isHot ? "text-lime-900 bg-lime-400" : isWarm ? "text-amber-900 bg-amber-400" : "text-zinc-400 bg-zinc-800";
 
                 return (
@@ -403,28 +405,15 @@ export default function ScalperPage() {
                       {/* Score + bar */}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-baseline gap-2 mb-1">
-                          <span className={`text-lg font-light tabular-nums ${textColor}`}>{score.toFixed(0)}</span>
-                          <span className="text-[10px] text-zinc-600">/ {threshold}</span>
-                          {isHot && <span className="text-[9px] text-lime-500 animate-pulse">● listo para operar</span>}
-                          {isWarm && <span className="text-[9px] text-amber-500">a {(threshold - score).toFixed(0)} pts</span>}
+                          <span className={`text-lg font-light tabular-nums ${textColor}`}>{score.toFixed(0)}%</span>
+                          {vf?.move_pct != null && <span className="text-[10px] text-zinc-500">de moverse ±{Number(vf.move_pct).toFixed(1)}% o más</span>}
+                          {vf?.lift != null && <span className="text-[10px] text-zinc-600">· {Number(vf.lift).toFixed(1)}× lo habitual</span>}
+                          {isHot && <span className="text-[9px] text-lime-500 animate-pulse">● movimiento probable</span>}
                           {Number(r.consecutive_hits || 0) >= 2 && <span className="text-[9px] text-violet-400">🔁 persistente ({r.consecutive_hits}×)</span>}
                         </div>
                         <div className="h-1.5 bg-zinc-900 w-full overflow-hidden">
                           <div className={`h-full ${barColor} transition-all duration-500`} style={{ width: `${pct}%` }} />
                         </div>
-                        {/* Anticipation signals */}
-                        {r.anticipation_signals && r.anticipation_signals.length > 0 && (
-                          <div className="flex items-center gap-1.5 mt-1">
-                            {r.anticipation_signals.map((s: string) => (
-                              <span key={s} className="text-[8px] uppercase tracking-wider px-1.5 py-0.5 border border-cyan-800 text-cyan-400 bg-cyan-950/20">
-                                {s === "accumulation" ? "⚡ squeeze" : s === "ema_cross" ? "✕ EMA cross" : s === "divergence" ? "↗ divergencia" : s === "btc_lead" ? "₿ BTC lead" : s}
-                              </span>
-                            ))}
-                            {Number(r.anticipation_boost || 0) > 0 && (
-                              <span className="text-[9px] text-cyan-500">+{Number(r.anticipation_boost).toFixed(0)}pts</span>
-                            )}
-                          </div>
-                        )}
                       </div>
 
                       {/* Key metrics */}
