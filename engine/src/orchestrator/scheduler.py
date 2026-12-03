@@ -62,6 +62,11 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_capitulation_bounce, IntervalTrigger(minutes=2), id="capitulation_bounce",
                       max_instances=1)
 
+    # Acciones intradía: velas de 5m de Alpaca + ORB de apertura NY + Silver Bullet, 20 s después
+    # de cada cierre de vela de 5m, solo con el mercado abierto (el job lo verifica).
+    scheduler.add_job(jobs.run_equities_intraday, CronTrigger(minute="*/5", second=20), id="equities_intraday",
+                      max_instances=1, coalesce=True, misfire_grace_time=60)
+
     scheduler.add_job(jobs.run_trigger_monitor, IntervalTrigger(minutes=1), id="trigger_monitor",
                       max_instances=1, coalesce=True)
 

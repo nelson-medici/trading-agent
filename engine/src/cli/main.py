@@ -101,6 +101,30 @@ async def _check_connections():
         log.warning("telegram_failed")
 
 
+@cli.command("alpaca-data-check")
+def alpaca_data_check():
+    """Verificar velas 5m y reloj de mercado de Alpaca Market Data (feed IEX)."""
+    configure_logging("INFO")
+    asyncio.run(_alpaca_data_check())
+
+
+async def _alpaca_data_check():
+    from datetime import datetime, timezone, timedelta
+    from src.data.market_alpaca import AlpacaMarketData
+    md = AlpacaMarketData()
+    try:
+        clock = await md.clock()
+        print(f"Reloj: is_open={clock.get('is_open')} next_open={clock.get('next_open')} next_close={clock.get('next_close')}")
+        bars = await md.fetch_bars(["SPY", "QQQ", "AAPL"], "5m", start=datetime.now(timezone.utc) - timedelta(days=2))
+        for sym, rows in bars.items():
+            tail = rows[-3:]
+            print(f"{sym}: {len(rows)} velas 5m · últimas: " + " | ".join(f"{r['ts'][11:16]}Z c={r['close']:.2f} v={r['volume']:.0f}" for r in tail))
+        t = await md.fetch_ticker("SPY")
+        print(f"SPY último trade: {t['last']}")
+    finally:
+        await md.close()
+
+
 @cli.command("backfill")
 @click.option("--days", default=730, help="Días de histórico")
 def backfill(days: int):

@@ -1034,6 +1034,15 @@ async def run_capitulation_bounce() -> None:
         await md.close()
 
 
+async def run_equities_intraday() -> None:
+    """Cada 5 min en horario NYSE: velas 5m (Alpaca) → ORB apertura / Silver Bullet → decisión."""
+    try:
+        from src.orchestrator.equities_intraday import run
+        await run()
+    except Exception as e:
+        log.error("equities_intraday_failed", error=str(e), exc_info=True)
+
+
 async def run_trigger_monitor() -> None:
     """Cada 1 min. Verifica pattern triggers en 'watching' y ejecuta si se confirman."""
     try:
