@@ -63,6 +63,29 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+# 2b) scikit-learn no está en poetry.lock y lo usan el backtest de pivotes y el entrenamiento del
+#     pronóstico de volatilidad. Se valida primero: si ya está instalado no se toca nada. Si la
+#     instalación falla el engine arranca igual (el job de investigación lo avisa en el log y espera).
+Write-Host ""
+Write-Host "[2b/3] verificando scikit-learn..." -ForegroundColor Cyan
+poetry run python -c "import sklearn" 2>$null
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "  scikit-learn ya instalado" -ForegroundColor DarkGray
+} else {
+    Write-Host "  instalando scikit-learn..." -ForegroundColor Yellow
+    poetry run python -m pip install --quiet "scikit-learn~=1.5"
+    if ($LASTEXITCODE -ne 0) {
+        # el entorno de poetry puede no traer pip: se lo agrega y se reintenta una vez
+        poetry run python -m ensurepip --upgrade 2>$null | Out-Null
+        poetry run python -m pip install --quiet "scikit-learn~=1.5"
+    }
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  scikit-learn instalado" -ForegroundColor Green
+    } else {
+        Write-Host "  (!) no se pudo instalar scikit-learn; el backtest de pivotes queda en espera" -ForegroundColor Yellow
+    }
+}
+
 # 3) Arrancar engine
 Write-Host ""
 Write-Host "[3/3] Iniciando scheduler..." -ForegroundColor Cyan

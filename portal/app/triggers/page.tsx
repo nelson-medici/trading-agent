@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
+import SymbolLink from "@/components/SymbolLink";
 import SubNav from "@/components/SubNav";
 import { MERCADO_TABS } from "@/lib/nav";
 import { Eye, Zap, Clock, XCircle, CheckCircle2, AlertTriangle, Trash2, ExternalLink } from "lucide-react";
@@ -270,7 +271,7 @@ export default function TriggersPage() {
                   <div className="flex items-center gap-2">
                     <Link href={`/charts?symbol=${encodeURIComponent(t.symbol)}`}
                       className="text-[14px] font-bold text-zinc-100 hover:text-white font-mono tracking-tight">
-                      {t.symbol.replace("/USDT", "")}
+                      <SymbolLink symbol={t.symbol} label={t.symbol.replace("/USDT", "")} />
                     </Link>
                     <span className={`text-[11px] px-2 py-0.5 font-medium ${
                       t.bias === "bullish" ? "bg-emerald-950/40 text-emerald-300" : "bg-red-950/40 text-red-300"

@@ -3,8 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
-import SubNav from "@/components/SubNav";
-import { MERCADO_TABS } from "@/lib/nav";
 import CandlestickChart, { Candle, EmaOverlay, Marker, HorizontalLine, TrendLine, type ChartHandle, type PatternZone } from "@/components/CandlestickChart";
 import { computeEMA, formatUsd } from "@/lib/utils";
 import { computeProjection } from "@/lib/projection";
@@ -80,6 +78,7 @@ export default function ChartsPage() {
   const [loading, setLoading] = useState(true);
   const [assetClass, setAssetClass] = useState<"crypto" | "equities">("crypto");
   const [symbol, setSymbol] = useState("BTC/USDT");
+  const querySym = useRef<string | null>(null); // símbolo llegado por link pero fuera del universo fijo
 
   // Soporta links tipo /charts?symbol=SOL/USDT&tf=1m (desde histórico, decisiones, scalper)
   useEffect(() => {
@@ -89,6 +88,7 @@ export default function ChartsPage() {
     if (q) {
       if (UNIVERSE_EQUITIES.includes(q)) { setAssetClass("equities"); setSymbol(q); }
       else if (UNIVERSE_CRYPTO.includes(q)) { setAssetClass("crypto"); setSymbol(q); }
+      else { querySym.current = q; setAssetClass(q.includes("/") ? "crypto" : "equities"); setSymbol(q); } // fuera del universo
     }
     if (tf && ["1m", "5m", "15m", "1h", "4h", "1d", "1w"].includes(tf)) {
       setTimeframe(tf);
@@ -145,6 +145,7 @@ export default function ChartsPage() {
 
   // Al cambiar asset class, cambiar el symbol default
   useEffect(() => {
+    if (symbol === querySym.current) return;
     if (assetClass === "crypto" && !UNIVERSE_CRYPTO.includes(symbol)) {
       setSymbol("BTC/USDT");
     }
@@ -733,11 +734,11 @@ export default function ChartsPage() {
 
   if (loading) return null;
 
-  const groups = assetClass === "crypto" ? UNIVERSE_CRYPTO_GROUPS : UNIVERSE_EQUITIES_GROUPS;
+  const baseGroups = assetClass === "crypto" ? UNIVERSE_CRYPTO_GROUPS : UNIVERSE_EQUITIES_GROUPS;
+  const groups = baseGroups.some((g) => g.symbols.includes(symbol)) ? baseGroups : [...baseGroups, { label: "Otro", symbols: [symbol] }];
 
   return (
     <Shell current="charts">
-      <SubNav tabs={MERCADO_TABS} current="charts" />
       <div className="space-y-4">
         {/* Controles */}
         <div className="border border-zinc-800 bg-zinc-950 p-3 flex flex-wrap items-center gap-3">

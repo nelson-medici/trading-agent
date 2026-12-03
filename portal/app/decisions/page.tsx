@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
+import SymbolLink from "@/components/SymbolLink";
 import SubNav from "@/components/SubNav";
 import { MERCADO_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
@@ -134,7 +135,7 @@ export default function DecisionsPage() {
                 <button key={s.symbol} onClick={() => router.push(`/decisions/${encodeURIComponent(s.symbol)}`)}
                   className="text-left border border-zinc-800 bg-zinc-950 p-2.5">
                   <div className="flex items-start justify-between mb-1">
-                    <span className="text-xs text-zinc-100 font-medium truncate">{s.symbol}</span>
+                    <span className="text-xs text-zinc-100 font-medium truncate"><SymbolLink symbol={s.symbol} /></span>
                     <span className={`text-lg tabular-nums font-light ${scoreColor(s.score_total)}`}>{s.score_total.toFixed(0)}</span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -181,7 +182,7 @@ export default function DecisionsPage() {
                     <tr key={s.symbol}
                       onClick={() => router.push(`/decisions/${encodeURIComponent(s.symbol)}`)}
                       className="border-b border-zinc-900 hover:bg-zinc-900/40 cursor-pointer">
-                      <td className="px-3 py-2 text-zinc-100 font-medium">{s.symbol}</td>
+                      <td className="px-3 py-2 text-zinc-100 font-medium"><SymbolLink symbol={s.symbol} /></td>
                       <td className="px-3 py-2 text-[10px] uppercase text-zinc-500">{s.pool || "—"}</td>
                       <td className={`px-3 py-2 text-right tabular-nums text-sm ${scoreColor(s.score_total)}`}>{s.score_total.toFixed(1)}</td>
                       <td className={`px-2 py-2 text-right tabular-nums ${componentColor(s.score_technical)}`}>{fmt(s.score_technical)}</td>
@@ -233,7 +234,7 @@ export default function DecisionsPage() {
                   className="w-full text-left border border-zinc-800 bg-zinc-950 p-2.5">
                   <div className="flex items-center justify-between mb-1">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs text-zinc-100 font-medium truncate">{d.symbol}</span>
+                      <span className="text-xs text-zinc-100 font-medium truncate"><SymbolLink symbol={d.symbol} /></span>
                       <span className="text-[9px] uppercase text-zinc-500">{d.pool || "—"}</span>
                       <span className={`text-[9px] uppercase px-1 py-0.5 border ${actionBadge(d.action)}`}>{d.action}</span>
                     </div>
@@ -280,7 +281,7 @@ export default function DecisionsPage() {
                       onClick={() => router.push(`/decisions/${encodeURIComponent(d.symbol)}`)}
                       className="border-b border-zinc-900 hover:bg-zinc-900/40 cursor-pointer align-top">
                       <td className="px-3 py-2 text-[10px] text-zinc-500 tabular-nums whitespace-nowrap">{new Date(d.created_at).toLocaleString()}</td>
-                      <td className="px-3 py-2 text-zinc-100 font-medium">{d.symbol}</td>
+                      <td className="px-3 py-2 text-zinc-100 font-medium"><SymbolLink symbol={d.symbol} /></td>
                       <td className="px-3 py-2 text-[10px] uppercase text-zinc-500">{d.pool || "—"}</td>
                       <td className="px-2 py-2 text-center">
                         <span className={`text-[10px] uppercase tracking-wider px-1.5 py-0.5 border ${actionBadge(d.action)}`}>{d.action}</span>

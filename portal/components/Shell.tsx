@@ -3,17 +3,18 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
-import { Activity, Wallet, Brain, Settings as SettingsIcon, Terminal, LogOut, User, Bell, AlertTriangle, AlertOctagon, Info, Menu, X, FlaskConical, HeartPulse } from "lucide-react";
+import { Activity, Wallet, Brain, Settings as SettingsIcon, Terminal, LogOut, User, Bell, AlertTriangle, AlertOctagon, Info, Menu, X, FlaskConical, HeartPulse, LineChart } from "lucide-react";
 
 type View = "overview" | "portfolio" | "mercado" | "evidence" | "sistema"
   | "decisions" | "charts" | "triggers" | "scalper" | "strategies" | "history" | "alerts" | "config" | "control";
 
-// 5 secciones. Charts vive dentro de Mercado y Scalper dentro de Posiciones (pestañas).
+// 6 secciones. Chart es entrada propia (a la izquierda de Sistema) y Scalper dentro de Posiciones (pestañas).
 const NAV: { id: View; label: string; icon: any; href: string }[] = [
   { id: "overview", label: "Resumen", icon: Activity, href: "/" },
   { id: "portfolio", label: "Posiciones", icon: Wallet, href: "/portfolio" },
   { id: "mercado", label: "Mercado", icon: Brain, href: "/decisions" },
   { id: "evidence", label: "Evidencia", icon: FlaskConical, href: "/evidence" },
+  { id: "charts", label: "Chart", icon: LineChart, href: "/charts" },
   { id: "sistema", label: "Sistema", icon: SettingsIcon, href: "/config" },
 ];
 
@@ -25,7 +26,7 @@ const VIEW_META: Record<View, { label: string; nav: View }> = {
   mercado:    { label: "Mercado",           nav: "mercado" },
   decisions:  { label: "Mercado",           nav: "mercado" },
   triggers:   { label: "Mercado",           nav: "mercado" },
-  charts:     { label: "Mercado",           nav: "mercado" },
+  charts:     { label: "Chart",             nav: "charts" },
   evidence:   { label: "Evidencia",         nav: "evidence" },
   sistema:    { label: "Sistema",           nav: "sistema" },
   strategies: { label: "Sistema",           nav: "sistema" },

@@ -8,7 +8,6 @@ export const PORTFOLIO_TABS = [
 export const MERCADO_TABS = [
   { id: "decisions", label: "Scoring", href: "/decisions" },
   { id: "triggers", label: "Triggers", href: "/triggers" },
-  { id: "charts", label: "Charts", href: "/charts" },
 ];
 
 export const SISTEMA_TABS = [

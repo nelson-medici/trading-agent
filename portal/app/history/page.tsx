@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
+import SymbolLink from "@/components/SymbolLink";
 import SubNav from "@/components/SubNav";
 import { PORTFOLIO_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
@@ -259,7 +260,7 @@ export default function HistoryPage() {
                       <span className={`flex-shrink-0 w-5 h-5 rounded-full text-[10px] font-bold leading-5 text-center ${isWin ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"}`}>
                         {isWin ? "W" : "L"}
                       </span>
-                      <span className="text-xs text-zinc-100 font-medium min-w-[60px]">{t.symbol.replace("/USDT", "")}</span>
+                      <span className="text-xs text-zinc-100 font-medium min-w-[60px]"><SymbolLink symbol={t.symbol} label={t.symbol.replace("/USDT", "")} /></span>
                       <span className={`text-sm tabular-nums font-medium flex-1 ${isWin ? "text-emerald-400" : "text-red-400"}`}>
                         {formatUsd(t.pnl_usd)}
                       </span>
@@ -303,7 +304,7 @@ export default function HistoryPage() {
                               {isWin ? "W" : "L"}
                             </span>
                           </td>
-                          <td className="px-3 py-2 text-zinc-100 font-medium">{t.symbol.replace("/USDT", "")}</td>
+                          <td className="px-3 py-2 text-zinc-100 font-medium"><SymbolLink symbol={t.symbol} label={t.symbol.replace("/USDT", "")} /></td>
                           <td className={`px-3 py-2 text-right tabular-nums font-medium ${isWin ? "text-emerald-400" : "text-red-400"}`}>{formatUsd(t.pnl_usd)}</td>
                           <td className={`px-3 py-2 text-right tabular-nums text-[11px] ${isWin ? "text-emerald-400/70" : "text-red-400/70"}`}>{(t.pnl_pct * 100).toFixed(2)}%</td>
                           <td className="px-3 py-2 text-zinc-500 text-[10px]">{t.strategy_name || "score_based"}</td>
