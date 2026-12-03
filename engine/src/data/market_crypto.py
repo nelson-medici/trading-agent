@@ -41,7 +41,7 @@ class CryptoMarketData:
         try:
             await self.exchange.load_time_difference()
             diff = getattr(self.exchange, 'options', {}).get('timeDifference', 0)
-            log.info("binance_time_synced", offset_ms=diff)
+            log.debug("binance_time_synced", offset_ms=diff)
             self._time_synced = True
             self._sync_failures = 0
         except Exception as e:
@@ -139,5 +139,5 @@ class CryptoMarketData:
             if rows:
                 await self.db.upsert("ohlcv", rows, on_conflict="symbol,timeframe,ts")
                 total += len(rows)
-                log.info("ohlcv_ingested", symbol=symbol, rows=len(rows))
+                log.debug("ohlcv_ingested", symbol=symbol, rows=len(rows))
         return total

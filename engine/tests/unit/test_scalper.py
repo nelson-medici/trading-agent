@@ -5,9 +5,38 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from unittest.mock import AsyncMock, patch
+from dataclasses import dataclass
+
 from src.scalper.indicators import scalp_score, entry_signal, merged_params
 from src.scalper.session import tick
-from src.scalper.detector import scan
+from src.scalper import detector as _detector_mod
+from src.scalper.detector import scan as _scan_real
+
+
+@dataclass
+class _FakeVolForecast:
+    prob: float = 0.90
+    move_pct: float = 2.5
+    base_rate: float = 0.30
+    lift: float = 3.0
+    as_of: object = None
+    drivers: dict = None
+
+    def __post_init__(self):
+        if self.as_of is None:
+            self.as_of = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
+        if self.drivers is None:
+            self.drivers = {"volatilidad_24h_vs_30d": "1.5×", "volumen_24h_vs_30d": "1.2×"}
+
+
+async def _patched_scan(store, market, now):
+    """Scan con el pronóstico de volatilidad mockeado (el test no tiene 720h de datos)."""
+    with patch.object(_detector_mod.volf, "forecast", return_value=_FakeVolForecast()):
+        return await _scan_real(store, market, now)
+
+
+scan = _patched_scan
 
 T0 = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
 
@@ -293,14 +322,13 @@ def test_no_entry_in_last_minutes_and_one_entry_per_candle():
 def test_detector_alerts_once_with_cooldown_and_mutes_during_session():
     df = with_breakout(candles(n=400, drift=0.0004, noise=0.0015, seed=5))
     df.loc[len(df) - 62:, "volume"] *= 3
-    score, comp, _, _bias = scalp_score(df)
-    store = FakeStore(cfg={"watchlist": ["SOL/USDT"], "alert_threshold": min(75, score - 1)})
+    # El radar ahora usa el pronóstico de volatilidad (mockeado a 90%) como score, no scalp_score.
+    store = FakeStore(cfg={"watchlist": ["SOL/USDT"], "vol_alert_prob": 45})
     store._now = T0
     result = run(scan(store, FakeMarket(df, 1, 1), T0))
-    assert store.scan_rows["SOL/USDT"]["score"] == score
-    # Alerts only fire for scores ≥90; auto-start may launch a session
-    if score >= 90:
-        assert any(a[1] == "scalper_opportunity" for a in store.alerts)
+    assert store.scan_rows["SOL/USDT"]["score"] == 90.0  # prob del mock
+    # Score ≥ vol_alert_exceptional (65 por defecto): debe alertar
+    assert any(a[1] == "scalper_opportunity" for a in store.alerts)
     assert run(scan(store, FakeMarket(df, 1, 1), T0 + timedelta(minutes=10))) == []   # cooldown or session live
     store.opps.clear()
     store.session = new_session(status="active")
@@ -311,12 +339,12 @@ def test_detector_alerts_once_with_cooldown_and_mutes_during_session():
 def _hot():
     df = with_breakout(candles(n=400, drift=0.0004, noise=0.0015, seed=5))
     df.loc[len(df) - 62:, "volume"] *= 3
-    score, _comp, _note, _bias = scalp_score(df)
-    return df, score
+    # El radar usa el forecast mockeado (prob=0.90 → score=90).
+    return df, 90.0
 
 
 def _auto_store(score, **auto):
-    store = FakeStore(cfg={"watchlist": ["SOL/USDT"], "alert_threshold": min(75, score - 1),
+    store = FakeStore(cfg={"watchlist": ["SOL/USDT"], "vol_alert_prob": min(75, score - 1),
                            "auto_start": {"enabled": True, **auto}})
     store._now = T0
     return store

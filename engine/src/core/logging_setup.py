@@ -22,6 +22,15 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
     )
 
+    # ── Silenciar loggers ruidosos ──
+    # httpx: una línea por cada request HTTP a Supabase, Binance y Alpaca (cientos por ciclo).
+    # Se muestra solo en WARNING+ para ver errores 4xx/5xx sin el bombardeo de 200 OK.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # APScheduler: "Adding job tentatively" × 27 + "Added job" × 27 al arrancar.
+    logging.getLogger("apscheduler.scheduler").setLevel(logging.WARNING)
+    logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
+
     processors: list[Any] = [
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,

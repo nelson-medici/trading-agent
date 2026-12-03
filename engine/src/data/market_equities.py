@@ -116,7 +116,7 @@ class EquitiesMarketData:
             if rows:
                 await self.db.upsert("ohlcv", rows, on_conflict="symbol,timeframe,ts")
                 total += len(rows)
-                log.info("equities_ingested", symbol=symbol, rows=len(rows), tf=timeframe)
+                log.debug("equities_ingested", symbol=symbol, rows=len(rows), tf=timeframe)
         return total
 
     async def fetch_ticker(self, symbol: str) -> dict:
