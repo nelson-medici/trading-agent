@@ -120,9 +120,10 @@ export default function ChartsPage() {
     "1h": [200, 500, 1000],        // hasta ~6 semanas
     "4h": [200, 500, 1000],        // hasta ~5.5 meses
     "1d": [90, 365, 1000],         // hasta ~2.7 años
-    "1w": [52, 104, 260],
+    "1w": [104, 260, 500],         // hasta ~9.5 años
   };
-  const defaultLimits: Record<string, number> = { "1m": 120, "5m": 120, "15m": 200, "1h": 500, "4h": 200, "1d": 90, "1w": 52 };
+  // Por defecto ya se abre con historial amplio; el botón de 1000 trae el máximo de Binance.
+  const defaultLimits: Record<string, number> = { "1m": 500, "5m": 500, "15m": 500, "1h": 500, "4h": 500, "1d": 365, "1w": 260 };
   const [limit, setLimit] = useState(defaultLimits[timeframe] || 500);
 
   const [candles, setCandles] = useState<Candle[]>([]);
