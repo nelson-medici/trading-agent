@@ -16,10 +16,7 @@ if ($existing) {
     Start-Sleep -Seconds 2
 }
 
-# Pull latest code (suppress stderr noise from git fetch)
-Write-Host "[engine] Pulling latest code..."
-$gitOutput = & git pull origin main 2>&1 | Out-String
-Write-Host $gitOutput.Trim()
+# El pull ya lo hizo launch-engine.ps1; no repetirlo.
 
 $logDir = Join-Path $PSScriptRoot "..\logs"
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }

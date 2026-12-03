@@ -70,12 +70,16 @@ class BinanceBroker(BrokerBase):
 
     async def get_balance(self) -> dict:
         balance = await self.exchange.fetch_balance()
+        # ccxt fetch_balance() devuelve balance["total"] como {symbol: float} y
+        # balance[symbol] como {"free": float, "used": float, "total": float}.
+        # Usamos la forma plana (balance["free"]) que siempre es {symbol: float}.
+        free = balance.get("free", {}) or {}
         return {
-            "cash_usd": balance.get("USDT", {}).get("free", 0),
+            "cash_usd": float(free.get("USDT", 0) or 0),
             "holdings": {
-                k: v["free"]
-                for k, v in balance.get("total", {}).items()
-                if v and v > 0 and k != "USDT"
+                k: float(v)
+                for k, v in (balance.get("total", {}) or {}).items()
+                if v and float(v) > 0 and k != "USDT"
             },
         }
 
