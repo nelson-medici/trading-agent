@@ -25,8 +25,27 @@ Write-Host "  Repo:   $repoRoot"
 Write-Host "  Engine: $engineRoot"
 Write-Host ""
 
+# 0) Sincronizar el reloj. Binance firma cada orden con la hora local y rechaza (-1021) las que
+#    llegan más de 1 s adelantadas; con el reloj de Windows a la deriva, eso pasa.
+#    w32tm /resync necesita permisos de administrador: si no los hay, se relanza elevado solo
+#    ese comando (aparece el UAC) y, si falla, se sigue igual (el broker tolera el desfase).
+Write-Host "[0/3] sincronizando el reloj..." -ForegroundColor Cyan
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+try {
+    if ($isAdmin) {
+        w32tm /resync /nowait | Out-Null
+    } else {
+        Start-Process -FilePath "w32tm" -ArgumentList "/resync","/nowait" -Verb RunAs -WindowStyle Hidden -Wait -ErrorAction Stop
+    }
+    $skew = (w32tm /stripchart /computer:time.windows.com /samples:1 /dataonly 2>$null | Select-Object -Last 1)
+    Write-Host "  reloj sincronizado $skew" -ForegroundColor DarkGray
+} catch {
+    Write-Host "  (!) no se pudo sincronizar el reloj: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
 # 1) Pull de cambios
 Set-Location $repoRoot
+Write-Host ""
 Write-Host "[1/3] git pull..." -ForegroundColor Cyan
 git pull --ff-only
 if ($LASTEXITCODE -ne 0) {
