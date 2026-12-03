@@ -998,8 +998,11 @@ async def check_brokers() -> None:
             broker = await get_broker(cfg, asset_class=ac, force_new=True)
             mode = current_mode(ac)
             bal = await broker.get_balance() if mode != "paper" else {"cash_usd": None}
+            # Log summary instead of full holdings dict — Binance testnet has ~300
+            # coins with Chinese names that crash Windows cp1252 console encoding.
+            holdings = bal.get("holdings") or {}
             log.info("broker_ready", asset_class=ac, mode=mode, cash_usd=bal.get("cash_usd"),
-                     holdings=bal.get("holdings"), account_status=bal.get("account_status"))
+                     holdings_count=len(holdings), account_status=bal.get("account_status"))
         except Exception as e:
             log.error("broker_check_failed", asset_class=ac, error=str(e))
             try:
