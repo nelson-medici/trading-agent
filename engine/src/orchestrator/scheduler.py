@@ -58,6 +58,10 @@ def setup_jobs() -> None:
                       max_instances=1, coalesce=True)
 
     # Pattern trigger monitor cada 1 min
+    # Rebote tras capitulación: revisa cada 2 min; solo baja velas cuando cierra una hora nueva
+    scheduler.add_job(jobs.run_capitulation_bounce, IntervalTrigger(minutes=2), id="capitulation_bounce",
+                      max_instances=1)
+
     scheduler.add_job(jobs.run_trigger_monitor, IntervalTrigger(minutes=1), id="trigger_monitor",
                       max_instances=1, coalesce=True)
 
@@ -106,6 +110,7 @@ async def run_startup_jobs() -> None:
     log.info("startup_jobs_begin")
     try:
         await jobs.heartbeat()
+        await jobs.run_capitulation_bounce()   # sensible al tiempo: la ventaja se pierde en horas
         await jobs.ingest_market_data()
         await jobs.run_candle_watcher()
         await jobs.compute_features_and_score()

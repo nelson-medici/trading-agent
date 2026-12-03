@@ -63,6 +63,12 @@ if __name__ == "__main__":
         pos = (close > close.rolling(n).mean()).astype(float).where(close.rolling(n).mean().notna(), 0)
         out[f"Tendencia: precio > media {n} velas"] = stats(*per_asset(pos, rets))
 
+    # Compuerta de régimen: además de su propia media, BTC tiene que estar sobre la suya
+    btc_up = (close["BTC/USDT"] > close["BTC/USDT"].rolling(100).mean())
+    own = (close > close.rolling(100).mean())
+    out["Tendencia propia Y de BTC (media 100)"] = stats(*per_asset(own.mul(btc_up, axis=0).astype(float), rets))
+    out["Solo régimen BTC (BTC > media 100)"] = stats(*per_asset(pd.DataFrame({c: btc_up for c in close.columns}).astype(float).where(close.notna(), 0), rets))
+
     # Ruptura Donchian: entra al superar el máximo de 55 velas, sale al perder el mínimo de 20
     up = close > high.rolling(55).max().shift(1)
     dn = close < low.rolling(20).min().shift(1)

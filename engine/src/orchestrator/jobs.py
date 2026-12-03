@@ -404,26 +404,10 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
             features = await db.select("features", filters={"symbol": symbol}, order_by="-ts", limit=1)
             feat = features[0] if features else None
 
-            # ── Run anticipatory signals on this symbol's candles ──
+            # Las señales de "anticipación" (squeeze, acumulación, divergencia) ya no suman al score ni
+            # promueven a CANDIDATE: el estudio de anticipación (dic-2026) no les encontró valor predictivo.
             anticipation_boost = 0.0
             anticipation_detail = ""
-            try:
-                from src.scalper.anticipator import run_all_detectors, anticipation_score_boost
-                symbol_candles = await db.select("ohlcv", filters={"symbol": symbol, "timeframe": tf},
-                                                  order_by="-ts", limit=200)
-                if symbol_candles and len(symbol_candles) > 30:
-                    sym_df = pd.DataFrame(symbol_candles).sort_values("ts").reset_index(drop=True)
-                    for c in ("open", "high", "low", "close", "volume"):
-                        if c in sym_df.columns:
-                            sym_df[c] = pd.to_numeric(sym_df[c])
-                    btc_df_for_corr = btc_candles if symbol != "BTC/USDT" else None
-                    signals = run_all_detectors(sym_df, btc_df=btc_df_for_corr, timeframe=tf)
-                    if signals:
-                        anticipation_boost, anticipation_detail = anticipation_score_boost(signals)
-                        log.info("pool_anticipation", pool=pool_name, symbol=symbol,
-                                 boost=anticipation_boost, signals=[s.detail for s in signals])
-            except Exception as e:
-                log.debug("pool_anticipation_skip", symbol=symbol, error=str(e))
 
             # Determine action based on market regime + score
             regime = feat.get("regime", "neutral") if feat else "neutral"
@@ -460,6 +444,16 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
             existing = await db.select("positions", filters={"symbol": symbol, "pool": pool_name})
             if existing:
                 continue
+
+            # Compuerta de tendencia: sin longs nuevos con el activo bajo su media de 4h
+            gate_cfg = pool_cfg.get("trend_gate") or {}
+            if trade_action == "BUY" and asset_class == "crypto" and gate_cfg.get("enabled", True):
+                from src.risk.trend_gate import long_allowed
+                trend = await long_allowed(symbol, int(gate_cfg.get("bars", 100)))
+                if not trend.ok:
+                    log.info("trend_gate_blocked", pool=pool_name, symbol=symbol, reason=trend.reason,
+                             score=float(score["score_total"]))
+                    continue
 
             # Decisión reciente?
             recent_decisions = await db.select(
@@ -750,6 +744,11 @@ async def watch_positions() -> None:
                             log.debug("trailing_stop_moved", symbol=pos["symbol"],
                                       old_stop=stop, new_stop=new_stop)
 
+                # Salida por tiempo (estrategias con plazo, p. ej. rebote tras capitulación)
+                if not exit_reason and pos.get("max_hold_until"):
+                    if datetime.now(timezone.utc) >= pd.to_datetime(pos["max_hold_until"], utc=True):
+                        exit_reason = "time_exit"
+
                 if exit_reason:
                     await _close_paper_position(pos, current_price, exit_reason)
 
@@ -961,6 +960,24 @@ async def detect_scalper_opportunities() -> None:
         await run_scan()
     except Exception as e:
         log.error("scalper_scan_job_failed", error=str(e), exc_info=True)
+
+
+async def run_capitulation_bounce() -> None:
+    """Rebote tras capitulación: compra tras caídas de 24h de 3 desvíos o más, sale a las 72h."""
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.data.market_crypto import CryptoMarketData
+    from src.strategies import capitulation_bounce
+    md = CryptoMarketData()
+    try:
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        await capitulation_bounce.run(db, md, cfg.get("strategies.bounce", {}) or {})
+    except Exception as e:
+        log.error("capitulation_bounce_failed", error=str(e), exc_info=True)
+    finally:
+        await md.close()
 
 
 async def run_trigger_monitor() -> None:
