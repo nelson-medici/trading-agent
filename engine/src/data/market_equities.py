@@ -17,11 +17,18 @@ log = structlog.get_logger()
 
 # Mapeo de nuestros timeframes a los de Yahoo
 TF_MAP = {
-    "1h": "60m",
+    "1m": "1m",
+    "5m": "5m",
     "15m": "15m",
+    "1h": "60m",
     "4h": "1h",   # Yahoo no tiene 4h, usamos 1h
     "1d": "1d",
 }
+
+
+def is_equity_symbol(symbol: str) -> bool:
+    """Cripto se escribe 'BTC/USDT'; acciones y ETFs no llevan barra ('AAPL', 'SPY')."""
+    return "/" not in symbol
 
 # Límite de días históricos que Yahoo permite por timeframe
 PERIOD_LIMITS = {
@@ -97,7 +104,12 @@ class EquitiesMarketData:
         symbols: list[str],
         timeframe: str = "1h",
         lookback_days: int = 60,
+        limit: int | None = None,
     ) -> int:
+        """`limit` (velas) se acepta por compatibilidad con CryptoMarketData y se traduce a días."""
+        if limit is not None:
+            per_day = {"1m": 390, "5m": 78, "15m": 26, "1h": 7, "4h": 2, "1d": 1}.get(timeframe, 7)
+            lookback_days = max(2, min(lookback_days, -(-limit // per_day) + 2))
         total = 0
         for symbol in symbols:
             rows = await self.fetch_ohlcv(symbol, timeframe, lookback_days)

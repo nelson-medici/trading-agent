@@ -199,6 +199,7 @@ async def run_adaptive_scan() -> None:
     """
     from src.core.db import get_db
     from src.data.market_crypto import CryptoMarketData
+    from src.data.market_equities import EquitiesMarketData, is_equity_symbol
     from src.patterns.candle_watcher import scan_candles
     import numpy as np
 
@@ -217,12 +218,14 @@ async def run_adaptive_scan() -> None:
         if not symbols:
             continue
 
-        # Ingestar velas del timeframe específico para estos símbolos
-        md = CryptoMarketData()
+        # Ingestar velas del timeframe específico para estos símbolos.
+        # Cripto va a Binance; acciones y ETFs a Yahoo (Binance no las tiene).
+        crypto_md, equities_md = CryptoMarketData(), EquitiesMarketData()
         try:
             for row in symbols:
                 symbol = row["symbol"]
                 pool = row.get("pool", "tactical")
+                md = equities_md if is_equity_symbol(symbol) else crypto_md
 
                 try:
                     # Ingestar velas de este timeframe si no las tenemos
@@ -309,4 +312,5 @@ async def run_adaptive_scan() -> None:
                     log.warning("adaptive_scan_symbol_failed", symbol=symbol, error=str(e))
 
         finally:
-            await md.close()
+            await crypto_md.close()
+            await equities_md.close()

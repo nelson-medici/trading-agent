@@ -160,8 +160,13 @@ async def _score_pool(pool_name: str, cfg) -> None:
 
     regime_data = await detect_regime(btc_above_sma50=btc_above_sma50)
 
-    # Spreads actuales
-    md = CryptoMarketData()
+    # Spreads actuales (acciones: Yahoo; cripto: Binance)
+    asset_class = pool_cfg.get("asset_class", "crypto")
+    if asset_class == "equities":
+        from src.data.market_equities import EquitiesMarketData
+        md = EquitiesMarketData()
+    else:
+        md = CryptoMarketData()
     spreads: dict[str, float] = {}
     try:
         for sym in universe:
@@ -231,7 +236,7 @@ async def _score_pool(pool_name: str, cfg) -> None:
 
             # Core pool uses contrarian sentiment (F&G low = buy opportunity)
             is_contrarian = pool_name == "core"
-            components = compute_all_components(features, is_crypto=True, contrarian=is_contrarian)
+            components = compute_all_components(features, is_crypto=(asset_class == "crypto"), contrarian=is_contrarian)
             score_total = aggregate(components, weights)
 
             # Posición abierta en ESTE pool?
