@@ -63,6 +63,13 @@ async def _evaluate_one(db, pred: dict, now) -> int:
     price_at_pred = float(pred["price_at_prediction"])
     bias = pred["bias"]
 
+    # Modo terminal (pronósticos de horizonte): se juzga por el precio AL VENCER, no por el camino.
+    # Cambio de instrumento 2026-12-03: solo aplica a predicciones con context.eval_mode == "terminal";
+    # las demás se siguen calificando exactamente igual que antes.
+    ctx = pred.get("context") or {}
+    if isinstance(ctx, dict) and ctx.get("eval_mode") == "terminal":
+        return await _evaluate_terminal(db, pred, now, symbol, price_at_pred, bias, window_hours, ctx)
+
     # Get price data for the prediction's own evaluation window
     win_start = predicted_at
     win_end = predicted_at + pd.Timedelta(hours=window_hours)
@@ -165,6 +172,56 @@ async def _evaluate_one(db, pred: dict, now) -> int:
     log.info("prediction_evaluated", symbol=symbol, bias=bias,
              confidence=pred.get("confidence"), status=status,
              actual_move_pct=round(actual_move_pct, 2))
+    return 1
+
+
+def judge_terminal(bias: str, price_at_pred: float, final_price: float, interval80: list | None) -> tuple[str, bool | None]:
+    """(status, dentro_del_intervalo). Acierto = el precio final queda del lado previsto.
+    Una variación de menos de 0,5 % en cualquier sentido se considera empate (partial)."""
+    move = final_price / price_at_pred - 1
+    if abs(move) < 0.005:
+        status = "partial"
+    elif bias == "bullish":
+        status = "correct" if move > 0 else "wrong"
+    elif bias == "bearish":
+        status = "correct" if move < 0 else "wrong"
+    else:
+        status = "partial"
+    inside = None
+    if interval80 and len(interval80) == 2:
+        inside = bool(interval80[0] <= final_price / price_at_pred <= interval80[1])
+    return status, inside
+
+
+async def _evaluate_terminal(db, pred: dict, now, symbol: str, price_at_pred: float, bias: str,
+                             window_hours: float, ctx: dict) -> int:
+    predicted_at = pd.to_datetime(pred["predicted_at"], utc=True).to_pydatetime()
+    win_end = predicted_at + pd.Timedelta(hours=window_hours)
+    # Último cierre de 1h anterior o igual al vencimiento (la DB se rellena por ingesta horaria).
+    res = (
+        db.client.table("ohlcv").select("ts,close")
+        .eq("symbol", symbol).eq("timeframe", "1h")
+        .lte("ts", win_end.isoformat()).gte("ts", (win_end - pd.Timedelta(hours=72)).isoformat())
+        .order("ts", desc=True).limit(1).execute()
+    )
+    rows = res.data or []
+    if not rows:
+        await _update_prediction(db, pred["id"], {
+            "status": "expired", "eval_at": now.isoformat(),
+            "notes": (pred.get("notes") or "") + " | sin cierre disponible al vencimiento",
+        })
+        return 1
+    final_price = float(rows[0]["close"])
+    status, inside = judge_terminal(bias, price_at_pred, final_price, ctx.get("interval80"))
+    actual_move_pct = (final_price / price_at_pred - 1) * 100
+    await _update_prediction(db, pred["id"], {
+        "status": status, "eval_at": now.isoformat(), "price_at_eval": final_price,
+        "actual_move_pct": actual_move_pct,
+        "notes": (pred.get("notes") or "") + f" | terminal: x{final_price / price_at_pred:.3f}"
+                 + ("" if inside is None else (" dentro del 80%" if inside else " FUERA del 80%")),
+    })
+    log.info("prediction_evaluated_terminal", symbol=symbol, bias=bias, status=status,
+             horizon_h=window_hours, mult=round(final_price / price_at_pred, 3), inside80=inside)
     return 1
 
 

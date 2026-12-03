@@ -103,6 +103,9 @@ def setup_jobs() -> None:
                       max_instances=1, coalesce=True)
 
     # Rollovers y reports
+    # Pronóstico de horizonte (7/30/90/365 d) una vez por día, tras el cierre diario UTC
+    scheduler.add_job(jobs.run_horizon_forecast, CronTrigger(hour=0, minute=40), id="horizon_forecast",
+                      max_instances=1, coalesce=True, misfire_grace_time=3600)
     scheduler.add_job(jobs.backup_db, CronTrigger(hour=4, minute=0), id="backup")
     scheduler.add_job(jobs.daily_report, CronTrigger(hour=23, minute=55), id="daily")
     scheduler.add_job(jobs.weekly_review, CronTrigger(day_of_week="sun", hour=23, minute=0), id="weekly")
@@ -127,6 +130,7 @@ async def run_startup_jobs() -> None:
         await jobs.evaluate_strategies()
         await jobs.snapshot_equity()
         await jobs.watch_positions()
+        await jobs.run_horizon_forecast()    # idempotente por día; así el primer arranque ya registra
         log.info("startup_jobs_done")
     except Exception as e:
         log.error("startup_jobs_failed", error=str(e), exc_info=True)

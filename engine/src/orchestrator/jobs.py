@@ -1113,6 +1113,17 @@ async def run_equities_intraday() -> None:
         log.error("equities_intraday_failed", error=str(e), exc_info=True)
 
 
+async def run_horizon_forecast() -> None:
+    """Diario (y al arrancar). Pronóstico de 7/30/90/365 días por activo, registrado en predictions."""
+    try:
+        from src.forecast.horizon_job import run
+        n = await run()
+        if n:
+            log.info("horizon_forecast_done", predictions=n)
+    except Exception as e:
+        log.error("horizon_forecast_job_failed", error=str(e), exc_info=True)
+
+
 async def run_trigger_monitor() -> None:
     """Cada 1 min. Verifica pattern triggers en 'watching' y ejecuta si se confirman."""
     try:
