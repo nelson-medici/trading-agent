@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
+import { PORTFOLIO_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
 import { ChevronDown, ChevronRight, TrendingUp, TrendingDown, Target, Shield, Clock, Zap, BarChart3 } from "lucide-react";
 
@@ -171,10 +172,7 @@ export default function HistoryPage() {
 
   return (
     <Shell current="history">
-      <SubNav tabs={[
-        { id: "portfolio", label: "Posiciones", href: "/portfolio" },
-        { id: "history", label: "Historial", href: "/history" },
-      ]} current="history" />
+      <SubNav tabs={PORTFOLIO_TABS} current="history" />
       <div className="space-y-6">
         {/* Filtros */}
         <div className="border border-zinc-800 bg-zinc-950 p-3 flex flex-wrap items-center gap-3 text-xs">

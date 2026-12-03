@@ -99,6 +99,8 @@ async def run(now: datetime | None = None) -> None:
             return
         ingested = await md.ingest(universe, timeframe=timeframe, lookback_days=3)
         log.info("equities_intraday_tick", ingested=ingested, symbols=len(universe), shadow=shadow)
+        from src.orchestrator.jobs import runtime_set
+        runtime_set("ingest", "alpaca", {"at": now.isoformat(), "rows": ingested, "symbols": len(universe)})
 
         for alias, scfg in strategies_cfg.items():
             if not scfg.get("enabled", True):

@@ -3,36 +3,43 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
-import { Activity, Wallet, Brain, Settings as SettingsIcon, Shield, Terminal, LogOut, User, Zap, CandlestickChart, History, Bell, Timer, AlertTriangle, AlertOctagon, Info, Menu, X, Eye } from "lucide-react";
+import { Activity, Wallet, Brain, Settings as SettingsIcon, Terminal, LogOut, User, Bell, AlertTriangle, AlertOctagon, Info, Menu, X, FlaskConical, HeartPulse } from "lucide-react";
 
-type View = "overview" | "portfolio" | "mercado" | "scalper" | "sistema"
-  | "decisions" | "charts" | "triggers" | "strategies" | "history" | "alerts" | "config" | "control";
+type View = "overview" | "portfolio" | "mercado" | "evidence" | "sistema"
+  | "decisions" | "charts" | "triggers" | "scalper" | "strategies" | "history" | "alerts" | "config" | "control";
 
-// 5 nav items — sub-pages accessible via tabs within each section
+// 5 secciones. Charts vive dentro de Mercado y Scalper dentro de Posiciones (pestañas).
 const NAV: { id: View; label: string; icon: any; href: string }[] = [
-  { id: "overview", label: "Dashboard", icon: Activity, href: "/" },
-  { id: "portfolio", label: "Portafolio", icon: Wallet, href: "/portfolio" },
+  { id: "overview", label: "Resumen", icon: Activity, href: "/" },
+  { id: "portfolio", label: "Posiciones", icon: Wallet, href: "/portfolio" },
   { id: "mercado", label: "Mercado", icon: Brain, href: "/decisions" },
-  { id: "charts", label: "Charts", icon: CandlestickChart, href: "/charts" },
-  { id: "scalper", label: "Scalper", icon: Timer, href: "/scalper" },
+  { id: "evidence", label: "Evidencia", icon: FlaskConical, href: "/evidence" },
   { id: "sistema", label: "Sistema", icon: SettingsIcon, href: "/config" },
 ];
 
 const VIEW_META: Record<View, { label: string; nav: View }> = {
-  overview:   { label: "Dashboard",         nav: "overview" },
-  portfolio:  { label: "Portafolio",        nav: "portfolio" },
+  overview:   { label: "Resumen",           nav: "overview" },
+  portfolio:  { label: "Posiciones",        nav: "portfolio" },
+  history:    { label: "Posiciones",        nav: "portfolio" },
+  scalper:    { label: "Posiciones",        nav: "portfolio" },
   mercado:    { label: "Mercado",           nav: "mercado" },
   decisions:  { label: "Mercado",           nav: "mercado" },
-  charts:     { label: "Charts",            nav: "charts" },
   triggers:   { label: "Mercado",           nav: "mercado" },
-  scalper:    { label: "Scalper",           nav: "scalper" },
+  charts:     { label: "Mercado",           nav: "mercado" },
+  evidence:   { label: "Evidencia",         nav: "evidence" },
   sistema:    { label: "Sistema",           nav: "sistema" },
   strategies: { label: "Sistema",           nav: "sistema" },
-  history:    { label: "Portafolio",        nav: "portfolio" },
   alerts:     { label: "Sistema",           nav: "sistema" },
   config:     { label: "Sistema",           nav: "sistema" },
   control:    { label: "Sistema",           nav: "sistema" },
 };
+
+interface RuntimeHealth {
+  brokers: Record<string, { mode: string; ok: boolean; cash_usd?: number | null; account_status?: string | null; error?: string; at: string }>;
+  ingest: Record<string, { at: string; rows: number; symbols: number }>;
+  clock_offset_ms: number | null;
+  started_at?: string;
+}
 
 interface HeaderKPIs {
   current_equity: number | null;
@@ -66,6 +73,8 @@ export default function Shell({ current, children }: { current: View; children: 
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [brokerMode, setBrokerMode] = useState<string>("paper");
   const [equitiesBrokerMode, setEquitiesBrokerMode] = useState<string>("paper");
+  const [runtime, setRuntime] = useState<RuntimeHealth | null>(null);
+  const [healthOpen, setHealthOpen] = useState(false);
   const router = useRouter();
   const supabase = createClient();
 
@@ -82,13 +91,15 @@ export default function Shell({ current, children }: { current: View; children: 
 
   useEffect(() => {
     async function loadKpis() {
-      const [kpiRes, brokerRes, eqBrokerRes] = await Promise.all([
+      const [kpiRes, brokerRes, eqBrokerRes, hbRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select(
           "current_equity, total_invested, total_gain, total_gain_pct, open_positions, engine_status, engine_last_heartbeat, engine_seconds_since_heartbeat"
         ).single(),
         supabase.from("config").select("value").eq("key", "execution.broker").single(),
         supabase.from("config").select("value").eq("key", "execution.equities_broker").maybeSingle(),
+        supabase.from("heartbeats").select("metrics, reported_at").eq("service", "engine").order("reported_at", { ascending: false }).limit(1).maybeSingle(),
       ]);
+      if (hbRes.data?.metrics && typeof hbRes.data.metrics === "object") setRuntime(hbRes.data.metrics as RuntimeHealth);
       if (eqBrokerRes.data) {
         const v = eqBrokerRes.data.value;
         setEquitiesBrokerMode(typeof v === "object" && v?.broker ? v.broker : "paper");
@@ -181,6 +192,35 @@ export default function Shell({ current, children }: { current: View; children: 
 
   const currentMeta = VIEW_META[current];
   const activeNav = currentMeta.nav;
+
+  // ── Salud del sistema: engine, brokers por clase de activo, ingestas por fuente, reloj ──
+  const health = (() => {
+    const engineSecs = kpis?.engine_seconds_since_heartbeat ?? null;
+    const engineOk = kpis?.engine_status === "healthy" && (engineSecs ?? 999) <= 120;
+    const items: { label: string; ok: boolean | null; detail: string }[] = [];
+    items.push({ label: "Engine", ok: kpis ? engineOk : null, detail: kpis ? engineStatusTitle(kpis) : "sin datos" });
+    const brokers = runtime?.brokers ?? {};
+    for (const ac of ["crypto", "equities"]) {
+      const b = brokers[ac];
+      items.push({
+        label: ac === "crypto" ? "Broker cripto" : "Broker acciones",
+        ok: b ? b.ok : null,
+        detail: b ? `${b.mode}${b.ok ? (b.cash_usd != null ? ` · cash $${Number(b.cash_usd).toFixed(0)}` : "") : ` · ${b.error ?? "error"}`}` : "sin verificar en este arranque",
+      });
+    }
+    const ing = runtime?.ingest ?? {};
+    const ageMin = (iso?: string) => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 60000) : null;
+    const srcs: [string, string, number][] = [["binance", "Velas Binance", 90], ["yahoo", "Velas Yahoo", 90], ["alpaca", "Velas Alpaca 5m", 15]];
+    for (const [k, label, maxMin] of srcs) {
+      const a = ageMin(ing[k]?.at);
+      items.push({ label, ok: a == null ? null : a <= maxMin, detail: a == null ? "sin ingesta en este arranque" : `hace ${a} min · ${ing[k].rows} filas · ${ing[k].symbols} símbolos` });
+    }
+    const off = runtime?.clock_offset_ms;
+    items.push({ label: "Reloj vs Binance", ok: off == null ? null : Math.abs(Number(off)) < 1000, detail: off == null ? "sin medir" : `${Number(off) > 0 ? "+" : ""}${Number(off)} ms` });
+    const bad = items.filter((i) => i.ok === false).length;
+    const level: "ok" | "warning" | "danger" = !engineOk && kpis ? "danger" : bad > 0 ? "warning" : "ok";
+    return { items, level, bad };
+  })();
 
   return (
     <div className="min-h-screen bg-black text-zinc-200 font-mono">
@@ -345,20 +385,44 @@ export default function Shell({ current, children }: { current: View; children: 
             </Link>
           ))}
           <div className="ml-auto flex items-center gap-2 text-[10px] pr-2">
-            {/* System status inline */}
+            {/* Salud del sistema: semáforo + detalle al click */}
             {systemStatus && (
-              <span className={`flex items-center gap-1.5 ${
-                systemStatus.level === "danger" ? "text-red-400" :
-                systemStatus.level === "warning" ? "text-amber-400" :
-                "text-zinc-500"
-              }`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${
-                  systemStatus.level === "danger" ? "bg-red-400 animate-pulse" :
-                  systemStatus.level === "warning" ? "bg-amber-400" :
-                  "bg-emerald-400"
-                }`} />
-                {systemStatus.text}
-              </span>
+              <div className="relative">
+                <button onClick={() => setHealthOpen(!healthOpen)} title="Salud del sistema"
+                  className={`flex items-center gap-1.5 px-2 py-1 border transition-colors ${
+                    health.level === "danger" ? "text-red-400 border-red-900 bg-red-950/20" :
+                    health.level === "warning" ? "text-amber-400 border-amber-900 bg-amber-950/20" :
+                    "text-zinc-500 border-zinc-900 hover:border-zinc-700"
+                  }`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${
+                    health.level === "danger" ? "bg-red-400 animate-pulse" :
+                    health.level === "warning" ? "bg-amber-400" :
+                    "bg-emerald-400"
+                  }`} />
+                  {health.level === "danger" ? systemStatus.text : health.level === "warning" ? `${health.bad} chequeo${health.bad === 1 ? "" : "s"} con problemas` : systemStatus.text}
+                  <HeartPulse className="w-3 h-3 opacity-60" />
+                </button>
+                {healthOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setHealthOpen(false)} />
+                    <div className="absolute right-0 top-full mt-1 bg-zinc-950 border border-zinc-800 w-[340px] z-50 shadow-2xl">
+                      <div className="px-3 py-2 border-b border-zinc-900 text-[10px] uppercase tracking-wider text-zinc-400">Salud del sistema</div>
+                      {health.items.map((it) => (
+                        <div key={it.label} className="px-3 py-1.5 border-b border-zinc-900/60 flex items-start gap-2 text-[11px]">
+                          <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${it.ok === true ? "bg-emerald-400" : it.ok === false ? "bg-red-400" : "bg-zinc-600"}`} />
+                          <div className="min-w-0">
+                            <div className="text-zinc-200">{it.label}</div>
+                            <div className="text-[10px] text-zinc-500 break-words">{it.detail}</div>
+                          </div>
+                        </div>
+                      ))}
+                      <div className="px-3 py-1.5 text-[9px] text-zinc-600">
+                        {runtime?.started_at ? `engine arrancó ${new Date(runtime.started_at).toLocaleString("es-AR")}` : "el heartbeat todavía no publica métricas (engine anterior a este build)"}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
             <span className="text-zinc-700">·</span>
             <span className="text-zinc-400 capitalize">

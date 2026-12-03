@@ -19,13 +19,22 @@ def _utc_now_iso() -> str:
 # HEARTBEAT
 # ============================================================
 
+# Estado de salud en memoria: lo actualizan los jobs y lo publica el heartbeat para que el portal
+# muestre brokers, ingestas y reloj sin leer logs. Se pierde al reiniciar (correcto: refleja el proceso vivo).
+RUNTIME: dict = {"brokers": {}, "ingest": {}, "clock_offset_ms": None, "started_at": _utc_now_iso()}
+
+
+def runtime_set(section: str, key: str, value) -> None:
+    RUNTIME.setdefault(section, {})[key] = value
+
+
 async def heartbeat() -> None:
     from src.core.db import get_db
     db = get_db()
     await db.insert("heartbeats", {
         "service": "engine",
         "status": "healthy",
-        "metrics": {},
+        "metrics": RUNTIME,
     })
 
 
@@ -76,6 +85,8 @@ async def ingest_market_data() -> None:
             for tf in timeframes_crypto:
                 total += await md.ingest_universe(sorted(crypto_symbols), timeframe=tf, limit=500)
             log.info("crypto_ingested", total=total, symbols=len(crypto_symbols), timeframes=list(timeframes_crypto))
+            runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
+            RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
         finally:
             await md.close()
 
@@ -87,6 +98,7 @@ async def ingest_market_data() -> None:
             for tf in timeframes_equities:
                 total += await md.ingest_universe(sorted(equities_symbols), timeframe=tf, lookback_days=60)
             log.info("equities_ingested_total", total=total, symbols=len(equities_symbols), timeframes=list(timeframes_equities))
+            runtime_set("ingest", "yahoo", {"at": _utc_now_iso(), "rows": total, "symbols": len(equities_symbols)})
         finally:
             await md.close()
 
@@ -1003,8 +1015,11 @@ async def check_brokers() -> None:
             holdings = bal.get("holdings") or {}
             log.info("broker_ready", asset_class=ac, mode=mode, cash_usd=bal.get("cash_usd"),
                      holdings_count=len(holdings), account_status=bal.get("account_status"))
+            runtime_set("brokers", ac, {"mode": mode, "ok": True, "cash_usd": bal.get("cash_usd"),
+                                        "account_status": bal.get("account_status"), "at": _utc_now_iso()})
         except Exception as e:
             log.error("broker_check_failed", asset_class=ac, error=str(e))
+            runtime_set("brokers", ac, {"mode": current_mode(ac), "ok": False, "error": str(e)[:160], "at": _utc_now_iso()})
             try:
                 await db.insert("alerts", {
                     "level": "error", "category": "system",

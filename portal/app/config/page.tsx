@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
+import { SISTEMA_TABS } from "@/lib/nav";
 import { Code2, Edit2, Check, X, Plus, Trash2, Settings, Shield, TrendingUp, Layers, Globe, Zap } from "lucide-react";
 
 interface Config {
@@ -110,12 +111,7 @@ export default function ConfigPage() {
 
   return (
     <Shell current="config">
-      <SubNav tabs={[
-        { id: "config", label: "Configuración", href: "/config" },
-        { id: "strategies", label: "Estrategias", href: "/strategies" },
-        { id: "control", label: "Control", href: "/control" },
-        { id: "alerts", label: "Alertas", href: "/alerts" },
-      ]} current="config" />
+      <SubNav tabs={SISTEMA_TABS} current="config" />
       <div className="space-y-4">
         {msg && (
           <div className={`border px-4 py-2 text-xs ${msg.startsWith("Error") ? "border-red-700 bg-red-950/30 text-red-300" : "border-lime-700 bg-lime-950/30 text-lime-300"}`}>

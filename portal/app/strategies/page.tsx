@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
+import { SISTEMA_TABS } from "@/lib/nav";
 import { formatUsd, formatPct } from "@/lib/utils";
 import { Play, Clock, CheckCircle2, XCircle, TrendingUp, TrendingDown, Heart, HeartCrack, AlertCircle } from "lucide-react";
 
@@ -149,12 +150,7 @@ export default function StrategiesPage() {
 
   return (
     <Shell current="strategies">
-      <SubNav tabs={[
-        { id: "config", label: "Configuración", href: "/config" },
-        { id: "strategies", label: "Estrategias", href: "/strategies" },
-        { id: "control", label: "Control", href: "/control" },
-        { id: "alerts", label: "Alertas", href: "/alerts" },
-      ]} current="strategies" />
+      <SubNav tabs={SISTEMA_TABS} current="strategies" />
       <div className="space-y-6">
         {/* Strategies habilitadas */}
         <section>

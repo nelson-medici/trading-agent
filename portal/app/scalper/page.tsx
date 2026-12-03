@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase";
 import Shell from "@/components/Shell";
+import SubNav from "@/components/SubNav";
+import { PORTFOLIO_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
 import { Play, Square, AlertTriangle, Radar, ChevronDown, ChevronRight, BarChart3 } from "lucide-react";
 
@@ -225,6 +227,7 @@ export default function ScalperPage() {
 
   return (
     <Shell current="scalper">
+      <SubNav tabs={PORTFOLIO_TABS} current="scalper" />
       <div className="space-y-6">
 
 {!engineUp && (

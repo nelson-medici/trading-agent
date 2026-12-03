@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
+import { MERCADO_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
 import { ArrowUpDown, ChevronRight } from "lucide-react";
 
@@ -102,7 +103,9 @@ export default function DecisionsPage() {
 
   if (loading) return null;
 
-  const filtered = filter === "all" ? decisions : decisions.filter((d) => d.status === filter);
+  // "all" excluye shadow: son señales registradas sin operar y no deben confundirse con decisiones reales.
+  const filtered = filter === "all" ? decisions.filter((d) => d.status !== "shadow") : decisions.filter((d) => d.status === filter);
+  const shadowCount = decisions.filter((d) => d.status === "shadow").length;
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) setSortDir(sortDir === "asc" ? "desc" : "asc");
@@ -111,10 +114,7 @@ export default function DecisionsPage() {
 
   return (
     <Shell current="decisions">
-      <SubNav tabs={[
-        { id: "decisions", label: "Scoring", href: "/decisions" },
-        { id: "triggers", label: "Triggers", href: "/triggers" },
-      ]} current="decisions" />
+      <SubNav tabs={MERCADO_TABS} current="decisions" />
       <div className="space-y-6">
 
         {/* TABLA DE SCORES */}
@@ -212,10 +212,11 @@ export default function DecisionsPage() {
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">// Decisiones recientes ({filtered.length})</h2>
             <div className="flex gap-1">
-              {["all", "pending", "executed", "rejected", "canceled"].map((f) => (
+              {["all", "pending", "executed", "rejected", "canceled", "shadow"].map((f) => (
                 <button key={f} onClick={() => setFilter(f)}
-                  className={`text-[10px] uppercase tracking-wider px-2 py-1 border ${filter === f ? "border-lime-500 text-lime-400 bg-lime-950/30" : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
-                  {f}
+                  title={f === "shadow" ? "Señales registradas sin operar (validación prospectiva). No cuentan en ninguna métrica." : undefined}
+                  className={`text-[10px] uppercase tracking-wider px-2 py-1 border ${filter === f ? (f === "shadow" ? "border-violet-500 text-violet-300 bg-violet-950/30" : "border-lime-500 text-lime-400 bg-lime-950/30") : "border-zinc-800 text-zinc-500 hover:text-zinc-300"}`}>
+                  {f}{f === "shadow" && shadowCount > 0 ? ` (${shadowCount})` : ""}
                 </button>
               ))}
             </div>
@@ -369,6 +370,7 @@ function statusBadge(s: string): string {
     pending: "border-amber-700 text-amber-400 bg-amber-950/30",
     executed: "border-lime-700 text-lime-400 bg-lime-950/30",
     approved: "border-emerald-700 text-emerald-400 bg-emerald-950/30",
+    shadow: "border-violet-700 text-violet-300 bg-violet-950/30 border-dashed",
     rejected: "border-red-700 text-red-400 bg-red-950/30",
     canceled: "border-zinc-800 text-zinc-500",
   }[s] || "border-zinc-800 text-zinc-500";

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase";
 import { formatUsd, formatPct } from "@/lib/utils";
+import { POOL_INITIAL_USD, POOL_ORDER, POOL_LABEL } from "@/lib/nav";
 import {
   Wallet, Gauge, TrendingUp, DollarSign,
   Layers, Brain, Timer, Bell, History,
@@ -100,6 +101,40 @@ interface Effectiveness {
   max_loss_streak: number;
 }
 
+interface PoolSnapshot {
+  pool: string;
+  total_equity_usd: number;
+  cash_usd: number;
+  positions_value_usd: number;
+  drawdown_from_hwm_pct: number | null;
+  ts: string;
+}
+
+interface PoolTrade {
+  pool: string | null;
+  pnl_usd: number;
+  exit_at: string;
+}
+
+interface PoolRow {
+  pool: string;
+  label: string;
+  status: "activo" | "pausado" | "shadow" | "sin config";
+  statusNote: string;
+  equity: number;
+  pnl: number;
+  pnlPct: number;
+  dd: number;
+  cash: number;
+  positions: number;
+  n30: number;
+  wins30: number;
+  winRate: number | null;
+  ev: number | null;
+  pf: number | null;
+  pnl30: number;
+}
+
 interface ExitBreakdown {
   exit_reason: string;
   trades: number;
@@ -127,12 +162,14 @@ export default function OverviewView() {
   const [diagOpen, setDiagOpen] = useState(false);
   const [savingsBalance, setSavingsBalance] = useState<number>(0);
   const [radarSignals, setRadarSignals] = useState<RadarSignal[]>([]);
+  const [poolRows, setPoolRows] = useState<PoolRow[]>([]);
 
   const [marketPulse, setMarketPulse] = useState<{ fg: number; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
 
   useEffect(() => {
     async function load() {
-      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes, radarRes] = await Promise.all([
+      const since30 = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
+      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes, radarRes, snapRes, trades30Res, poolCfgRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
@@ -144,6 +181,9 @@ export default function OverviewView() {
         supabase.from("features").select("symbol, fear_greed, rsi, regime, adx, price_above_sma200, volatility_regime").in("symbol", ["BTC/USDT", "ETH/USDT"]).order("ts", { ascending: false }).limit(2),
         supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "savings"),
         supabase.from("scalper_scan").select("symbol, score, note, consecutive_hits").gte("score", 25).order("score", { ascending: false }).limit(4),
+        supabase.from("equity_snapshots").select("pool, total_equity_usd, cash_usd, positions_value_usd, drawdown_from_hwm_pct, ts").order("ts", { ascending: false }).limit(60),
+        supabase.from("trades").select("pool, pnl_usd, exit_at").gte("exit_at", since30).limit(2000),
+        supabase.from("config").select("key, value").in("key", ["pools.core", "pools.tactical", "pools.equities", "scalper.auto_start", "strategies.equities_intraday"]),
       ]);
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
@@ -179,6 +219,54 @@ export default function OverviewView() {
         setSavingsBalance(bal);
       }
       if (radarRes.data) setRadarSignals(radarRes.data as RadarSignal[]);
+
+      // ── Fila por vertical: nunca mezclar pools en una sola métrica ──
+      {
+        const latest = new Map<string, PoolSnapshot>();
+        for (const sn of ((snapRes.data ?? []) as PoolSnapshot[])) if (!latest.has(sn.pool)) latest.set(sn.pool, sn);
+        const cfg = new Map<string, any>();
+        for (const c of ((poolCfgRes.data ?? []) as { key: string; value: any }[])) cfg.set(c.key, c.value);
+        const t30 = (trades30Res.data ?? []) as PoolTrade[];
+        const pos = (posRes.data ?? []) as Position[];
+        const rows: PoolRow[] = [];
+        for (const pool of POOL_ORDER) {
+          const sn = latest.get(pool);
+          if (!sn) continue;
+          const initial = POOL_INITIAL_USD[pool] ?? 100;
+          const tr = t30.filter((t) => t.pool === pool);
+          const wins = tr.filter((t) => Number(t.pnl_usd) > 0);
+          const losses = tr.filter((t) => Number(t.pnl_usd) <= 0);
+          const gw = wins.reduce((a, t) => a + Number(t.pnl_usd), 0);
+          const gl = Math.abs(losses.reduce((a, t) => a + Number(t.pnl_usd), 0));
+          let status: PoolRow["status"] = "sin config", note = "";
+          if (pool === "scalper") {
+            const auto = cfg.get("scalper.auto_start");
+            status = auto?.enabled === false ? "pausado" : "activo";
+            note = auto?.enabled === false ? "auto-start apagado · operar manual disponible" : "auto-start encendido";
+          } else {
+            const pc = cfg.get(`pools.${pool}`);
+            if (pc) { status = pc.enabled ? "activo" : "pausado"; note = pc.enabled ? `${(pc.universe ?? []).length} activos · ${pc.timeframe ?? "1h"}` : "pool deshabilitado"; }
+            if (pool === "equities") {
+              const intr = cfg.get("strategies.equities_intraday");
+              if (intr?.enabled && intr?.shadow) note += " · apertura NY en shadow";
+            }
+          }
+          rows.push({
+            pool, label: POOL_LABEL[pool] ?? pool, status, statusNote: note,
+            equity: Number(sn.total_equity_usd), pnl: Number(sn.total_equity_usd) - initial,
+            pnlPct: initial > 0 ? (Number(sn.total_equity_usd) - initial) / initial : 0,
+            dd: Number(sn.drawdown_from_hwm_pct ?? 0), cash: Number(sn.cash_usd),
+            positions: pos.filter((p) => p.pool === pool).length,
+            n30: tr.length, wins30: wins.length,
+            winRate: tr.length > 0 ? wins.length / tr.length : null,
+            ev: tr.length > 0 ? tr.reduce((a, t) => a + Number(t.pnl_usd), 0) / tr.length : null,
+            pf: gl > 0 ? gw / gl : (gw > 0 ? Infinity : null),
+            pnl30: tr.reduce((a, t) => a + Number(t.pnl_usd), 0),
+          });
+        }
+        setPoolRows(rows);
+      }
+
       if (marketRes.data && marketRes.data.length > 0) {
         const btc = (marketRes.data as any[]).find((r: any) => r.symbol === "BTC/USDT");
         const eth = (marketRes.data as any[]).find((r: any) => r.symbol === "ETH/USDT");
@@ -312,41 +400,73 @@ export default function OverviewView() {
         </div>
       )}
 
-      {/* EFECTIVIDAD — KPI cards */}
-      {effectiveness && effectiveness.total_trades > 0 && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-          <MiniKpi
-            label="Win / Loss"
-            value={`${effectiveness.wins}W / ${effectiveness.losses}L — ${effectiveness.win_rate_pct}%`}
-            tone={effectiveness.win_rate_pct >= 50 ? "success" : effectiveness.win_rate_pct >= 35 ? "warn" : "danger"}
-            hint="Trades ganados vs perdidos y win rate (30d)"
-            href="/history"
-          />
-          <MiniKpi
-            label="Avg Win"
-            value={formatUsd(effectiveness.avg_win)}
-            tone="success"
-            hint="Promedio de trades ganadores"
-          />
-          <MiniKpi
-            label="Avg Loss"
-            value={formatUsd(effectiveness.avg_loss)}
-            tone="danger"
-            hint="Promedio de trades perdedores"
-          />
-          <MiniKpi
-            label="EV"
-            value={formatUsd(effectiveness.expected_value)}
-            tone={effectiveness.expected_value >= 0 ? "success" : "danger"}
-            hint="Valor esperado por trade"
-          />
-          <MiniKpi
-            label="Profit Factor"
-            value={effectiveness.profit_factor?.toFixed(2) ?? "—"}
-            tone={effectiveness.profit_factor != null && effectiveness.profit_factor >= 1 ? "success" : "danger"}
-            hint="Ratio ganancia bruta / pérdida bruta"
-          />
-        </div>
+      {/* POR VERTICAL — cada pool con sus propios números; no se promedian entre sí */}
+      {poolRows.length > 0 && (
+        <section className="border border-zinc-800 bg-zinc-950">
+          <div className="px-3 py-2 border-b border-zinc-900 flex items-center justify-between">
+            <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-400 font-medium">Por vertical</span>
+            <span className="text-[9px] text-zinc-600">PnL desde capital inicial · rendimiento últimos 30 días · n = trades cerrados</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="text-[9px] uppercase tracking-wider text-zinc-600">
+                <tr>
+                  <th className="text-left px-3 py-1.5">Vertical</th>
+                  <th className="text-left px-3 py-1.5">Estado</th>
+                  <th className="text-right px-3 py-1.5">Equity</th>
+                  <th className="text-right px-3 py-1.5">PnL</th>
+                  <th className="text-right px-3 py-1.5">DD</th>
+                  <th className="text-right px-3 py-1.5">Cash</th>
+                  <th className="text-right px-3 py-1.5">Abiertas</th>
+                  <th className="text-right px-3 py-1.5">30d</th>
+                  <th className="text-right px-3 py-1.5">Win rate</th>
+                  <th className="text-right px-3 py-1.5">EV/trade</th>
+                  <th className="text-right px-3 py-1.5">PF</th>
+                </tr>
+              </thead>
+              <tbody>
+                {poolRows.map((r) => (
+                  <tr key={r.pool} className="border-t border-zinc-900 hover:bg-zinc-900/40">
+                    <td className="px-3 py-2">
+                      <Link href={`/portfolio?pool=${r.pool}`} className="text-zinc-100 font-medium hover:text-lime-400">{r.label}</Link>
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className={`text-[9px] uppercase tracking-wider px-1.5 py-0.5 border ${
+                        r.status === "activo" ? "border-lime-800 text-lime-400" :
+                        r.status === "pausado" ? "border-amber-800 text-amber-400" :
+                        r.status === "shadow" ? "border-violet-800 text-violet-300" : "border-zinc-800 text-zinc-500"}`}>{r.status}</span>
+                      {r.statusNote && <div className="text-[9px] text-zinc-600 mt-0.5">{r.statusNote}</div>}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums text-zinc-100">{formatUsd(r.equity)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.pnl > 0 ? "text-emerald-400" : r.pnl < 0 ? "text-red-400" : "text-zinc-400"}`}>
+                      <div>{r.pnl >= 0 ? "+" : ""}{formatUsd(r.pnl)}</div>
+                      <div className="text-[9px] opacity-70">{(r.pnlPct * 100).toFixed(1)}%</div>
+                    </td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.dd > 0.08 ? "text-amber-400" : "text-zinc-400"}`}>{(r.dd * 100).toFixed(1)}%</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-zinc-400">{formatUsd(r.cash)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-zinc-300">{r.positions}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-zinc-400">
+                      <div>{r.n30} <span className="text-zinc-600">t</span></div>
+                      <div className={`text-[9px] ${r.pnl30 > 0 ? "text-emerald-400" : r.pnl30 < 0 ? "text-red-400" : "text-zinc-600"}`}>{r.n30 > 0 ? formatUsd(r.pnl30) : ""}</div>
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {r.winRate == null ? <span className="text-zinc-600">—</span> : (
+                        <span className={r.winRate >= 0.5 ? "text-emerald-400" : r.winRate >= 0.35 ? "text-amber-400" : "text-red-400"}>
+                          {(r.winRate * 100).toFixed(0)}% <span className="text-zinc-600 text-[9px]">({r.wins30}/{r.n30})</span>
+                        </span>
+                      )}
+                    </td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.ev == null ? "text-zinc-600" : r.ev >= 0 ? "text-emerald-400" : "text-red-400"}`}>{r.ev == null ? "—" : formatUsd(r.ev)}</td>
+                    <td className={`px-3 py-2 text-right tabular-nums ${r.pf == null ? "text-zinc-600" : r.pf >= 1 ? "text-emerald-400" : "text-red-400"}`}>{r.pf == null ? "—" : r.pf === Infinity ? "∞" : r.pf.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="px-3 py-1.5 text-[9px] text-zinc-600 border-t border-zinc-900">
+            Con n &lt; 30 el win rate es preliminar: no alcanza para distinguir ventaja de azar. Las decisiones en shadow no cuentan acá. Detalle por estrategia en <Link href="/evidence" className="text-lime-400 hover:underline">Evidencia</Link>.
+          </div>
+        </section>
       )}
 
       {/* Tarjetas navegables — fila 1: Portfolio, Scalper, Alertas */}

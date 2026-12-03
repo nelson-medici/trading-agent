@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
+import { SISTEMA_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
 import Link from "next/link";
 import { Shield, AlertCircle, Activity, DollarSign } from "lucide-react";
@@ -133,12 +134,7 @@ export default function ControlPage() {
 
   return (
     <Shell current="control">
-      <SubNav tabs={[
-        { id: "config", label: "Configuración", href: "/config" },
-        { id: "strategies", label: "Estrategias", href: "/strategies" },
-        { id: "control", label: "Control", href: "/control" },
-        { id: "alerts", label: "Alertas", href: "/alerts" },
-      ]} current="control" />
+      <SubNav tabs={SISTEMA_TABS} current="control" />
       <div className="space-y-6">
         {msg && (
           <div className="border border-lime-700 bg-lime-950/30 px-4 py-2 text-xs text-lime-300">{msg}</div>

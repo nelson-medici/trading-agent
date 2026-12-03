@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
+import { PORTFOLIO_TABS } from "@/lib/nav";
 import { formatUsd, formatPct } from "@/lib/utils";
 
 interface Position {
@@ -22,6 +23,16 @@ interface Position {
   current_score: number | null;
   opened_at: string;
   pool: string;
+  strategy: string | null;
+  max_hold_until: string | null;
+}
+
+interface DecisionLite {
+  symbol: string;
+  pool: string | null;
+  justification: string | null;
+  created_at: string;
+  status: string;
 }
 
 interface Trade {
@@ -64,6 +75,13 @@ export default function PortfolioPage() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [equity, setEquity] = useState<Equity[]>([]);
   const [selectedPool, setSelectedPool] = useState<PoolFilter>("all");
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("pool");
+    if (q) setSelectedPool(q);
+  }, []);
+  const [decisions, setDecisions] = useState<DecisionLite[]>([]);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -75,13 +93,15 @@ export default function PortfolioPage() {
   useEffect(() => {
     if (loading) return;
     async function load() {
-      const [posRes, tradesRes, eqRes] = await Promise.all([
+      const [posRes, tradesRes, eqRes, decRes] = await Promise.all([
         supabase.from("positions").select("*"),
         supabase.from("trades").select("*").order("exit_at", { ascending: false }).limit(200),
         // Pedir muchos para capturar snapshots de todos los pools recientes
         supabase.from("equity_snapshots").select("*").order("ts", { ascending: false }).limit(500),
+        supabase.from("decisions").select("symbol, pool, justification, created_at, status").eq("action", "BUY").in("status", ["executed", "approved"]).order("created_at", { ascending: false }).limit(300),
       ]);
       if (posRes.data) setPositions(posRes.data as Position[]);
+      if (decRes.data) setDecisions(decRes.data as DecisionLite[]);
       if (tradesRes.data) setTrades(tradesRes.data as Trade[]);
       if (eqRes.data) setEquity(eqRes.data as Equity[]);
     }
@@ -123,6 +143,26 @@ export default function PortfolioPage() {
     } catch (e) {
       alert("Error cerrando posición: " + (e as Error).message);
     }
+  }
+
+  /** Motivo de entrada: la decisión BUY ejecutada más reciente del mismo símbolo y pool, anterior o cercana a la apertura. */
+  function reasonFor(p: Position): { tag: string; text: string } {
+    const opened = new Date(p.opened_at).getTime();
+    const d = decisions.find((x) => x.symbol === p.symbol && (x.pool ?? "core") === p.pool
+      && new Date(x.created_at).getTime() <= opened + 5 * 60_000);
+    const just = d?.justification ?? "";
+    const m = just.match(/^\[([^\]]+)\]\s*(.*)$/s);
+    const tag = p.strategy || (m ? m[1] : (just ? "scoring" : "—"));
+    const text = m ? m[2] : just;
+    return { tag, text: text.split(". ").slice(0, 2).join(". ") };
+  }
+
+  function holdLeft(p: Position): string | null {
+    if (!p.max_hold_until) return null;
+    const ms = new Date(p.max_hold_until).getTime() - now;
+    if (ms <= 0) return "vence ahora";
+    const h = Math.floor(ms / 3600_000), m = Math.floor((ms % 3600_000) / 60_000);
+    return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h ${m}m`;
   }
 
   // Último snapshot POR POOL (no por pool y ts; una fila por pool)
@@ -178,10 +218,7 @@ export default function PortfolioPage() {
 
   return (
     <Shell current="portfolio">
-      <SubNav tabs={[
-        { id: "portfolio", label: "Posiciones", href: "/portfolio" },
-        { id: "history", label: "Historial", href: "/history" },
-      ]} current="portfolio" />
+      <SubNav tabs={PORTFOLIO_TABS} current="portfolio" />
       <div className="space-y-6">
 
         {/* Selector de pool */}
@@ -293,10 +330,18 @@ export default function PortfolioPage() {
                           </div>
                         );
                       })()}
-                      <div className="grid grid-cols-3 gap-2 text-[11px]">
+                      {(() => { const r = reasonFor(p); const hl = holdLeft(p); return (
+                        <div className="mb-2 text-[10px]">
+                          <span className="uppercase tracking-wider px-1 py-0.5 border border-violet-900 text-violet-300 mr-1.5">{r.tag}</span>
+                          {hl && <span className="text-amber-400">sale por tiempo en {hl}</span>}
+                          {r.text && <div className="text-zinc-500 mt-1 leading-snug">{r.text}</div>}
+                        </div>
+                      ); })()}
+                      <div className="grid grid-cols-4 gap-2 text-[11px]">
                         <KV k="Entry" v={`$${p.entry_price.toFixed(4)}`} />
                         <KV k="Current" v={`$${(p.current_price ?? p.entry_price).toFixed(4)}`} />
-                        <KV k="Stop" v={`$${p.stop_price.toFixed(4)}`} tone="danger" />
+                        <KV k="Stop" v={`${(((p.stop_price - (p.current_price ?? p.entry_price)) / (p.current_price ?? p.entry_price)) * 100).toFixed(1)}%`} tone="danger" />
+                        <KV k="Target" v={`+${(((p.target_price - (p.current_price ?? p.entry_price)) / (p.current_price ?? p.entry_price)) * 100).toFixed(1)}%`} tone="success" />
                       </div>
                       <div className="mt-2 pt-2 border-t border-zinc-900 flex items-center justify-between">
                         <span className="text-[10px] text-zinc-500">Abierta {new Date(p.opened_at).toLocaleString()}</span>
@@ -312,19 +357,26 @@ export default function PortfolioPage() {
 
               {/* DESKTOP: tabla */}
               <div className="hidden md:block">
-            <Table headers={["Symbol", "Pool", "Entry", "Current", "PnL", "Dist. Stop", "Stop", "Target", ""]}>
+            <Table headers={["Symbol", "Pool", "Por qué entró", "Entry", "Current", "PnL", "Stop", "Target", "Sale", ""]}>
               {filteredPositions.map((p) => {
                 const pnlPos = (p.unrealized_pnl_usd ?? 0) >= 0;
                 const curr = p.current_price ?? p.entry_price;
                 const distStop = curr > 0 ? ((curr - p.stop_price) / curr * 100) : 0;
+                const distTarget = curr > 0 ? ((p.target_price - curr) / curr * 100) : 0;
                 const distStopColor = distStop < 1 ? "text-red-400 font-medium" : distStop < 3 ? "text-amber-400" : "text-zinc-400";
+                const r = reasonFor(p);
+                const hl = holdLeft(p);
                 return (
-                  <tr key={p.id} className="border-b border-zinc-900">
+                  <tr key={p.id} className="border-b border-zinc-900 align-top">
                     <td className="px-3 py-2">
                       <div className="text-zinc-100 font-medium">{p.symbol}</div>
                       <div className="text-[9px] text-zinc-600 uppercase">{p.side}</div>
                     </td>
                     <td className="px-3 py-2 text-[10px] uppercase text-zinc-500">{p.pool}</td>
+                    <td className="px-3 py-2 max-w-[320px]">
+                      <span className="text-[9px] uppercase tracking-wider px-1 py-0.5 border border-violet-900 text-violet-300">{r.tag}</span>
+                      {r.text && <div className="text-[10px] text-zinc-500 mt-1 leading-snug line-clamp-2" title={r.text}>{r.text}</div>}
+                    </td>
                     <td className="px-3 py-2 text-right tabular-nums">${p.entry_price.toFixed(4)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">${curr.toFixed(4)}</td>
                     <td className={`px-3 py-2 text-right tabular-nums ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>
@@ -332,11 +384,16 @@ export default function PortfolioPage() {
                       <div className="text-[10px]">{((p.unrealized_pnl_pct ?? 0) * 100).toFixed(2)}%</div>
                     </td>
                     <td className={`px-3 py-2 text-right tabular-nums ${distStopColor}`} title={`Stop: $${p.stop_price.toFixed(4)}`}>
-                      {distStop.toFixed(1)}%
-                      {distStop < 1 && <span className="ml-1 text-[9px]">⚠</span>}
+                      <div>−{distStop.toFixed(1)}%{distStop < 1 && <span className="ml-1 text-[9px]">⚠</span>}</div>
+                      <div className="text-[9px] text-zinc-600">${p.stop_price.toFixed(2)}</div>
                     </td>
-                    <td className="px-3 py-2 text-right tabular-nums text-red-400/60 text-[11px]">${p.stop_price.toFixed(4)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums text-emerald-400/60 text-[11px]">${p.target_price.toFixed(4)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-emerald-400/80" title={`Target: $${p.target_price.toFixed(4)}`}>
+                      <div>+{distTarget.toFixed(1)}%</div>
+                      <div className="text-[9px] text-zinc-600">${p.target_price.toFixed(2)}</div>
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums text-[10px]">
+                      {hl ? <span className="text-amber-400" title={`Salida por tiempo ${new Date(p.max_hold_until!).toLocaleString("es-AR")}`}>⏱ {hl}</span> : <span className="text-zinc-600">stop / target</span>}
+                    </td>
                     <td className="px-3 py-2 text-right">
                       <button
                         onClick={() => handleClosePosition(p)}
