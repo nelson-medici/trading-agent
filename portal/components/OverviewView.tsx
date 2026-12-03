@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import SymbolLink from "@/components/SymbolLink";
 import { createClient } from "@/lib/supabase";
 import { formatUsd, formatPct } from "@/lib/utils";
 import { POOL_INITIAL_USD, POOL_ORDER, POOL_LABEL } from "@/lib/nav";
@@ -483,7 +484,7 @@ export default function OverviewView() {
                 const pnlPos = (p.unrealized_pnl_usd ?? 0) >= 0;
                 return (
                   <div key={p.symbol} className="flex items-center text-xs">
-                    <span className="text-zinc-200 font-medium flex-[3] min-w-0 truncate">{p.symbol}</span>
+                    <span className="text-zinc-200 font-medium flex-[3] min-w-0 truncate"><SymbolLink symbol={p.symbol} /></span>
                     {p.pool && <span className="text-[10px] text-zinc-600 uppercase flex-[2] text-center">{p.pool}</span>}
                     <span className={`tabular-nums font-medium flex-[2] text-right ${pnlPos ? "text-emerald-400" : "text-red-400"}`}>
                       {formatUsd(p.unrealized_pnl_usd ?? 0)}
@@ -517,7 +518,7 @@ export default function OverviewView() {
                     <span className={`text-[10px] shrink-0 w-5 ${s.auto ? "text-violet-400" : "text-zinc-600"}`} title={s.auto ? "Auto" : "Manual"}>
                       {s.auto ? "⚡" : "▸"}
                     </span>
-                    <span className="text-zinc-100 font-medium flex-[2] min-w-0 truncate">{s.symbol.replace("/USDT", "")}</span>
+                    <span className="text-zinc-100 font-medium flex-[2] min-w-0 truncate"><SymbolLink symbol={s.symbol} label={s.symbol.replace("/USDT", "")} /></span>
                     <span className="text-zinc-500 tabular-nums flex-1 text-center">{s.trades_count}t</span>
                     <span className="text-zinc-500 tabular-nums flex-[2] text-center">{s.wins}W/{s.losses}L</span>
                     <span className={`tabular-nums flex-[2] text-right font-medium ${pnl > 0 ? "text-emerald-400" : pnl < 0 ? "text-red-400" : "text-zinc-600"}`}>
@@ -583,7 +584,7 @@ export default function OverviewView() {
             <div className="space-y-1.5">
               {topScores.map((s) => (
                 <div key={s.symbol} className="flex items-center text-xs">
-                  <span className="text-zinc-200 font-medium flex-[3] min-w-0 truncate">{s.symbol}</span>
+                  <span className="text-zinc-200 font-medium flex-[3] min-w-0 truncate"><SymbolLink symbol={s.symbol} /></span>
                   <span className="flex-[2] text-center"><StateBadge state={s.state} /></span>
                   <span className={`tabular-nums font-medium flex-1 text-right ${scoreColor(s.score_total)}`}>
                     {s.score_total.toFixed(1)}
@@ -609,7 +610,7 @@ export default function OverviewView() {
                   <span className={`w-5 h-5 shrink-0 flex items-center justify-center text-[10px] font-bold rounded-sm ${
                     t.pnl_usd > 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/20 text-red-400"
                   }`}>{t.pnl_usd > 0 ? "W" : "L"}</span>
-                  <span className="text-zinc-200 font-medium flex-[2] min-w-0 truncate ml-2">{t.symbol.replace("/USDT", "")}</span>
+                  <span className="text-zinc-200 font-medium flex-[2] min-w-0 truncate ml-2"><SymbolLink symbol={t.symbol} label={t.symbol.replace("/USDT", "")} /></span>
                   <span className="text-[10px] text-zinc-600 uppercase flex-[3] text-center">{t.exit_reason}</span>
                   <span className={`tabular-nums font-medium flex-[2] text-right ${t.pnl_usd >= 0 ? "text-emerald-400" : "text-red-400"}`}>
                     {formatUsd(t.pnl_usd)}
@@ -631,7 +632,7 @@ export default function OverviewView() {
                 const sc = Number(r.score);
                 return (
                   <div key={r.symbol} className="flex items-center text-xs">
-                    <span className="text-zinc-100 font-medium flex-[3] min-w-0 truncate">{r.symbol.replace("/USDT", "")}</span>
+                    <span className="text-zinc-100 font-medium flex-[3] min-w-0 truncate"><SymbolLink symbol={r.symbol} label={r.symbol.replace("/USDT", "")} /></span>
                     <span className={`tabular-nums font-medium flex-1 text-center ${sc >= 45 ? "text-lime-400" : sc >= 30 ? "text-amber-400" : "text-zinc-400"}`}>
                       {sc.toFixed(0)}%
                     </span>

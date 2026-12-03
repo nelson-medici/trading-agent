@@ -60,3 +60,7 @@ engine/backtest_trades.csv
 engine/anticipation_*.csv
 engine/flows_*.csv
 engine/patterns_*.csv
+
+# Candado de instancia del engine y estado local de procesos externos
+engine/.engine.lock
+state/

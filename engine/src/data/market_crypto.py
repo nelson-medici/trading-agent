@@ -77,7 +77,8 @@ class CryptoMarketData:
             ]
         except Exception as e:
             error_str = str(e)
-            log.error("fetch_ohlcv_failed", symbol=symbol, error=error_str)
+            # kind = clase de la excepción: el texto de ccxt en cortes de red es solo "binance GET <url>"
+            log.error("fetch_ohlcv_failed", symbol=symbol, timeframe=timeframe, kind=type(e).__name__, error=error_str)
             # Detect IP/API key error and alert user
             if "-2015" in error_str or "Invalid API-key" in error_str:
                 await self._alert_ip_change(error_str)

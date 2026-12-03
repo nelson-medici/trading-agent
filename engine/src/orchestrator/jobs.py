@@ -1124,6 +1124,16 @@ async def run_horizon_forecast() -> None:
         log.error("horizon_forecast_job_failed", error=str(e), exc_info=True)
 
 
+async def run_daily_history() -> None:
+    """Diario 00:50 UTC (y un arranque diferido). Actualiza el diario de Yahoo en data/daily y corre una sola vez
+    el backtest económico de pivotes (desarrollo). El holdout nunca se dispara desde acá."""
+    try:
+        from src.research.daily_history import refresh_and_maybe_backtest
+        await refresh_and_maybe_backtest()
+    except Exception as e:
+        log.error("daily_history_job_failed", error=str(e), exc_info=True)
+
+
 async def run_trigger_monitor() -> None:
     """Cada 1 min. Verifica pattern triggers en 'watching' y ejecuta si se confirman."""
     try:

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase";
 import Shell from "@/components/Shell";
+import SymbolLink from "@/components/SymbolLink";
 import SubNav from "@/components/SubNav";
 import { PORTFOLIO_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
@@ -267,7 +268,7 @@ export default function ScalperPage() {
                   {ls.status === "requested" ? "Esperando al engine…" : "Sesión en curso"}
                   {ls.auto && <span className="border border-violet-600 text-violet-300 px-1.5 py-0.5 tracking-wider">auto</span>}
                 </div>
-                <div className="text-2xl text-zinc-100 mt-1">{ls.symbol}</div>
+                <div className="text-2xl text-zinc-100 mt-1"><SymbolLink symbol={ls.symbol} /></div>
                 <div className="text-[10px] text-zinc-500 mt-0.5">
                   {ls.duration_min} min · capital {formatUsd(Number(ls.capital_usd ?? ls.max_capital_usd))} · máx {ls.max_trades} trades
                 </div>
@@ -401,7 +402,7 @@ export default function ScalperPage() {
                     <div className="flex items-center gap-3">
                       {/* Symbol + label */}
                       <div className="w-24 flex-shrink-0">
-                        <div className="text-sm text-zinc-100 font-medium">{r.symbol.replace("/USDT", "")}</div>
+                        <div className="text-sm text-zinc-100 font-medium"><SymbolLink symbol={r.symbol} label={r.symbol.replace("/USDT", "")} /></div>
                         <span className={`text-[8px] font-bold uppercase tracking-wider px-1.5 py-0.5 ${labelColor}`}>{label}</span>
                       </div>
 
@@ -495,7 +496,7 @@ export default function ScalperPage() {
                         <tr onClick={() => setExpanded(open ? null : s.id)} className="border-b border-zinc-900 hover:bg-zinc-900/40 cursor-pointer">
                           <td className="px-2 text-zinc-600">{open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}</td>
                           <td className="px-3 py-2 text-[10px] text-zinc-500 whitespace-nowrap">{new Date(s.started_at || s.requested_at).toLocaleString()}</td>
-                          <td className="px-3 py-2 text-zinc-100 font-medium">{s.symbol}{s.auto && <span className="ml-2 text-[9px] uppercase tracking-wider border border-violet-700 text-violet-300 px-1 py-0.5">auto</span>}</td>
+                          <td className="px-3 py-2 text-zinc-100 font-medium"><SymbolLink symbol={s.symbol} />{s.auto && <span className="ml-2 text-[9px] uppercase tracking-wider border border-violet-700 text-violet-300 px-1 py-0.5">auto</span>}</td>
                           <td className="px-3 py-2">
                             <span className={`text-[10px] uppercase tracking-wider px-1.5 py-0.5 border ${stopBadge(s)}`}>{STOP_LABEL[s.stop_reason || ""] || s.stop_reason || s.status}</span>
                           </td>

@@ -1,8 +1,10 @@
 """APScheduler con jobs."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from src.orchestrator import jobs
 
@@ -106,6 +108,11 @@ def setup_jobs() -> None:
     # Pronóstico de horizonte (7/30/90/365 d) una vez por día, tras el cierre diario UTC
     scheduler.add_job(jobs.run_horizon_forecast, CronTrigger(hour=0, minute=40), id="horizon_forecast",
                       max_instances=1, coalesce=True, misfire_grace_time=3600)
+    # Investigación: diario de Yahoo → data/daily + backtest económico de pivotes (una sola vez, solo desarrollo)
+    scheduler.add_job(jobs.run_daily_history, CronTrigger(hour=0, minute=50), id="daily_history",
+                      max_instances=1, coalesce=True, misfire_grace_time=3600)
+    scheduler.add_job(jobs.run_daily_history, DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=90)),
+                      id="daily_history_boot", max_instances=1)
     scheduler.add_job(jobs.backup_db, CronTrigger(hour=4, minute=0), id="backup")
     scheduler.add_job(jobs.daily_report, CronTrigger(hour=23, minute=55), id="daily")
     scheduler.add_job(jobs.weekly_review, CronTrigger(day_of_week="sun", hour=23, minute=0), id="weekly")

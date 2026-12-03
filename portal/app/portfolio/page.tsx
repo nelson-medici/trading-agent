@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
+import SymbolLink from "@/components/SymbolLink";
 import SubNav from "@/components/SubNav";
 import { PORTFOLIO_TABS } from "@/lib/nav";
 import { formatUsd, formatPct } from "@/lib/utils";
@@ -305,7 +306,7 @@ export default function PortfolioPage() {
                     <div key={p.id} className="border border-zinc-800 bg-zinc-950 p-3 text-xs">
                       <div className="flex items-start justify-between mb-2">
                         <div>
-                          <div className="text-sm text-zinc-100 font-medium">{p.symbol}</div>
+                          <div className="text-sm text-zinc-100 font-medium"><SymbolLink symbol={p.symbol} /></div>
                           <div className="text-[10px] uppercase text-zinc-500">{p.pool} · {p.side}</div>
                         </div>
                         <div className="text-right">
@@ -371,7 +372,7 @@ export default function PortfolioPage() {
                 return (
                   <tr key={p.id} className="border-b border-zinc-900 align-top">
                     <td className="px-3 py-2">
-                      <div className="text-zinc-100 font-medium">{p.symbol}</div>
+                      <div className="text-zinc-100 font-medium"><SymbolLink symbol={p.symbol} /></div>
                       <div className="text-[9px] text-zinc-600 uppercase">{p.side}</div>
                     </td>
                     <td className="px-3 py-2 text-[10px] uppercase text-zinc-500">{p.pool}</td>
