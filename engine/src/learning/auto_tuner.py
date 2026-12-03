@@ -35,8 +35,21 @@ async def run_auto_tuner() -> dict:
     db = get_db()
     now = datetime.now(timezone.utc)
 
+    # Modo de aplicación. Desde 2026-12-03 el default es SOLO SUGERIR: los ajustes se calculan en
+    # muestra (72 h, sin holdout) y aplicarlos cada 6 h cambia el instrumento sin validación, lo que
+    # hace incomparables los resultados antes/después. Para volver a aplicar: config
+    # learning.auto_tuner = {"apply": true}. Toda sugerencia queda en alerts (categoría learning).
+    try:
+        from src.core.config import DBConfig
+        _cfg = DBConfig(db)
+        await _cfg.refresh()
+        apply_mode = bool((_cfg.get("learning.auto_tuner", {}) or {}).get("apply", False))
+    except Exception:
+        apply_mode = False
+
     summary = {
         "ran_at": now.isoformat(),
+        "apply_mode": apply_mode,
         "analyzed": False,
         "adjustments_computed": 0,
         "adjustments_applied": 0,
@@ -58,7 +71,7 @@ async def run_auto_tuner() -> dict:
     try:
         from .trade_analyzer import compute_strategy_stats, auto_adjust_config
         scalper_stats = await compute_strategy_stats(db, pool="scalper", window_hours=72)
-        if scalper_stats.get("strategies"):
+        if scalper_stats.get("strategies") and apply_mode:
             changes = await auto_adjust_config(db, scalper_stats, pool="scalper")
             summary["scalper_stats"] = {
                 s: {"win_rate": d["win_rate"], "trades": d["total_trades"]}
@@ -117,7 +130,7 @@ async def run_auto_tuner() -> dict:
     suggested = []
 
     for adj in adjustments:
-        if adj.confidence == "high" and len(applied) < MAX_AUTO_ADJUSTMENTS:
+        if apply_mode and adj.confidence == "high" and len(applied) < MAX_AUTO_ADJUSTMENTS:
             # Auto-apply
             success = await _apply_adjustment(db, adj)
             if success:
@@ -133,6 +146,14 @@ async def run_auto_tuner() -> dict:
 
     summary["adjustments_applied"] = len(applied)
     summary["adjustments_suggested"] = len(suggested)
+    if suggested and not apply_mode:
+        await db.insert("alerts", {
+            "level": "info", "category": "learning",
+            "title": f"[auto-tuner] {len(suggested)} sugerencia{'s' if len(suggested) > 1 else ''} (no aplicadas: modo sugerencia)",
+            "message": " · ".join(f"{a.param}: {a.current_value} → {a.new_value} ({a.reason})" for a in suggested[:5]),
+            "metadata": {"suggested": [{"param": a.param, "key": a.config_key, "from": a.current_value, "to": a.new_value,
+                                        "confidence": a.confidence, "reason": a.reason} for a in suggested]},
+        })
 
     # 4. Register in audit log
     await _save_tuning_report(db, report, applied, suggested, now)

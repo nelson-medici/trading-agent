@@ -25,6 +25,10 @@ async def _run():
     import structlog
     log = structlog.get_logger()
 
+    from src.core.single_instance import acquire
+    if not acquire():
+        log.error("engine_abort_duplicate_instance", hint="hay otro engine corriendo; cerralo antes de arrancar este")
+        return
     log.info("engine_starting", env=get_env().env)
     db = get_db()
     cfg = DBConfig(db)
