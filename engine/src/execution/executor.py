@@ -129,8 +129,21 @@ async def execute_sell(position: dict, exit_price: float, exit_reason: str,
     mode = current_mode(ac)
     size = float(position["size_units"])
 
+    # Una posición abierta por el simulador interno (orden paper_…) se cierra en el simulador,
+    # aunque el broker de ese mercado haya cambiado después: el broker real no la tiene.
+    born_paper = False
+    if not is_paper(ac):
+        try:
+            last = await get_db().select("orders", ["broker_order_id"], {"symbol": symbol, "pool": pool_name, "side": "BUY"},
+                                         order_by="-submitted_at", limit=1)
+            born_paper = bool(last) and str(last[0].get("broker_order_id") or "").startswith("paper_")
+        except Exception as e:
+            log.warning("sell_origin_lookup_failed", symbol=symbol, error=str(e))
+
     try:
-        if is_paper(ac):
+        if is_paper(ac) or born_paper:
+            if born_paper:
+                mode = "paper (posición nacida en simulador)"
             fill_result = {
                 "broker_id": f"paper_{uuid.uuid4().hex[:12]}", "state": "FILLED",
                 "filled_units": size, "avg_fill_price": exit_price, "commission": size * exit_price * 0.001,
