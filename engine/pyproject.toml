@@ -15,6 +15,7 @@ httpx = "^0.27"
 pandas = "^2.2"
 numpy = "^1.26"
 ta = "^0.11.0"
+scikit-learn = "^1.5"
 # Exchange
 ccxt = "^4.3"
 # Equities data (Yahoo Finance)
