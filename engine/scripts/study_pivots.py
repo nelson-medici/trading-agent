@@ -101,6 +101,40 @@ def labels(df: pd.DataFrame) -> pd.DataFrame:
     return L
 
 
+def walk_forward_purged(X: pd.DataFrame, y: pd.Series, n_splits: int = 5, embargo_pct: float = 0.02) -> dict:
+    """Walk-forward con purged cross-validation (elimina filtración temporal)."""
+    from purgedcv import PurgedWalkForwardCV
+    from sklearn.model_selection import cross_val_predict
+
+    mask = X.notna().all(axis=1) & y.notna()
+    Xm, ym = X[mask], y[mask]
+    if len(Xm) < 500 or ym.nunique() < 2:
+        return {"purged_auc_mean": np.nan, "purged_n_splits": 0, "purged_pbo": np.nan}
+
+    cv = PurgedWalkForwardCV(n_splits=n_splits, embargo_pct=embargo_pct)
+    clf = HistGradientBoostingClassifier(max_depth=3, learning_rate=0.05, max_iter=200, l2_regularization=2.0, min_samples_leaf=40)
+
+    aucs = []
+    probs = np.full(len(Xm), np.nan)
+    for train_idx, test_idx in cv.split(Xm):
+        Xtr, ytr = Xm.iloc[train_idx], ym.iloc[train_idx]
+        Xte, yte = Xm.iloc[test_idx], ym.iloc[test_idx]
+        if ytr.nunique() < 2 or yte.nunique() < 2:
+            continue
+        clf.fit(Xtr, ytr)
+        p = clf.predict_proba(Xte)[:, 1]
+        probs[test_idx] = p
+        aucs.append(float(roc_auc_score(yte, p)))
+
+    return {
+        "purged_auc_mean": float(np.mean(aucs)) if aucs else np.nan,
+        "purged_auc_std": float(np.std(aucs)) if aucs else np.nan,
+        "purged_n_splits": len(aucs),
+        "purged_aucs": aucs,
+        "purged_probs": pd.Series(probs, index=Xm.index),
+    }
+
+
 def walk_forward(X: pd.DataFrame, y: pd.Series, years: pd.Series, group: pd.Series) -> dict:
     res, probs = [], pd.Series(np.nan, index=X.index)
     for yr in sorted(years.unique()):
@@ -165,6 +199,7 @@ def main():
     ap.add_argument("--symbols", default="BTC-USD,ETH-USD,SOL-USD,XRP-USD,DOGE-USD,BNB-USD")
     ap.add_argument("--group", default="crypto", help="etiqueta del grupo para el reporte")
     ap.add_argument("--out", default="")
+    ap.add_argument("--purged", action="store_true", help="Usar purged walk-forward CV además del anual")
     a = ap.parse_args()
     frames, feat_cols = [], None
     for sym in a.symbols.split(","):
@@ -190,8 +225,16 @@ def main():
         probs = r.pop("probs")
         if name.startswith("A_low") or name.startswith("B_low"):
             r["lead_vs_ema"] = lead_vs_ema(all_, probs.to_numpy())
+        # Purged cross-validation: valida que el AUC no sea overfitting
+        if a.purged:
+            pcv = walk_forward_purged(X, all_[ycol])
+            r["purged_cv"] = {k: v for k, v in pcv.items() if k != "purged_probs"}
+            print(f"\n== {name}: AUC anual {r['auc_mean']:.3f} · PURGED AUC {pcv['purged_auc_mean']:.3f} ± {pcv.get('purged_auc_std', 0):.3f} ({pcv['purged_n_splits']} splits)")
+            if abs(r['auc_mean'] - pcv['purged_auc_mean']) > 0.05:
+                print(f"   ⚠️  DIFERENCIA {r['auc_mean'] - pcv['purged_auc_mean']:+.3f} entre anual y purged — posible overfitting")
+        else:
+            print(f"\n== {name}: AUC medio {r['auc_mean']:.3f} · años con AUC>0.65: {r['years_above_065']}/{r['years']}")
         out[name] = r
-        print(f"\n== {name}: AUC medio {r['auc_mean']:.3f} · años con AUC>0.65: {r['years_above_065']}/{r['years']}")
         for yrow in r["by_year"]:
             print(f"   {yrow['year']}: AUC {yrow['auc']:.3f}  base {yrow['base_rate']:.2f}  prec@top10 {yrow['precision_top10']:.2f}  lift {yrow['lift_top10']:.2f}")
         if "lead_vs_ema" in r:

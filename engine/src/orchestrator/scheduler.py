@@ -104,6 +104,10 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_auto_tuner, CronTrigger(hour="*/6", minute=30), id="auto_tuner",
                       max_instances=1, coalesce=True)
 
+    # Fear & Greed cada 4h (y al arrancar)
+    scheduler.add_job(jobs.fetch_fear_greed, CronTrigger(hour="*/4", minute=35), id="fear_greed",
+                      max_instances=1, coalesce=True, misfire_grace_time=3600)
+
     # Rollovers y reports
     # Pronóstico de horizonte (7/30/90/365 d) una vez por día, tras el cierre diario UTC
     scheduler.add_job(jobs.run_horizon_forecast, CronTrigger(hour=0, minute=40), id="horizon_forecast",
@@ -138,6 +142,7 @@ async def run_startup_jobs() -> None:
         await jobs.snapshot_equity()
         await jobs.watch_positions()
         await jobs.run_horizon_forecast()    # idempotente por día; así el primer arranque ya registra
+        await jobs.fetch_fear_greed()       # contexto de mercado al arrancar
         log.info("startup_jobs_done")
     except Exception as e:
         log.error("startup_jobs_failed", error=str(e), exc_info=True)

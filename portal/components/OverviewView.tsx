@@ -165,12 +165,12 @@ export default function OverviewView() {
   const [radarSignals, setRadarSignals] = useState<RadarSignal[]>([]);
   const [poolRows, setPoolRows] = useState<PoolRow[]>([]);
 
-  const [marketPulse, setMarketPulse] = useState<{ fg: number; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
+  const [marketPulse, setMarketPulse] = useState<{ fg: number; fear: number; greed: number; fgLabel: string; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
 
   useEffect(() => {
     async function load() {
       const since30 = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
-      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes, radarRes, snapRes, trades30Res, poolCfgRes] = await Promise.all([
+      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes, radarRes, snapRes, trades30Res, poolCfgRes, fgRes] = await Promise.all([
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
@@ -185,6 +185,7 @@ export default function OverviewView() {
         supabase.from("equity_snapshots").select("pool, total_equity_usd, cash_usd, positions_value_usd, drawdown_from_hwm_pct, ts").order("ts", { ascending: false }).limit(60),
         supabase.from("trades").select("pool, pnl_usd, exit_at").gte("exit_at", since30).limit(2000),
         supabase.from("config").select("key, value").in("key", ["pools.core", "pools.tactical", "pools.equities", "scalper.auto_start", "strategies.equities_intraday"]),
+        supabase.from("market_context").select("indicator, data, created_at").eq("indicator", "fear_greed").order("created_at", { ascending: false }).limit(1),
       ]);
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
@@ -271,8 +272,24 @@ export default function OverviewView() {
       if (marketRes.data && marketRes.data.length > 0) {
         const btc = (marketRes.data as any[]).find((r: any) => r.symbol === "BTC/USDT");
         const eth = (marketRes.data as any[]).find((r: any) => r.symbol === "ETH/USDT");
+        // Escala dual Fear/Greed desde market_context (preferido) o features (fallback)
+        let fear = 0, greed = 0, fgLabel = "Neutral", fgClassic = 50;
+        const fgEntry = fgRes?.data?.[0]?.data as any;
+        if (fgEntry) {
+          fear = fgEntry.fear ?? 0;
+          greed = fgEntry.greed ?? 0;
+          fgLabel = fgEntry.label ?? "Neutral";
+          fgClassic = fgEntry.classic_value ?? 50;
+        } else if (btc) {
+          fgClassic = Number(btc.fear_greed ?? 50);
+          if (fgClassic <= 50) { fear = 100 - (fgClassic * 2); greed = 0; }
+          else { fear = 0; greed = (fgClassic - 50) * 2; }
+          fgLabel = fear >= 80 ? "Miedo extremo" : fear >= 50 ? "Miedo" : fear > 0 ? "Cautela" :
+                    greed >= 80 ? "Codicia extrema" : greed >= 50 ? "Codicia" : greed > 0 ? "Optimismo" : "Neutral";
+        }
         if (btc) setMarketPulse({
-          fg: Number(btc.fear_greed ?? 50),
+          fg: fgClassic,
+          fear, greed, fgLabel,
           regime: btc.regime ?? "neutral",
           btc_rsi: Number(btc.rsi ?? 50),
           eth_rsi: Number(eth?.rsi ?? 50),
@@ -337,29 +354,43 @@ export default function OverviewView() {
           marketPulse.regime === "risk_on" ? "border-emerald-900/50 bg-emerald-950/10" :
           "border-zinc-800 bg-zinc-950"
         }`}>
-          {/* Fear & Greed gauge */}
-          <div className="flex items-center gap-2">
-            <div className={`text-2xl font-light tabular-nums ${
-              marketPulse.fg <= 20 ? "text-red-400" :
-              marketPulse.fg <= 40 ? "text-amber-400" :
-              marketPulse.fg <= 60 ? "text-zinc-300" :
-              marketPulse.fg <= 80 ? "text-emerald-400" :
-              "text-emerald-300"
-            }`}>{marketPulse.fg}</div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-zinc-500">Fear & Greed</div>
+          {/* Fear & Greed — escala dual */}
+          <div className="flex items-center gap-2 min-w-[140px]">
+            <div className="flex flex-col items-center gap-0.5">
+              {marketPulse.fear > 0 ? (
+                <div className={`text-2xl font-light tabular-nums ${
+                  marketPulse.fear >= 80 ? "text-red-400" :
+                  marketPulse.fear >= 50 ? "text-red-400/80" :
+                  "text-amber-400"
+                }`}>{marketPulse.fear}</div>
+              ) : marketPulse.greed > 0 ? (
+                <div className={`text-2xl font-light tabular-nums ${
+                  marketPulse.greed >= 80 ? "text-emerald-300" :
+                  marketPulse.greed >= 50 ? "text-emerald-400" :
+                  "text-emerald-400/80"
+                }`}>{marketPulse.greed}</div>
+              ) : (
+                <div className="text-2xl font-light tabular-nums text-zinc-500">0</div>
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500">Sentimiento</div>
               <div className={`text-[11px] font-medium ${
-                marketPulse.fg <= 20 ? "text-red-400" :
-                marketPulse.fg <= 40 ? "text-amber-400" :
-                marketPulse.fg <= 60 ? "text-zinc-400" :
-                "text-emerald-400"
-              }`}>
-                {marketPulse.fg <= 10 ? "Pánico" :
-                 marketPulse.fg <= 25 ? "Miedo extremo" :
-                 marketPulse.fg <= 40 ? "Miedo" :
-                 marketPulse.fg <= 60 ? "Neutral" :
-                 marketPulse.fg <= 75 ? "Codicia" :
-                 "Codicia extrema"}
+                marketPulse.fear >= 80 ? "text-red-400" :
+                marketPulse.fear >= 50 ? "text-red-400/80" :
+                marketPulse.fear > 0 ? "text-amber-400" :
+                marketPulse.greed >= 50 ? "text-emerald-400" :
+                marketPulse.greed > 0 ? "text-emerald-400/80" :
+                "text-zinc-500"
+              }`}>{marketPulse.fgLabel}</div>
+              {/* Barra dual */}
+              <div className="flex gap-0.5 h-1 w-20">
+                <div className="bg-red-500/30 flex-1 rounded-l overflow-hidden">
+                  <div className="h-full bg-red-500 rounded-l" style={{ width: `${marketPulse.fear}%` }} />
+                </div>
+                <div className="bg-emerald-500/30 flex-1 rounded-r overflow-hidden flex justify-end">
+                  <div className="h-full bg-emerald-500 rounded-r" style={{ width: `${marketPulse.greed}%` }} />
+                </div>
               </div>
             </div>
           </div>

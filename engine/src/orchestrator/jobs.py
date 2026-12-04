@@ -1208,6 +1208,31 @@ async def run_auto_tuner() -> None:
 
 
 # ============================================================
+# FEAR & GREED — CONTEXTO DE MERCADO
+# ============================================================
+
+async def fetch_fear_greed() -> None:
+    """Cada 4h. Obtiene Fear & Greed Index, lo transforma a escala dual y lo guarda."""
+    try:
+        from src.data.fear_greed import fetch_fear_greed as _fetch
+        from src.core.db import get_db
+
+        result = await _fetch()
+        if result is None:
+            return
+
+        db = get_db()
+        await db.insert("market_context", {
+            "indicator": "fear_greed",
+            "data": result.to_dict(),
+        })
+        runtime_set("market", "fear_greed", result.to_dict())
+        log.info("fear_greed_saved", fear=result.fear, greed=result.greed, label=result.label)
+    except Exception as e:
+        log.error("fear_greed_failed", error=str(e), exc_info=True)
+
+
+# ============================================================
 # ROLLOVER / BACKUP / REPORTS
 # ============================================================
 
