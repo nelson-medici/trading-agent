@@ -72,7 +72,7 @@ export default function SystemBanner() {
         key: "ingest-stale",
         level: "danger",
         title: binanceAt ? `Sin velas de Binance hace ${ago(ingestAge)}` : `Sin velas de Binance desde el arranque (${ago(ingestAge)})`,
-        detail: "El engine no está recibiendo datos de mercado (la última ingesta con filas es de esa hora). Revisá los logs del engine.",
+        detail: binanceAt ? "El engine no recibe datos de mercado desde esa hora. Revisá los logs del engine." : "El engine arrancó y todavía no logró ingerir ninguna vela. Revisá los logs del engine.",
       });
     }
 
