@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
+import SystemBanner from "@/components/SystemBanner";
 import { Activity, Wallet, Brain, Settings as SettingsIcon, Terminal, LogOut, User, Bell, AlertTriangle, AlertOctagon, Info, Menu, X, FlaskConical, HeartPulse, LineChart } from "lucide-react";
 
 type View = "overview" | "portfolio" | "mercado" | "evidence" | "sistema"
@@ -464,6 +465,8 @@ export default function Shell({ current, children }: { current: View; children: 
           </>
         )}
       </header>
+
+      <SystemBanner />
 
       <div className="px-4 pt-3 md:pt-4 pb-2 md:pb-3">
         <div className="flex items-baseline gap-3 flex-wrap">

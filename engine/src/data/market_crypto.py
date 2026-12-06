@@ -29,9 +29,10 @@ class CryptoMarketData:
             self.exchange = ccxt.binance(opts)
             self.exchange.set_sandbox_mode(True)
         else:
-            if env.binance_api_key:
-                opts["apiKey"] = env.binance_api_key
-                opts["secret"] = env.binance_api_secret
+            # Market data (OHLCV, ticker, order book) is public on Binance: no API key.
+            # Attaching the IP-restricted production key made all data fetches fail with
+            # -2015 whenever the ISP rotated the IP (engine blind 2026-12-04 14:58 UTC → 12-06).
+            # Keys belong only to the broker/execution layer.
             self.exchange = ccxt.binance(opts)
 
     async def _ensure_time_sync(self) -> None:

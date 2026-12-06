@@ -28,13 +28,60 @@ def runtime_set(section: str, key: str, value) -> None:
     RUNTIME.setdefault(section, {})[key] = value
 
 
+_IP_STATE: dict = {"ip": None, "since": None, "checked_at": None}
+_IP_CHECK_EVERY_S = 300  # 5 min
+
+
+async def _track_public_ip(db) -> str | None:
+    """Registra la IP pública de salida cada 5 min y alerta UNA vez por cambio.
+
+    Permite medir cuánto dura cada IP del ISP (heartbeats.metrics->>'public_ip').
+    """
+    import aiohttp
+    now = datetime.now(timezone.utc)
+    last = _IP_STATE["checked_at"]
+    if last is not None and (now - last).total_seconds() < _IP_CHECK_EVERY_S:
+        return _IP_STATE["ip"]
+    _IP_STATE["checked_at"] = now
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.ipify.org",
+                                   timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                ip = (await resp.text()).strip()
+    except Exception as e:
+        log.warning("public_ip_check_failed", error=str(e))
+        return _IP_STATE["ip"]
+
+    prev, since = _IP_STATE["ip"], _IP_STATE["since"]
+    if ip != prev:
+        _IP_STATE["ip"], _IP_STATE["since"] = ip, now
+        if prev is not None:
+            lasted_h = round((now - since).total_seconds() / 3600, 2) if since else None
+            log.warning("public_ip_changed", previous_ip=prev, current_ip=ip, lasted_hours=lasted_h)
+            try:
+                await db.insert("alerts", {
+                    "level": "warning",
+                    "category": "system",
+                    "title": "IP pública cambió",
+                    "message": f"{prev} → {ip} (duró ~{lasted_h} h desde el arranque o el último cambio). "
+                               "Si operás con la key de Binance, actualizá la IP autorizada.",
+                    "metadata": {"previous_ip": prev, "current_ip": ip, "lasted_hours": lasted_h},
+                })
+            except Exception:
+                pass
+        else:
+            log.info("public_ip_initial", current_ip=ip)
+    return ip
+
+
 async def heartbeat() -> None:
     from src.core.db import get_db
     db = get_db()
+    ip = await _track_public_ip(db)
     await db.insert("heartbeats", {
         "service": "engine",
         "status": "healthy",
-        "metrics": RUNTIME,
+        "metrics": {**RUNTIME, "public_ip": ip},
     })
 
 
