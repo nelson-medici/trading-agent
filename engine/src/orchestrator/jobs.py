@@ -60,13 +60,16 @@ async def _track_public_ip(db) -> str | None:
         _IP_STATE["seeded"] = True
         try:
             rows = await db.select("heartbeats", ["metrics"], {"service": "engine"},
-                                   order_by="-reported_at", limit=1)
-            last_ip = (rows[0].get("metrics") or {}).get("public_ip") if rows else None
+                                   order_by="-reported_at", limit=60)
+            last_ip = next(((r.get("metrics") or {}).get("public_ip") for r in rows
+                            if (r.get("metrics") or {}).get("public_ip")), None)
             if last_ip:
                 _IP_STATE["ip"] = last_ip
         except Exception:
             pass
     prev, since = _IP_STATE["ip"], _IP_STATE["since"]
+    if ip == prev and since is None:
+        _IP_STATE["since"] = now  # sembrada desde heartbeats: empezamos a medir desde ahora
     if ip != prev:
         _IP_STATE["ip"], _IP_STATE["since"] = ip, now
         if prev is not None:
@@ -77,7 +80,8 @@ async def _track_public_ip(db) -> str | None:
                     "level": "warn",
                     "category": "system",
                     "title": "IP pública cambió",
-                    "message": f"{prev} → {ip} (duró ~{lasted_h} h desde el arranque o el último cambio). "
+                    "message": f"{prev} → {ip} " + (f"(duró al menos {lasted_h} h). " if lasted_h is not None
+                                                     else "(cambió con el engine apagado). ") +
                                "Si operás con la key de Binance, actualizá la IP autorizada.",
                     "metadata": {"previous_ip": prev, "current_ip": ip, "lasted_hours": lasted_h},
                 })

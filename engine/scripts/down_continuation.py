@@ -67,6 +67,7 @@ rows = [summ(T, "base: short todos los días"),
         summ(T[T.z<=-2.5], "A: z<=-2.5 cualquier régimen"),
         summ(T[(T.z<=-2.5)&T.bear], "B: z<=-2.5 y EMA20<EMA50")]
 def dedup(x):
+    if x.empty: return x
     keep=[]
     for sym, g in x.sort_values("date").groupby("sym"):
         last=None

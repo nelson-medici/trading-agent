@@ -63,13 +63,15 @@ export default function SystemBanner() {
     }
 
     // 2. Ingesta de Binance detenida
-    const binanceAt = (hbRes.data?.metrics as any)?.ingest?.binance?.at as string | undefined;
-    const ingestAge = minutesSince(binanceAt);
+    // Si el engine arrancó ya ciego no hay ingest.binance: medir desde el arranque.
+    const metrics = (hbRes.data?.metrics as any) ?? {};
+    const binanceAt = metrics?.ingest?.binance?.at as string | undefined;
+    const ingestAge = minutesSince(binanceAt ?? metrics?.started_at);
     if (ingestAge != null && ingestAge > INGEST_STALE_MIN) {
       found.push({
         key: "ingest-stale",
         level: "danger",
-        title: `Sin velas de Binance hace ${ago(ingestAge)}`,
+        title: binanceAt ? `Sin velas de Binance hace ${ago(ingestAge)}` : `Sin velas de Binance desde el arranque (${ago(ingestAge)})`,
         detail: "El engine no está recibiendo datos de mercado (la última ingesta con filas es de esa hora). Revisá los logs del engine.",
       });
     }
