@@ -47,20 +47,34 @@ async def _track_public_ip(db) -> str | None:
         async with aiohttp.ClientSession() as session:
             async with session.get("https://api.ipify.org",
                                    timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"ipify status {resp.status}")
                 ip = (await resp.text()).strip()
+        import ipaddress
+        ipaddress.ip_address(ip)  # ValueError si no es una IP (página de error, HTML)
     except Exception as e:
         log.warning("public_ip_check_failed", error=str(e))
         return _IP_STATE["ip"]
 
+    if _IP_STATE["ip"] is None and not _IP_STATE.get("seeded"):
+        _IP_STATE["seeded"] = True
+        try:
+            rows = await db.select("heartbeats", ["metrics"], {"service": "engine"},
+                                   order_by="-reported_at", limit=1)
+            last_ip = (rows[0].get("metrics") or {}).get("public_ip") if rows else None
+            if last_ip:
+                _IP_STATE["ip"] = last_ip
+        except Exception:
+            pass
     prev, since = _IP_STATE["ip"], _IP_STATE["since"]
     if ip != prev:
         _IP_STATE["ip"], _IP_STATE["since"] = ip, now
         if prev is not None:
-            lasted_h = round((now - since).total_seconds() / 3600, 2) if since else None
+            lasted_h = round((now - since).total_seconds() / 3600, 2) if since else None  # None: cambió con el engine apagado
             log.warning("public_ip_changed", previous_ip=prev, current_ip=ip, lasted_hours=lasted_h)
             try:
                 await db.insert("alerts", {
-                    "level": "warning",
+                    "level": "warn",
                     "category": "system",
                     "title": "IP pública cambió",
                     "message": f"{prev} → {ip} (duró ~{lasted_h} h desde el arranque o el último cambio). "
@@ -132,7 +146,10 @@ async def ingest_market_data() -> None:
             for tf in timeframes_crypto:
                 total += await md.ingest_universe(sorted(crypto_symbols), timeframe=tf, limit=500)
             log.info("crypto_ingested", total=total, symbols=len(crypto_symbols), timeframes=list(timeframes_crypto))
-            runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
+            if total > 0:
+                runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
+            else:
+                log.error("crypto_ingest_empty", symbols=len(crypto_symbols))
             RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
         finally:
             await md.close()

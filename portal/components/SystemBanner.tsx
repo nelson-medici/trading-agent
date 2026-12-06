@@ -43,7 +43,7 @@ export default function SystemBanner() {
       supabase.from("positions").select("symbol, last_updated").order("last_updated", { ascending: true }).limit(50),
       supabase.from("heartbeats").select("metrics").eq("service", "engine").order("reported_at", { ascending: false }).limit(1).maybeSingle(),
       supabase.from("alerts").select("title, level, message, created_at")
-        .eq("category", "system").eq("acknowledged", false).in("level", ["critical", "warning"])
+        .eq("category", "system").eq("acknowledged", false).in("level", ["critical", "warn"])
         .order("created_at", { ascending: false }).limit(200),
     ]);
 
@@ -70,7 +70,7 @@ export default function SystemBanner() {
         key: "ingest-stale",
         level: "danger",
         title: `Sin velas de Binance hace ${ago(ingestAge)}`,
-        detail: "El engine no está recibiendo datos de mercado. Revisá los logs (error -2015 = API key / IP).",
+        detail: "El engine no está recibiendo datos de mercado (la última ingesta con filas es de esa hora). Revisá los logs del engine.",
       });
     }
 
@@ -108,14 +108,23 @@ export default function SystemBanner() {
 
   // Título de la pestaña: visible aunque estés en otra pestaña
   useEffect(() => {
-    const base = document.title.replace(/^⚠ (\(\d+\) )?/, "");
-    document.title = visible.length ? `⚠ (${visible.length}) ${base}` : base;
-  }, [visible.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    const strip = (t: string) => t.replace(/^⚠ \(\d+\) /, "");
+    const apply = () => {
+      const base = strip(document.title);
+      const want = visible.length ? `⚠ (${visible.length}) ${base}` : base;
+      if (document.title !== want) document.title = want;
+    };
+    apply();
+    const iv = setInterval(apply, 2000); // Next puede reescribir el título al navegar
+    return () => { clearInterval(iv); document.title = strip(document.title); };
+  }, [visible.length]);
 
   async function resolve(issue: Issue) {
     if (issue.alertTitle) {
-      await supabase.from("alerts").update({ acknowledged: true })
+      const { error } = await supabase.from("alerts")
+        .update({ acknowledged: true, acknowledged_at: new Date().toISOString() })
         .eq("category", "system").eq("title", issue.alertTitle).eq("acknowledged", false);
+      if (error) { console.error("ack_failed", error); return; }
       window.dispatchEvent(new Event("alerts-changed"));
       setIssues((prev) => prev.filter((i) => i.key !== issue.key));
     } else {
