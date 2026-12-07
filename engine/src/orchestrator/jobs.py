@@ -1089,15 +1089,16 @@ async def _rebaseline_hwm(db, pool_name: str) -> Optional[float]:
 
 async def _snapshot_pool(pool_name: str) -> None:
     from src.core.db import get_db
-    from src.portfolio.savings import adjusted_hwm, flow_adjusted_daily_pnl
+    from src.portfolio.savings import adjusted_hwm, flow_adjusted_daily_pnl, fetch_all
     db = get_db()
 
     last = await db.select("equity_snapshots", filters={"pool": pool_name}, order_by="-ts", limit=1)
     prev_equity = float(last[0]["total_equity_usd"]) if last else 0.0
     hwm = float(last[0]["high_water_mark"]) if last else 0.0
 
-    cap_events = await db.select("capital_events", ["amount_usd", "event_type", "performed_at"],
-                                 filters={"pool": pool_name})
+    # Paginado: PostgREST corta en 1000 filas y Savings acumula una fila por transferencia
+    cap_events = await fetch_all(db, "capital_events", "id,amount_usd,event_type,performed_at",
+                                 eq=("pool", pool_name))
     total_deposited = sum(
         float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1)
         for e in cap_events
@@ -1118,7 +1119,7 @@ async def _snapshot_pool(pool_name: str) -> None:
         positions_value += float(p["size_units"]) * current
         unrealized += float(p.get("unrealized_pnl_usd") or 0)
 
-    trades = await db.select("trades", ["pnl_usd"], filters={"pool": pool_name})
+    trades = await fetch_all(db, "trades", "id,pnl_usd", eq=("pool", pool_name))
     realized = sum(float(t["pnl_usd"]) for t in trades)
 
     cost_basis = sum(
