@@ -25,7 +25,7 @@ interface Issue {
 
 const BINANCE_API_MGMT = { href: "https://www.binance.com/en/my/settings/api-management", label: "Abrir API Management de Binance" };
 // Alertas que se resuelven actualizando la IP autorizada de la key
-const needsBinanceLink = (title: string) => /IP|API key|Binance/i.test(title);
+const needsBinanceLink = (title: string) => /\bIP\b/.test(title) || /API key|Binance/i.test(title);
 
 function ago(min: number): string {
   if (min < 60) return `${min} min`;
