@@ -19,6 +19,11 @@ Uso (desde engine/):
     poetry run python -m src.research.book_recorder --symbols BTC/USDT ETH/USDT --out data/book
 
 Espacio: ~10 MB por símbolo por día mientras se escribe; al cambiar el día se comprime (~3 MB).
+
+E17 (2026-12-07, preregistro engine/docs/prereg-e17-microestructura-20261207.md):
+  - `_funding/`: cada 60 s, precio mark/índice, funding y open interest de futuros USDT-M (REST público).
+  - `_heartbeat.json`: estado cada 30 s; launch-engine.ps1 lo lee para lanzar el grabador si no corre y el job
+    `recorder_health` del engine avisa en `alerts` (category research) si se detiene.
 """
 from __future__ import annotations
 
@@ -36,11 +41,16 @@ import aiohttp
 
 SPOT_HOSTS = ["wss://stream.binance.com:9443", "wss://data-stream.binance.vision"]
 FUTURES_WS = "wss://fstream.binance.com/ws/!forceOrder@arr"
+FUTURES_REST = "https://fapi.binance.com"
+HEARTBEAT_FILE = "_heartbeat.json"
+FUNDING_EVERY_S = 60
+HEARTBEAT_EVERY_S = 30
 DEFAULT_SYMBOLS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT", "BNB/USDT"]
 
 BOOK_COLS = ["ts", "bid", "ask", "spread_bps", "microprice", "bid_qty1", "ask_qty1", "imb1", "imb5", "imb10", "imb20",
              "bid_usd20", "ask_usd20", "buy_qty", "sell_qty", "buy_n", "sell_n", "trade_vwap", "last_px", "book_age_ms"]
 LIQ_COLS = ["ts_ms", "symbol", "side", "price", "avg_price", "qty", "usd"]
+FUND_COLS = ["ts", "symbol", "mark_price", "index_price", "funding_rate", "next_funding_ms", "open_interest"]
 
 
 def log(msg: str) -> None:
@@ -133,6 +143,34 @@ def snapshot_row(ts: int, st: SymbolState, now: float) -> list | None:
     ]
 
 
+def funding_rows(ts: int, premium: list | dict, oi: dict, keys: list[str]) -> list[list]:
+    """Filas de `_funding` a partir de /fapi/v1/premiumIndex (lista o dict) y {símbolo: open interest}.
+    Solo los símbolos pedidos; si un símbolo no tiene premium no se escribe fila."""
+    items = premium if isinstance(premium, list) else [premium]
+    by_sym = {str(it.get("symbol", "")).upper(): it for it in items if isinstance(it, dict)}
+    rows = []
+    for k in keys:
+        it = by_sym.get(k)
+        if not it:
+            continue
+        rows.append([ts, k, it.get("markPrice"), it.get("indexPrice"), it.get("lastFundingRate"),
+                     it.get("nextFundingTime"), oi.get(k)])
+    return rows
+
+
+def heartbeat_payload(now: float, n_rows: int, n_msgs: int, n_liq: int, n_fund: int, stale: list[str]) -> dict:
+    return {"ts": round(now, 1), "iso": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
+            "rows": n_rows, "msgs": n_msgs, "liquidations": n_liq, "funding_rows": n_fund, "stale_books": stale}
+
+
+def write_heartbeat(out: Path, payload: dict) -> None:
+    """Escritura atómica (tmp + replace) para que el lector nunca vea un JSON a medias."""
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / (HEARTBEAT_FILE + ".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    tmp.replace(out / HEARTBEAT_FILE)
+
+
 class Recorder:
     def __init__(self, symbols: list[str], out: Path, spot_hosts: list[str], with_liquidations: bool = True):
         self.symbols = symbols
@@ -142,8 +180,9 @@ class Recorder:
         self.state = {s.replace("/", "").upper(): SymbolState() for s in symbols}
         self.files = {k: DailyCsv(out / k, BOOK_COLS) for k in self.state}
         self.liq_file = DailyCsv(out / "_liquidations", LIQ_COLS)
+        self.fund_file = DailyCsv(out / "_funding", FUND_COLS)
         self.stop = asyncio.Event()
-        self.n_msgs = self.n_rows = self.n_liq = 0
+        self.n_msgs = self.n_rows = self.n_liq = self.n_fund = 0
 
     # ── WebSocket spot: libro (20 niveles cada 100 ms) + operaciones agregadas ──
     async def spot_loop(self) -> None:
@@ -219,10 +258,47 @@ class Recorder:
                 attempt += 1
                 await asyncio.sleep(min(300, 5 * 2 ** min(attempt, 6)))
 
+    # ── Futuros REST: funding, mark/índice y open interest cada 60 s ──
+    async def funding_loop(self) -> None:
+        keys = list(self.state)
+        warned = False
+        async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=15)) as session:
+            while not self.stop.is_set():
+                t0 = time.time()
+                try:
+                    async with session.get(f"{FUTURES_REST}/fapi/v1/premiumIndex") as r:
+                        if r.status != 200:
+                            raise RuntimeError(f"premiumIndex HTTP {r.status}")
+                        premium = await r.json()
+                    oi = {}
+                    for k in keys:
+                        try:
+                            async with session.get(f"{FUTURES_REST}/fapi/v1/openInterest", params={"symbol": k}) as r:
+                                if r.status == 200:
+                                    oi[k] = (await r.json()).get("openInterest")
+                        except Exception:
+                            pass
+                    for row in funding_rows(int(t0), premium, oi, keys):
+                        self.fund_file.write(t0, row)
+                        self.n_fund += 1
+                    warned = False
+                except Exception as e:
+                    if not warned:
+                        log(f"funding no disponible: {type(e).__name__} {str(e)[:100]} (se reintenta)")
+                        warned = True
+                try:
+                    await asyncio.wait_for(self.stop.wait(), timeout=max(1.0, FUNDING_EVERY_S - (time.time() - t0)))
+                except asyncio.TimeoutError:
+                    pass
+
     # ── Una fila por símbolo por segundo ──
     async def sampler_loop(self) -> None:
+        try:   # heartbeat inmediato: evita que launch-engine.ps1 lance un segundo grabador en los primeros 30 s
+            write_heartbeat(self.out, heartbeat_payload(time.time(), 0, 0, 0, 0, []))
+        except Exception as e:
+            log(f"no se pudo escribir el heartbeat: {e}")
         nxt = int(time.time()) + 1
-        last_flush = last_report = time.time()
+        last_flush = last_report = last_hb = time.time()
         while not self.stop.is_set():
             await asyncio.sleep(max(0.0, nxt - time.time()))
             now = time.time()
@@ -239,7 +315,15 @@ class Recorder:
                 for f in self.files.values():
                     f.flush()
                 self.liq_file.flush()
+                self.fund_file.flush()
                 last_flush = now
+            if now - last_hb >= HEARTBEAT_EVERY_S:
+                stale_hb = [k for k, s in self.state.items() if now - s.book_ts > 5]
+                try:
+                    write_heartbeat(self.out, heartbeat_payload(now, self.n_rows, self.n_msgs, self.n_liq, self.n_fund, stale_hb))
+                except Exception as e:
+                    log(f"no se pudo escribir el heartbeat: {e}")
+                last_hb = now
             if now - last_report >= 300:
                 stale = [k for k, s in self.state.items() if now - s.book_ts > 5]
                 log(f"{self.n_rows:,} filas · {self.n_msgs:,} mensajes · {self.n_liq:,} liquidaciones" + (f" · sin libro reciente: {stale}" if stale else ""))
@@ -249,6 +333,7 @@ class Recorder:
         tasks = [asyncio.create_task(self.spot_loop()), asyncio.create_task(self.sampler_loop())]
         if self.with_liquidations:
             tasks.append(asyncio.create_task(self.liquidation_loop()))
+            tasks.append(asyncio.create_task(self.funding_loop()))
         try:
             if seconds:
                 await asyncio.wait_for(self.stop.wait(), timeout=seconds)
@@ -263,6 +348,7 @@ class Recorder:
         for f in self.files.values():
             f.close()
         self.liq_file.close()
+        self.fund_file.close()
         log(f"detenido · {self.n_rows:,} filas · {self.n_msgs:,} mensajes · {self.n_liq:,} liquidaciones · datos en {self.out.resolve()}")
 
 

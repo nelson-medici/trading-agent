@@ -86,6 +86,28 @@ if ($LASTEXITCODE -eq 0) {
     }
 }
 
+# 2c) E17: grabador de microestructura (libro, flujo, liquidaciones, funding) en su propia ventana.
+#     Se lanza solo si su heartbeat no existe o tiene más de 2 minutos (así no se duplica al reabrir el engine).
+Write-Host ""
+Write-Host "[2c/3] grabador de microestructura..." -ForegroundColor Cyan
+$hb = Join-Path $engineRoot "data\book\_heartbeat.json"
+$recorderAlive = $false
+if (Test-Path $hb) {
+    $age = (New-TimeSpan -Start (Get-Item $hb).LastWriteTime -End (Get-Date)).TotalSeconds
+    if ($age -lt 120) { $recorderAlive = $true }
+}
+if ($recorderAlive) {
+    Write-Host "  ya está grabando" -ForegroundColor DarkGray
+} else {
+    try {
+        $shell = (Get-Process -Id $PID).Path
+        Start-Process -FilePath $shell -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File",('"' + (Join-Path $PSScriptRoot "start-recorder.ps1") + '"') -WindowStyle Minimized -ErrorAction Stop
+        Write-Host "  grabador lanzado en otra ventana (minimizada)" -ForegroundColor Green
+    } catch {
+        Write-Host "  (!) no se pudo lanzar el grabador: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
 # 3) Arrancar engine
 Write-Host ""
 Write-Host "[3/3] Iniciando scheduler..." -ForegroundColor Cyan

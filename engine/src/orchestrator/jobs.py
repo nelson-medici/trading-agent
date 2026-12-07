@@ -1345,6 +1345,15 @@ async def run_candle_shadow() -> None:
         log.error("candle_shadow_failed", error=str(e), exc_info=True)
 
 
+async def run_recorder_health() -> None:
+    """Cada 30 min. E17: avisa en alerts si el grabador de libro/flujo/liquidaciones/funding está detenido."""
+    try:
+        from src.research.recorder_health import check_and_alert
+        await check_and_alert()
+    except Exception as e:
+        log.error("recorder_health_failed", error=str(e), exc_info=True)
+
+
 async def update_attention_levels() -> None:
     """Cada 15 min. Evalúa qué nivel de atención merece cada símbolo."""
     try:
