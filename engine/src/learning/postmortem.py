@@ -58,6 +58,9 @@ class PostmortemResult:
     lesson: str                  # one-line summary of what to learn
     suggested_rule: dict | None  # IF/THEN rule suggestion
 
+    # Resultado de la persistencia: "saved" | "duplicate" (violación de unicidad) | "failed"
+    save_status: str = "failed"
+
 
 async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
     """
@@ -71,7 +74,12 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
     pnl = float(trade.get("pnl_usd", 0))
     is_win = pnl > 0
     entry_reason = trade.get("entry_reason", "")
-    is_short = "short" in (entry_reason or "").lower()
+    side = trade.get("side")
+    if side:  # side explícito manda; el texto solo es fallback cuando no viene side
+        is_short = str(side).strip().upper() == "SHORT"
+    else:
+        is_short = "short" in (entry_reason or "").lower()
+    trade_id = trade.get("trade_id")
 
     opened_at = trade.get("opened_at") or trade.get("entry_at")
     closed_at = trade.get("closed_at") or trade.get("exit_at")
@@ -92,38 +100,28 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
     lookafter_end = closed_dt + 10 * tf_delta
 
     try:
-
-        rows = await db.select(
-            "ohlcv",
-            filters={"symbol": symbol, "timeframe": tf},
-            order_by="ts",
-            limit=500,
-        )
-        if not rows or len(rows) < 10:
-            # Try fetching from Binance directly for scalper trades
-            candles = await _fetch_binance_candles(symbol, tf, lookback_start, lookafter_end)
-            if candles is None or len(candles) < 10:
-                log.debug("postmortem_no_candles", symbol=symbol)
-                return None
-            df = candles
+        df = None
+        if str(symbol).endswith("/USDT"):
+            # Misma fuente que la tabla ohlcv (Binance): ir directo y no leer ohlcv (egress)
+            df = await _fetch_binance_candles(symbol, tf, lookback_start, lookafter_end)
         else:
-            df = pd.DataFrame(rows)
-            df["ts"] = pd.to_datetime(df["ts"], utc=True)
-            for c in ("open", "high", "low", "close", "volume"):
-                if c in df.columns:
-                    df[c] = pd.to_numeric(df[c])
-            df = df.sort_values("ts").reset_index(drop=True)
-            # Filter to our window
-            df = df[(df["ts"] >= lookback_start) & (df["ts"] <= lookafter_end)].reset_index(drop=True)
-            if len(df) < 10:
-                # ohlcv no cubre la ventana: caer a Binance como cuando no hay filas
-                log.debug("postmortem_window_small", symbol=symbol, rows=len(df))
-                candles = await _fetch_binance_candles(symbol, tf, lookback_start, lookafter_end)
-                if candles is None or len(candles) < 10:
-                    log.debug("postmortem_no_candles", symbol=symbol)
-                    return None
-                df = candles
-
+            rows = await db.select(
+                "ohlcv",
+                filters={"symbol": symbol, "timeframe": tf},
+                order_by="-ts",  # las más recientes; ascendente traía las 500 más viejas
+                limit=500,
+            )
+            if rows:
+                odf = pd.DataFrame(rows)
+                odf["ts"] = pd.to_datetime(odf["ts"], utc=True)
+                for c in ("open", "high", "low", "close", "volume"):
+                    if c in odf.columns:
+                        odf[c] = pd.to_numeric(odf[c])
+                odf = odf.sort_values("ts")
+                df = odf[(odf["ts"] >= lookback_start) & (odf["ts"] <= lookafter_end)].reset_index(drop=True)
+        if df is None or len(df) < 10:
+            log.debug("postmortem_no_candles", symbol=symbol)
+            return None
     except Exception as e:
         log.warning("postmortem_fetch_fail", symbol=symbol, error=str(e))
         return None
@@ -168,7 +166,7 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
         max_favorable = optimal_exit
 
     # Calculate potential PnL with optimal entry
-    size = float(trade.get("size_units", 0))
+    size = float(trade.get("size_units") or 0)
     if size <= 0:
         # Estimate size from capital
         capital = 80.0  # default
@@ -240,8 +238,7 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
     )
 
     # Save to DB
-    try:
-        await db.insert("trade_postmortems", {
+    row = {
             "symbol": symbol,
             "pool": pool,
             "is_win": is_win,
@@ -262,9 +259,20 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
             "lesson": lesson,
             "suggested_rule": suggested_rule,
             "ts": datetime.now(timezone.utc).isoformat(),
-        })
+    }
+    if trade_id:
+        row["trade_id"] = str(trade_id)
+    try:
+        await db.insert("trade_postmortems", row)
+        result.save_status = "saved"
     except Exception as e:
+        if _is_unique_violation(e):
+            result.save_status = "duplicate"
+            log.info("postmortem_duplicate", symbol=symbol, trade_id=trade_id)
+            return result
+        result.save_status = "failed"
         log.warning("postmortem_save_fail", error=str(e))
+        return result
 
     log.info("postmortem_complete",
              symbol=symbol, win=is_win,
@@ -276,6 +284,11 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
              lesson=lesson[:80])
 
     return result
+
+
+def _is_unique_violation(e: Exception) -> bool:
+    msg = f"{getattr(e, 'code', '')} {e}".lower()
+    return "23505" in msg or "duplicate key" in msg or "unique constraint" in msg or "already exists" in msg
 
 
 def _analyze_signals_at_point(df: pd.DataFrame, idx: int) -> list[dict]:
@@ -538,7 +551,8 @@ async def _fetch_binance_candles(symbol: str, tf: str,
                f"symbol={binance_sym}&interval={tf}"
                f"&startTime={start_ms}&endTime={end_ms}&limit=500")
 
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
                     return None

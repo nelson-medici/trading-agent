@@ -32,16 +32,21 @@ class DynamicRule:
     active: bool
 
 
-async def generate_rules(db, pool: str = "scalper", window_hours: int = 168) -> list[DynamicRule]:
+async def generate_rules(db, pool: str = "scalper", window_hours: int = 168,
+                         apply: bool = False) -> list[DynamicRule]:
     """
     Analyze postmortems and generate/update dynamic rules.
     Runs every 6h as part of the auto-tuner cycle.
+    Solo lee postmortems del pool pedido (scalper por defecto: escribe scalper.config).
+    apply=False (modo sugerencia): calcula y loguea, pero NO escribe config, NO deja reglas activas
+    ni inserta la alerta. Solo con apply=True (auto_tuner en apply_mode) se persiste.
     """
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).isoformat()
 
     # Fetch postmortems
     try:
         postmortems = await db.select("trade_postmortems",
+                                       filters={"pool": pool},
                                        order_by="-ts", limit=200)
     except Exception:
         postmortems = []
@@ -163,10 +168,15 @@ async def generate_rules(db, pool: str = "scalper", window_hours: int = 168) -> 
     # ── Backtest rules against trade history ──
     rules = await _backtest_rules(db, rules, pool)
 
-    # ── Save rules to DB ──
-    await _save_rules(db, rules, pool)
-
     active_count = sum(1 for r in rules if r.active)
+    if apply:
+        await _save_rules(db, rules, pool)
+    else:
+        for r in rules:
+            r.active = False  # sugerencia: nada queda activo
+        log.info("dynamic_rules_suggest_only", pool=pool, total=len(rules), would_be_active=active_count,
+                 rules=[r.rule_id for r in rules])
+        active_count = 0
     log.info("dynamic_rules_generated",
              pool=pool, total=len(rules), active=active_count,
              types=[r.rule_type for r in rules if r.active])

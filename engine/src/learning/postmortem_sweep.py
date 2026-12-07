@@ -1,6 +1,9 @@
 """
-Barrido de postmortems: genera el postmortem de TODA operación cerrada (todas las verticales)
-que todavía no lo tenga. Idempotente: deduplica por (symbol, pool, entry, exit).
+Barrido de postmortems: genera el postmortem de TODA operación cerrada (todas las verticales,
+incluido el scalper) que todavía no lo tenga. Es la ÚNICA vía de generación de postmortems.
+
+Idempotente: deduplica por trade_id (columna única en trade_postmortems, migración 020).
+Fallos persistentes: un trade que falla MAX_ATTEMPTS veces se omite hasta reiniciar el proceso.
 """
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -15,7 +18,12 @@ log = structlog.get_logger()
 _TIMEFRAMES = [("1m", 1), ("5m", 5), ("15m", 15), ("1h", 60), ("4h", 240), ("1d", 1440)]
 _MAX_CANDLES = 480
 _PRE, _POST = 30, 10
-_FETCH_LIMIT = 5000
+PAGE_SIZE = 1000  # PostgREST corta en 1000 filas
+MAX_ATTEMPTS = 3
+_TRADE_COLS = "id,symbol,side,size_units,entry_price,exit_price,pnl_usd,entry_at,exit_at,pool,strategy_name"
+
+# trade_id -> nº de fallos (memoria del proceso; se pierde al reiniciar a propósito)
+_FAILED: dict[str, int] = {}
 
 
 def pick_timeframe(opened_at, closed_at) -> str:
@@ -27,14 +35,32 @@ def pick_timeframe(opened_at, closed_at) -> str:
     return "1d"
 
 
-def _key(symbol, pool, entry, exit_):
-    return (symbol, pool, round(float(entry or 0), 8), round(float(exit_ or 0), 8))
+async def _fetch_all(db, table: str, columns: str, *, order: str = "id",
+                     gte: tuple | None = None, not_null: str | None = None) -> list[dict]:
+    """Lee TODAS las filas paginando de a 1000 (mismo comportamiento que portfolio.savings.fetch_all,
+    con filtro opcional not-null para no traer filas históricas sin trade_id)."""
+    out: list[dict] = []
+    start = 0
+    while True:
+        q = db.client.table(table).select(columns)
+        if not_null:
+            q = q.not_.is_(not_null, "null")
+        if gte:
+            q = q.gte(*gte)
+        rows = q.order(order).range(start, start + PAGE_SIZE - 1).execute().data or []
+        out.extend(rows)
+        if len(rows) < PAGE_SIZE:
+            return out
+        start += PAGE_SIZE
 
 
 def _to_pm_trade(t: dict) -> dict:
     return {
+        "trade_id": str(t["id"]),
         "symbol": t["symbol"],
         "pool": t.get("pool") or "scalper",
+        "side": t.get("side"),
+        "size_units": t.get("size_units"),
         "entry_price": t["entry_price"],
         "exit_price": t["exit_price"],
         "pnl_usd": t.get("pnl_usd") or 0,
@@ -46,43 +72,53 @@ def _to_pm_trade(t: dict) -> dict:
 
 
 async def run_postmortem_sweep(db, lookback_days: float | None = 3, max_per_run: int = 20) -> dict:
-    counts = {"created": 0, "already_done": 0, "skipped_no_data_source": 0, "failed": 0, "candidates": 0}
+    counts = {"created": 0, "already_done": 0, "skipped_no_data_source": 0, "skipped_persistent_fail": 0,
+              "failed": 0, "candidates": 0}
 
-    trades = await db.select("trades", order_by="-exit_at", limit=_FETCH_LIMIT)
-    trades = [t for t in trades if t.get("exit_at") and t.get("entry_at")
-              and t.get("entry_price") is not None and t.get("exit_price") is not None]
+    gte = None
     if lookback_days is not None:
         cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
-        trades = [t for t in trades if pd.to_datetime(t["exit_at"], utc=True) >= cutoff]
+        gte = ("exit_at", cutoff.isoformat())
+    trades = await _fetch_all(db, "trades", _TRADE_COLS, gte=gte)
+    trades = [t for t in trades if t.get("id") and t.get("exit_at") and t.get("entry_at")
+              and t.get("entry_price") is not None and t.get("exit_price") is not None]
     trades.sort(key=lambda t: pd.to_datetime(t["exit_at"], utc=True), reverse=True)
 
-    done_rows = await db.select(
-        "trade_postmortems", ["symbol", "pool", "actual_entry", "actual_exit"], limit=_FETCH_LIMIT)
-    seen = {_key(d["symbol"], d.get("pool"), d["actual_entry"], d["actual_exit"]) for d in done_rows}
+    done_rows = await _fetch_all(db, "trade_postmortems", "trade_id", order="trade_id", not_null="trade_id")
+    seen = {str(d["trade_id"]) for d in done_rows if d.get("trade_id")}
 
     missing = []
     for t in trades:
+        tid = str(t["id"])
+        if tid in seen:
+            counts["already_done"] += 1
+            continue
         if not str(t.get("symbol", "")).endswith("/USDT"):
             counts["skipped_no_data_source"] += 1
             continue
-        pm_trade = _to_pm_trade(t)
-        key = _key(pm_trade["symbol"], pm_trade["pool"], t["entry_price"], t["exit_price"])
-        if key in seen:
-            counts["already_done"] += 1
+        if _FAILED.get(tid, 0) >= MAX_ATTEMPTS:
+            counts["skipped_persistent_fail"] += 1
             continue
-        seen.add(key)  # evita duplicados dentro del mismo barrido
-        missing.append(pm_trade)
+        missing.append(_to_pm_trade(t))
     counts["candidates"] = len(missing)
 
     for pm_trade in missing[:max_per_run]:
+        tid = pm_trade["trade_id"]
+        status = "failed"
         try:
             result = await _pm.run_postmortem(db, pm_trade)
-            if result is None:
-                counts["failed"] += 1
-            else:
-                counts["created"] += 1
+            if result is not None:
+                status = getattr(result, "save_status", "failed")
         except Exception as e:
-            counts["failed"] += 1
             log.warning("postmortem_sweep_trade_failed", symbol=pm_trade["symbol"], error=str(e))
+        if status == "saved":
+            counts["created"] += 1
+        elif status == "duplicate":
+            counts["already_done"] += 1
+        else:
+            counts["failed"] += 1
+            _FAILED[tid] = _FAILED.get(tid, 0) + 1
+            if _FAILED[tid] >= MAX_ATTEMPTS:
+                log.warning("postmortem_sweep_giving_up", trade_id=tid, symbol=pm_trade["symbol"])
         await asyncio.sleep(0.2)
     return counts
