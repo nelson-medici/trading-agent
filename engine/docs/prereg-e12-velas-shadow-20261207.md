@@ -85,8 +85,8 @@ No toca el ledger, ni los pools, ni Binance privado. El pool scalper operativo s
 decisión explícita de Nelson.
 
 ## Implementación
-`engine/src/research/candle_shadow.py` (registrador, job cada 5 min; escribe en `strategy_signals`, strategy
-`e12_candle_<patrón>_<marco>`, pool `research`, metadata.shadow = true, idempotente por símbolo × marco × patrón × vela)
+`engine/src/research/candle_shadow.py` (registrador, job cada 5 min; desde v1.1 escribe en la tabla `candle_shadow_signals`, única por
+símbolo × marco × patrón × vela)
 y `engine/scripts/candle_shadow_report.py` (resolución, base, métricas, sandbox). El evaluador de `predictions` no se toca.
 
 ## Enmienda v1.1 — 2026-12-07 05:20 UTC (antes de registrar ninguna señal; el registrador no se desplegó aún)

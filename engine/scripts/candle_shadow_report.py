@@ -1,7 +1,8 @@
 """
 Informe del shadow E12 (patrones de velas 5m/15m). Preregistro: engine/docs/prereg-e12-velas-shadow-20261207.md.
 
-Lee las señales `e12_candle_*` de strategy_signals (o un JSON exportado con --signals), baja velas públicas de Binance
+Lee las señales de `candle_shadow_signals` (paginado; o un JSON exportado con --signals), deduplica por
+(símbolo, marco, patrón, apertura de t), baja velas públicas de Binance
 del período (sin key), resuelve cada señal de forma determinística, construye la base (todas las velas del mismo
 símbolo × marco × período como señal long y short), calcula las métricas preregistradas por patrón × marco
 (20 pruebas, Benjamini-Hochberg q=0,05), el estrato secundario b/entrada >= 0,30 % y el sandbox de USD 100.
@@ -26,7 +27,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.research.candle_shadow import (  # noqa: E402
-    COST_MAKER, COST_TAKER, HORIZON, MIN_PRIOR_BARS, PATTERNS, START_FILE, STRATEGY_PREFIX, SYMBOLS,
+    COST_MAKER, COST_TAKER, HORIZON, MIN_PRIOR_BARS, PATTERNS, START_FILE, SYMBOLS, TABLE,
     TF_MINUTES, TIMEFRAMES, atr_wilder, resolve_arrays,
 )
 
@@ -48,24 +49,40 @@ def _td(tf: str) -> pd.Timedelta:
 # ------------------------------------------------------------------ señales
 
 def parse_signals(rows: list[dict]) -> list[dict]:
-    """Filas de strategy_signals -> señales normalizadas (descarta lo que no sea E12 o esté incompleto)."""
+    """Filas de candle_shadow_signals -> señales normalizadas (descarta lo incompleto o desconocido)."""
     out = []
     for r in rows:
-        name = str(r.get("strategy_name", ""))
-        md = r.get("metadata") or {}
-        if not name.startswith(STRATEGY_PREFIX) or not md.get("bar_open_time") or md.get("atr") is None:
+        pattern, tf = r.get("pattern") or "", r.get("tf")
+        if pattern not in PATTERNS or tf not in TF_MINUTES or not r.get("bar_open_time") or r.get("atr") is None \
+                or not r.get("symbol"):
             continue
-        pattern = md.get("pattern") or ""
-        tf = md.get("tf")
-        if pattern not in PATTERNS or tf not in TF_MINUTES:
-            continue
+        reg = r.get("registered_at")
         out.append({
             "symbol": r["symbol"], "tf": tf, "pattern": pattern,
-            "direction": 1 if str(r.get("action")).upper() == "BUY" else -1,
-            "atr": float(md["atr"]), "late": bool(md.get("late")),
-            "bar_open_time": pd.Timestamp(md["bar_open_time"]).tz_convert("UTC"),
+            "direction": 1 if int(r.get("direction") or 0) > 0 else -1,
+            "atr": float(r["atr"]), "late": bool(r.get("late")),
+            "bar_open_time": pd.Timestamp(r["bar_open_time"]).tz_convert("UTC"),
+            "registered_at": pd.Timestamp(reg).tz_convert("UTC") if reg else None,
         })
     return sorted(out, key=lambda s: (s["bar_open_time"], s["symbol"], s["tf"], s["pattern"]))
+
+
+def dedup_signals(signals: list[dict]) -> tuple[list[dict], int]:
+    """Una señal = (símbolo, marco, patrón, apertura de t). Conserva la primera registrada y cuenta los duplicados."""
+    best: dict[tuple, dict] = {}
+    n = 0
+    for s in signals:
+        key = (s["symbol"], s["tf"], s["pattern"], s["bar_open_time"])
+        cur = best.get(key)
+        if cur is None:
+            best[key] = s
+            continue
+        n += 1
+        a, b = s.get("registered_at"), cur.get("registered_at")
+        if a is not None and (b is None or a < b):
+            best[key] = s
+    out = sorted(best.values(), key=lambda s: (s["bar_open_time"], s["symbol"], s["tf"], s["pattern"]))
+    return out, n
 
 
 def resolve_signal(sig: dict, df: pd.DataFrame, H: int = HORIZON) -> dict:
@@ -80,6 +97,9 @@ def resolve_signal(sig: dict, df: pd.DataFrame, H: int = HORIZON) -> dict:
     i = df.index.get_loc(entry_time)
     fut = df.iloc[i: i + H]
     entry = float(fut["open"].iloc[0])
+    if len(fut) < H:                       # sin sus H velas cerradas: pendiente (aunque ya haya tocado una barrera)
+        res.update(entry=entry, bars=len(fut), bpct=sig["atr"] / entry)
+        return res
     r = resolve_arrays(entry, sig["direction"], sig["atr"], fut["high"].to_numpy(float).tolist(),
                        fut["low"].to_numpy(float).tolist(), fut["close"].to_numpy(float).tolist(), H)
     res.update(entry=entry, outcome=r["outcome"], gross_ret=r["gross_ret"], bars=r["bars"],
@@ -100,9 +120,8 @@ def build_base(df: pd.DataFrame, tf: str, start_bar: pd.Timestamp, end: pd.Times
     lo = df["low"].to_numpy(float).tolist()
     cl = df["close"].to_numpy(float).tolist()
     idx = df.index
-    bpct, hit_l, hit_s, g_l, g_s = [], [], [], [], []
-    last = len(df) - 1
-    for i in range(MIN_PRIOR_BARS, last):          # i+1 debe existir para tener entrada
+    bpct, hit_l, hit_s, g_l, g_s, ts = [], [], [], [], [], []
+    for i in range(MIN_PRIOR_BARS, len(df) - H):   # exige las H velas cerradas posteriores a t
         t = idx[i]
         if t < start_bar or t + _td(tf) > end or not math.isfinite(atr[i]) or atr[i] <= 0:
             continue
@@ -112,19 +131,24 @@ def build_base(df: pd.DataFrame, tf: str, start_bar: pd.Timestamp, end: pd.Times
         if rl["outcome"] is None or rs["outcome"] is None:
             continue
         bpct.append(atr[i] / e)
+        ts.append(t.value)
         hit_l.append(rl["outcome"] == 1)
         hit_s.append(rs["outcome"] == 1)
         g_l.append(rl["gross_ret"])
         g_s.append(rs["gross_ret"])
-    return {"n": len(bpct), "bpct": np.array(bpct), "hit": {1: np.array(hit_l, float), -1: np.array(hit_s, float)},
+    return {"n": len(bpct), "bpct": np.array(bpct), "t": np.array(ts, dtype="int64"), "hit": {1: np.array(hit_l, float), -1: np.array(hit_s, float)},
             "gross": {1: np.array(g_l), -1: np.array(g_s)}}
 
 
-def base_p0(base: dict, d: int, stratum: bool = False) -> dict | None:
-    """p0 (tasa de objetivo) y EV0 neto (taker/maker) de la base en la dirección d; opcionalmente solo estrato."""
+def base_p0(base: dict, d: int, stratum: bool = False, half: str | None = None,
+            mid: pd.Timestamp | None = None) -> dict | None:
+    """p0 (tasa de objetivo) y EV0 neto (taker/maker) de la base en la dirección d; opcionalmente solo estrato
+    y/o solo una mitad temporal ("first": t < mid, "second": t >= mid), con la base de ESA mitad."""
     if not base or base["n"] == 0:
         return None
     m = base["bpct"] >= STRATUM_B if stratum else np.ones(base["n"], bool)
+    if half is not None:
+        m = m & ((base["t"] < mid.value) if half == "first" else (base["t"] >= mid.value))
     if not m.any():
         return None
     g = base["gross"][d][m]
@@ -223,13 +247,14 @@ def group_metrics(recs: list[dict], n_candles: int, mid: pd.Timestamp, with_boot
     if with_boot:
         m["p_value"] = boot_delta_p(days, hit - p0)
         m["ev_taker_ci95"] = list(boot_mean_ci(days, net_t))
-    first = [r for r in recs if r["bar_open_time"] < mid]
-    second = [r for r in recs if r["bar_open_time"] >= mid]
+    hk = key + "_half"                           # p0 de la base de la MISMA mitad (enmienda v1.1 punto 1)
+    first = [r for r in recs if r["bar_open_time"] < mid and not math.isnan(r.get(hk, float("nan")))]
+    second = [r for r in recs if r["bar_open_time"] >= mid and not math.isnan(r.get(hk, float("nan")))]
     m["halves"] = {}
     for lab, part in (("first", first), ("second", second)):
         if part:
             h = np.array([r["outcome"] == 1 for r in part], float)
-            q = np.array([r[key] for r in part], float)
+            q = np.array([r[hk] for r in part], float)
             m["halves"][lab] = {"n": len(part), "delta": float(h.mean() - q.mean()),
                                 "precision": float(h.mean())}
         else:
@@ -263,9 +288,11 @@ def classify(m: dict, survives_bh: bool) -> str:
 
 def sandbox(recs: list[dict], capital: float = SANDBOX_CAPITAL, nominal: float = SANDBOX_NOMINAL,
             cost: float = COST_TAKER) -> dict:
-    """Replay determinístico: cada señal no tardía abre una operación de nocional min(nominal, equity) con costo
-    taker; máximo una abierta por símbolo × marco (las demás no operan). Equity = realizado (operaciones cerradas
-    con salida <= instante de entrada). Una operación aún sin resolver sigue abierta y bloquea su símbolo × marco."""
+    """Replay determinístico: cada señal no tardía abre una operación de nocional min(nominal, equity realizado) con
+    costo taker; máximo una abierta por símbolo × marco (las demás no operan). Sin control de margen: la exposición
+    simultánea puede superar el capital y se informa la máxima (nocional y nº de posiciones). Una operación aún sin
+    resolver sigue abierta y bloquea su símbolo × marco; si `unresolvable` (sin velas 2·H después de t) se informa
+    aparte, no genera resultado y libera su símbolo × marco en t + 2·H."""
     sigs = sorted((r for r in recs if not r["late"]),
                   key=lambda r: (r["entry_time"], r["symbol"], r["tf"], r["pattern"]))
     equity = capital
@@ -273,8 +300,11 @@ def sandbox(recs: list[dict], capital: float = SANDBOX_CAPITAL, nominal: float =
     max_dd = 0.0
     open_until: dict[tuple, float] = {}
     heap: list = []
+    active: list[tuple[float, float]] = []            # (instante de salida, nocional) de posiciones vivas
+    max_exposure = 0.0
+    max_concurrent = 0
     seq = 0
-    n_trades = n_skipped = n_open = wins = n_no_equity = 0
+    n_trades = n_skipped = n_open = wins = n_no_equity = n_unres = 0
 
     def realize(upto: float) -> None:
         nonlocal equity, peak, max_dd, wins
@@ -296,54 +326,86 @@ def sandbox(recs: list[dict], capital: float = SANDBOX_CAPITAL, nominal: float =
         if notional <= 0:
             n_no_equity += 1
             continue
-        n_trades += 1
-        if r["outcome"] is None:                      # abierta sin resolver
-            open_until[key] = math.inf
-            n_open += 1
-            continue
-        xt = r["exit_time"].timestamp()
-        open_until[key] = xt
-        seq += 1
-        heapq.heappush(heap, (xt, seq, notional * (r["gross_ret"] - cost)))
+        if r["outcome"] is None:
+            if r.get("unresolvable"):
+                n_unres += 1
+                xt = (r["entry_time"] - _td(r["tf"]) + 2 * HORIZON * _td(r["tf"])).timestamp()
+                open_until[key] = xt
+            else:
+                n_trades += 1
+                n_open += 1
+                xt = math.inf
+                open_until[key] = math.inf
+        else:
+            n_trades += 1
+            xt = r["exit_time"].timestamp()
+            open_until[key] = xt
+            seq += 1
+            heapq.heappush(heap, (xt, seq, notional * (r["gross_ret"] - cost)))
+        active = [(x, n) for x, n in active if x > et]
+        active.append((xt, notional))
+        max_exposure = max(max_exposure, sum(n for _, n in active))
+        max_concurrent = max(max_concurrent, len(active))
     realize(math.inf)
     closed = n_trades - n_open
     return {"capital": capital, "nominal": nominal, "trades": n_trades, "closed": closed, "open": n_open,
-            "skipped_open_same_key": n_skipped, "skipped_no_equity": n_no_equity,
+            "skipped_open_same_key": n_skipped, "skipped_no_equity": n_no_equity, "unresolvable": n_unres,
+            "max_exposure_notional": max_exposure, "max_concurrent_positions": max_concurrent,
             "wins": int(wins), "win_rate": (wins / closed if closed else None),
             "final_equity": equity, "return_pct": ((equity / capital - 1) * 100 if capital else 0.0), "max_dd_pct": max_dd * 100}
 
 
 # ------------------------------------------------------------------ informe completo (puro)
 
-def build_report(signals: list[dict], candles: dict, start: pd.Timestamp, end: pd.Timestamp) -> dict:
-    """signals: parse_signals; candles: {(símbolo, tf): DataFrame open/high/low/close/volume con índice UTC}."""
+def closed_candles(df: pd.DataFrame | None, tf: str, eff_end: pd.Timestamp) -> pd.DataFrame | None:
+    """Solo velas cerradas a `eff_end` (= floor(ahora al marco)): descarta la vela en curso (open + duración > fin)."""
+    if df is None or len(df) == 0:
+        return df
+    return df[df.index + _td(tf) <= eff_end]
+
+
+def build_report(signals: list[dict], candles: dict, start: pd.Timestamp, end: pd.Timestamp,
+                 now: pd.Timestamp | None = None) -> dict:
+    """signals: parse_signals; candles: {(símbolo, tf): DataFrame open/high/low/close/volume con índice UTC}.
+    `now` (por defecto = end) acota el fin efectivo: fin = min(end, now); fin por marco = floor(fin al marco)."""
     start, end = pd.Timestamp(start), pd.Timestamp(end)
+    if now is not None:
+        end = min(end, pd.Timestamp(now))
     mid = start + (end - start) / 2
+    eff = {tf: end.floor(f"{TF_MINUTES[tf]}min") for tf in TIMEFRAMES}
+    signals, n_dups = dedup_signals(signals)
+    candles = {k: closed_candles(df, k[1], eff[k[1]]) for k, df in candles.items()}
     bases, n_candles = {}, {tf: 0 for tf in TIMEFRAMES}
     for (sym, tf), df in candles.items():
         if df is None or len(df) == 0:
             continue
         sb = start.floor(f"{TF_MINUTES[tf]}min") - _td(tf)
-        b = build_base(df, tf, sb, end)
+        b = build_base(df, tf, sb, eff[tf])
         bases[(sym, tf)] = b
         n_candles[tf] += b["n"]
 
-    recs, pending, late_n = [], 0, 0
+    recs, pending, unres = [], 0, 0
     for s in signals:
-        if s["bar_open_time"] + _td(s["tf"]) > end:
+        e = eff[s["tf"]]
+        if s["bar_open_time"] + _td(s["tf"]) > e:        # su vela t aún no está cerrada
             continue
         r = {**s, **resolve_signal(s, candles.get((s["symbol"], s["tf"])))}
         r["day"] = s["bar_open_time"].date().isoformat()
+        r["unresolvable"] = r["outcome"] is None and s["bar_open_time"] + 2 * HORIZON * _td(s["tf"]) <= e
         if r["outcome"] is None:
             pending += 1
+            unres += r["unresolvable"]
         recs.append(r)
     for r in recs:
         b = bases.get((r["symbol"], r["tf"]))
+        half = "first" if r["bar_open_time"] < mid else "second"
         for stratum, sfx in ((False, ""), (True, "_s")):
             bp = base_p0(b, r["direction"], stratum)
             r["p0" + sfx] = bp["p0"] if bp else float("nan")
             r["ev0_taker" + sfx] = bp["ev0_taker"] if bp else float("nan")
             r["ev0_maker" + sfx] = bp["ev0_maker"] if bp else float("nan")
+            bh = base_p0(b, r["direction"], stratum, half, mid)
+            r["p0" + sfx + "_half"] = bh["p0"] if bh else float("nan")
     # Principal: no tardías y resueltas, con base disponible.
     main = [r for r in recs if not r["late"] and r["outcome"] is not None and not math.isnan(r["p0"])]
     results = []
@@ -362,9 +424,11 @@ def build_report(signals: list[dict], candles: dict, start: pd.Timestamp, end: p
         x["status"] = classify(x["metrics"], bool(ok))
     sbx = sandbox(recs)
     return {
-        "start": str(start), "end": str(end), "midpoint": str(mid), "eval_date": EVAL_DATE,
+        "start": str(start), "end": str(end), "effective_end": {k: str(v) for k, v in eff.items()},
+        "midpoint": str(mid), "eval_date": EVAL_DATE,
         "signals_total": len(recs), "signals_late": sum(r["late"] for r in recs),
-        "signals_pending": pending, "base_candles": n_candles, "tests": len(results),
+        "signals_pending": pending, "signals_unresolvable": int(unres), "duplicates_dropped": n_dups,
+        "base_candles": n_candles, "tests": len(results),
         "bh_q": BH_Q, "results": results, "sandbox": sbx,
     }
 
@@ -373,7 +437,8 @@ def format_table(rep: dict) -> str:
     def f(v, fmt):
         return "-" if v is None or (isinstance(v, float) and math.isnan(v)) else format(v, fmt)
     lines = [f"E12 velas shadow  {rep['start'][:16]} -> {rep['end'][:16]}  señales={rep['signals_total']} "
-             f"tardías={rep['signals_late']} pendientes={rep['signals_pending']}",
+             f"tardías={rep['signals_late']} pendientes={rep['signals_pending']} "
+             f"no resolubles={rep['signals_unresolvable']} duplicados descartados={rep['duplicates_dropped']}",
              f"{'patrón':15s} {'tf':3s} {'n':>5s} {'días':>4s} {'prec':>6s} {'Wilson':>13s} {'p0':>6s} {'Δ':>7s} "
              f"{'EVtak':>8s} {'EVmak':>8s} {'PF':>5s} {'venc':>5s} {'p':>7s} BH  estado"]
     for x in rep["results"]:
@@ -389,19 +454,22 @@ def format_table(rep: dict) -> str:
     s = rep["sandbox"]
     lines.append(f"Sandbox USD {s['capital']:.0f}: operaciones={s['trades']} (abiertas {s['open']}, omitidas por "
                  f"posición abierta {s['skipped_open_same_key']}) equity={s['final_equity']:.2f} "
-                 f"({s['return_pct']:+.1f}%) caída máx {s['max_dd_pct']:.1f}% win {f(s['win_rate'], '.0%')}")
+                 f"({s['return_pct']:+.1f}%) caída máx {s['max_dd_pct']:.1f}% win {f(s['win_rate'], '.0%')} | "
+                 f"no resolubles {s['unresolvable']} | exposición máx simultánea USD {s['max_exposure_notional']:.0f} "
+                 f"({s['max_concurrent_positions']} posiciones)")
     return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ I/O
 
 def load_signals_db(start_iso: str) -> list[dict]:
+    """Lee candle_shadow_signals paginado (orden estable registered_at, id)."""
     from src.core.db import get_db
     db = get_db()
     rows, off = [], 0
     while True:
-        q = (db.client.table("strategy_signals").select("*").like("strategy_name", f"{STRATEGY_PREFIX}%")
-             .gte("ts", start_iso).order("ts").range(off, off + 999).execute())
+        q = (db.client.table(TABLE).select("*").gte("registered_at", start_iso)
+             .order("registered_at").order("id").range(off, off + 999).execute())
         rows += q.data or []
         if len(q.data or []) < 1000:
             return rows
@@ -432,7 +500,7 @@ def fetch_candles(symbol: str, tf: str, since: pd.Timestamp, until: pd.Timestamp
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--signals", default="", help="JSON con filas de strategy_signals (si no, se leen de la DB)")
+    ap.add_argument("--signals", default="", help="JSON con filas de candle_shadow_signals (si no, se leen de la DB)")
     ap.add_argument("--start", default="", help="ISO UTC; por defecto data/e12_shadow_start.json")
     ap.add_argument("--end", default="", help="ISO UTC; por defecto ahora (tope: fecha de evaluación)")
     ap.add_argument("--out", default="")
@@ -457,7 +525,7 @@ def main() -> None:
                 candles[(sym, tf)] = fetch_candles(sym, tf, since, end + HORIZON * _td(tf))
             except Exception as e:
                 print(f"[aviso] sin velas {sym} {tf}: {e}", file=sys.stderr)
-    rep = build_report(signals, candles, start, end)
+    rep = build_report(signals, candles, start, end, now=now)
     print(format_table(rep))
     if a.out:
         Path(a.out).write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")

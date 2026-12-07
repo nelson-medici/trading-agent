@@ -5,8 +5,8 @@ Preregistro: engine/docs/prereg-e12-velas-shadow-20261207.md (definiciones vincu
   - t = última vela CERRADA. ATR14 de Wilder en t; exige >= 30 velas previas.
   - Entrada = apertura de t+1; barrera b = ATR[t]; objetivo/stop = entrada ± b; horizonte H = 12 velas;
     si objetivo y stop caen en la misma vela cuenta stop; vencimiento = cierre de t+12.
-No opera ni toca capital: escribe en `strategy_signals` (pool "research", metadata.shadow=true), idempotente por
-(strategy_name, símbolo, bar_open_time). El informe (scripts/candle_shadow_report.py) resuelve desde velas públicas.
+No opera ni toca capital: escribe en `candle_shadow_signals` (migración 018) con upsert que ignora duplicados
+(UNIQUE símbolo, marco, patrón, bar_open_time); no lee la DB ni escribe en `strategy_signals`. El informe (scripts/candle_shadow_report.py) resuelve desde velas públicas.
 """
 from __future__ import annotations
 
@@ -24,7 +24,8 @@ log = structlog.get_logger()
 ENGINE = Path(__file__).resolve().parents[2]
 PREREG = "engine/docs/prereg-e12-velas-shadow-20261207.md"
 START_FILE = ENGINE / "data" / "e12_shadow_start.json"
-STRATEGY_PREFIX = "e12_candle_"
+TABLE = "candle_shadow_signals"
+ON_CONFLICT = "symbol,tf,pattern,bar_open_time"
 
 SYMBOLS = (
     "BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT", "AVAX/USDT",
@@ -48,10 +49,6 @@ COST_MAKER = 0.0004
 
 def tf_delta(tf: str) -> timedelta:
     return timedelta(minutes=TF_MINUTES[tf])
-
-
-def strategy_name(pattern: str, tf: str) -> str:
-    return f"{STRATEGY_PREFIX}{pattern}_{tf}".lower()
 
 
 # ---------------------------------------------------------------- funciones puras
@@ -188,7 +185,11 @@ def rows_to_df(rows: list[dict]) -> pd.DataFrame:
 
 
 def closed_only(df: pd.DataFrame, tf: str, now: datetime) -> pd.DataFrame:
-    """Descarta la vela en curso: open_time + duración > now."""
+    """Solo velas cerradas, sin depender del reloj local: descarta SIEMPRE la última fila que devuelve Binance
+    (la vela en curso) y además exige open_time + duración <= now."""
+    if df.empty:
+        return df
+    df = df.iloc[:-1]
     if df.empty:
         return df
     ends = df.index + pd.Timedelta(tf_delta(tf))
@@ -218,26 +219,27 @@ def _iso(ts: pd.Timestamp) -> str:
 
 
 async def record_signals(now: datetime | None = None, *, market=None, db=None) -> int:
-    """Registra señales E12 nuevas. `market`/`db` solo para pruebas (por defecto cliente público de Binance y get_db)."""
+    """Registra señales E12 nuevas. `market`/`db` solo para pruebas (por defecto cliente público de Binance y get_db).
+    Devuelve el nº de filas realmente insertadas (los duplicados se ignoran en la DB)."""
     now = now or datetime.now(timezone.utc)
     if db is None:
         from src.core.db import get_db
         db = get_db()
     own_market = market is None
-    if own_market:
-        from src.data.market_crypto import CryptoMarketData
-        market = CryptoMarketData()
-    first_run = _ensure_start(now)
-    n_back = 1 if first_run else CATCH_UP + 1
     created = 0
     try:
+        if own_market:
+            from src.data.market_crypto import CryptoMarketData
+            market = CryptoMarketData()
+        first_run = _ensure_start(now)
+        n_back = 1 if first_run else CATCH_UP + 1
         for sym in SYMBOLS:
             try:
                 created += await _record_symbol(sym, now, n_back, market, db)
             except Exception as e:  # un símbolo que falla no corta a los demás
                 log.warning("e12_shadow_symbol_failed", symbol=sym, error=str(e))
     finally:
-        if own_market:
+        if own_market and market is not None:
             try:
                 await market.close()
             except Exception as e:
@@ -246,8 +248,7 @@ async def record_signals(now: datetime | None = None, *, market=None, db=None) -
 
 
 async def _record_symbol(sym: str, now: datetime, n_back: int, market, db) -> int:
-    seen: set | None = None
-    created = 0
+    batch: list[dict] = []
     for tf in TIMEFRAMES:
         rows = await market.fetch_ohlcv(sym, tf, FETCH_LIMIT)
         df = closed_only(rows_to_df(rows), tf, now)
@@ -261,33 +262,20 @@ async def _record_symbol(sym: str, now: datetime, n_back: int, market, db) -> in
             if len(sub) < MIN_BARS:
                 break
             events.extend(detect_patterns(sub))
-        if not events:
-            continue
-        if seen is None:
-            existing = await db.select("strategy_signals", filters={"symbol": sym, "pool": "research"},
-                                       order_by="-ts", limit=500)
-            seen = {(r.get("strategy_name"), r.get("symbol"), (r.get("metadata") or {}).get("bar_open_time"))
-                    for r in existing if str(r.get("strategy_name", "")).startswith(STRATEGY_PREFIX)}
         for ev in sorted(events, key=lambda e: (e["bar_open_time"], e["pattern"])):
-            name = strategy_name(ev["pattern"], tf)
             bar_iso = _iso(ev["bar_open_time"])
-            key = (name, sym, bar_iso)
-            if key in seen:
-                continue
             d, atr, close = ev["direction"], ev["atr"], ev["close"]
             late = is_late(ev["bar_open_time"], tf, now)
-            await db.insert("strategy_signals", {
-                "strategy_name": name, "symbol": sym, "pool": "research", "ts": now.isoformat(),
-                "action": "BUY" if d > 0 else "SELL", "confidence": 0, "entry_price": close,
-                "stop_price": close - d * atr, "target_price": close + d * atr,
-                "reasoning": (f"Patrón {ev['pattern']} en vela {tf} abierta {bar_iso}: {'largo' if d > 0 else 'corto'} "
-                              f"simulado a la apertura siguiente, barrera ±ATR14 ({atr / close * 100:.2f}%), "
-                              f"horizonte {HORIZON} velas. Solo shadow, no opera."),
-                "metadata": {"shadow": True, "prereg": PREREG, "pattern": ev["pattern"], "tf": tf,
-                             "bar_open_time": bar_iso, "atr": atr, "b_pct": atr / close * 100,
-                             "late": late, "registered_at": now.isoformat()},
+            batch.append({
+                "symbol": sym, "tf": tf, "pattern": ev["pattern"], "direction": d, "bar_open_time": bar_iso,
+                "ref_close": close, "atr": atr, "b_pct": atr / close * 100, "late": late, "prereg": PREREG,
+                "metadata": {"registered_at": now.isoformat()},
             })
-            seen.add(key)
-            created += 1
-            log.info("e12_shadow_signal", symbol=sym, tf=tf, pattern=ev["pattern"], bar=bar_iso, late=late)
-    return created
+    if not batch:
+        return 0
+    # Una sola escritura por símbolo; la unicidad la resuelve la DB (sin lecturas de deduplicación).
+    inserted = await db.upsert(TABLE, batch, on_conflict=ON_CONFLICT, ignore_duplicates=True)
+    for r in inserted:
+        log.info("e12_shadow_signal", symbol=sym, tf=r.get("tf"), pattern=r.get("pattern"),
+                 bar=r.get("bar_open_time"), late=r.get("late"))
+    return len(inserted)
