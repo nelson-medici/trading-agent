@@ -1,0 +1,213 @@
+"""Tests del backtest E13 (escalonado en capitulación): z24, regla de 72 h, tramos, anti look-ahead, stop, costos,
+régimen causal, fechas independientes, guardia de período y corrida única. Series sintéticas, sin red."""
+import importlib.util
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+spec = importlib.util.spec_from_file_location("e13", SCRIPTS / "backtest_e13_ladder.py")
+e13 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(e13)
+
+from src.research import e13_dev  # noqa: E402
+
+N = 500
+
+
+def flat(n=N, px=100.0):
+    return [np.full(n, px) for _ in range(4)]  # o, h, l, c
+
+
+def zarr(n=N, **at):
+    z = np.zeros(n)
+    for k, v in at.items():
+        z[int(k[1:])] = v
+    return z
+
+
+def frame(n=N, start="2020-01-01"):
+    idx = pd.date_range(start, periods=n, freq="h", tz="UTC")
+    return pd.DataFrame({"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1.0}, index=idx)
+
+
+def test_z24_matches_definition():
+    rng = np.random.default_rng(3)
+    c = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 1000))))
+    z = e13.z24(c)
+    i = 900
+    lc = np.log(c)
+    sig = lc.diff().iloc[i - 719:i + 1].std() * np.sqrt(24)
+    assert z[i] == pytest.approx((lc.iloc[i] - lc.iloc[i - 24]) / sig)
+    assert np.isnan(z[100])  # sin 720 velas de historia no hay señal
+    # causal: cambiar el futuro no cambia z en i
+    c2 = c.copy(); c2.iloc[i + 1:] *= 3
+    assert e13.z24(c2)[i] == pytest.approx(z[i])
+
+
+def test_72h_rule_between_events():
+    df = frame()
+    # evento 1 en 10 (sin más tramos): termina en 10+72=82; nuevo evento solo desde 82+72=154
+    z = zarr(z10=-3.1, z100=-3.2, z153=-3.3, z154=-3.4)
+    ev, _ = e13.find_events(df, z)
+    assert [e["i1"] for e in ev] == [10, 154]
+
+
+def test_tranches_in_order_and_only_inside_event():
+    o, h, l, c = flat()
+    z = zarr(z5=-4.6, z10=-3.1, z15=-4.6, z20=-6.1, z92=-6.5)  # z5 antes del evento; z92 = tras la salida (92)
+    r = e13.simulate_ladder(o, l, c, z, 10)
+    assert r["entry_idx"] == [11, 16, 21]  # T1, T2, T3 en orden, el −4,5 previo al evento no cuenta
+    assert r["exit_idx"] == 20 + 72
+    # T2 sin T1 previo no existe; salto directo a -6: los tres tramos en la misma vela, mismo precio
+    r2 = e13.simulate_ladder(o, l, c, zarr(z10=-6.2), 10)
+    assert r2["entry_idx"] == [11, 11, 11] and r2["exit_idx"] == 10 + 72
+    # cruce de T2 dentro de la ventana (en 81 < 82) extiende el evento; en 82 ya no entra
+    r3 = e13.simulate_ladder(o, l, c, zarr(z10=-3.1, z81=-4.6), 10)
+    assert r3["entry_idx"] == [11, 82] and r3["exit_idx"] == 81 + 72
+    r4 = e13.simulate_ladder(o, l, c, zarr(z10=-3.1, z82=-4.6), 10)
+    assert r4["entry_idx"] == [11] and r4["exit_idx"] == 82
+
+
+def test_entry_at_next_open_not_cross_close():
+    o, h, l, c = flat()
+    c[10] = 100.0; o[11] = 90.0  # el cruce cierra a 100; la apertura siguiente es 90
+    r = e13.simulate_ladder(o, l, c, zarr(z10=-3.1), 10)
+    assert r["entries"] == [90.0]
+    a = e13.simulate_single(o, l, c, 10)
+    assert a["entry"] == 90.0
+    h7 = e13.simulate_hold7(o, c, 10)
+    assert h7["entry"] == 90.0
+
+
+def test_exit_72h_after_last_tranche_at_close():
+    o, h, l, c = flat()
+    c[10 + 72] = 111.0; c[20 + 72] = 123.0
+    z = zarr(z10=-3.1, z20=-4.6)
+    r = e13.simulate_ladder(o, l, c, z, 10)
+    assert r["exit_idx"] == 92 and r["exit_px"] == 123.0 and r["reason"] == "tiempo"
+    a = e13.simulate_single(o, l, c, 10)  # base a: 72 h tras T1
+    assert a["exit_px"] == 111.0
+    c[10 + 168] = 150.0
+    assert e13.simulate_hold7(o, c, 10)["exit_px"] == 150.0
+
+
+def test_disaster_stop_on_average_price_with_low():
+    o, h, l, c = flat()
+    o[16] = 90.0  # T2 entra a 90
+    z = zarr(z10=-3.1, z15=-4.6)
+    avg = 2 / (1 / 100 + 1 / 90)
+    stop = avg * 0.82
+    l[30] = stop + 0.5  # no toca
+    r = e13.simulate_ladder(o, l, c, z, 10)
+    assert r["reason"] == "tiempo"
+    l[30] = stop - 0.5  # toca con el low aunque el cierre no lo muestre
+    r = e13.simulate_ladder(o, l, c, z, 10)
+    assert r["reason"] == "stop" and r["exit_px"] == pytest.approx(stop) and r["exit_idx"] == 30
+    assert r["mae"] < -0.18
+    # base a: stop sobre el precio de T1
+    o2, h2, l2, c2 = flat(); l2[20] = 81.9
+    a = e13.simulate_single(o2, l2, c2, 10)
+    assert a["reason"] == "stop" and a["exit_px"] == pytest.approx(82.0)
+
+
+def test_costs_per_tranche():
+    assert e13.ladder_ret([100, 100, 100], 100, 0.002) == pytest.approx(-0.002)
+    assert e13.ladder_ret([100], 100, 0.002) == pytest.approx(-0.002 / 3)  # tramos no ejecutados = 0, costo solo del T1
+    assert e13.ladder_ret([100, 100], 100, 0.004) == pytest.approx(-0.004 * 2 / 3)
+    assert e13.single_ret(100, 110, 0.002) == pytest.approx(0.098)
+    assert e13.ladder_ret([100, 50, 100], 100, 0.0) == pytest.approx((0 + 1.0 + 0) / 3)
+
+
+def _hourly(n_days=200, seed=5):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2020-01-01", periods=n_days * 24, freq="h", tz="UTC")
+    c = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.003, len(idx)))), index=idx)
+    return pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1.0})
+
+
+def test_regime_uses_no_future_data():
+    df = _hourly()
+    ts = pd.Timestamp("2020-05-01 10:00", tz="UTC")
+    full = e13.regime_at(e13.daily_regime(df), ts)
+    cut = df[df.index < ts]
+    assert e13.regime_at(e13.daily_regime(cut), ts) == full
+    df2 = df.copy(); df2.loc[df2.index >= ts, ["open", "high", "low", "close"]] *= 5  # futuro distinto
+    assert e13.regime_at(e13.daily_regime(df2), ts) == full
+    # un día incompleto (el de la entrada) no entra
+    reg = e13.daily_regime(df)
+    day = pd.Timestamp("2020-05-01", tz="UTC")
+    assert reg.index.max() >= day
+    assert e13.regime_at(reg, ts) == reg[reg.index == day - pd.Timedelta(days=1)].iloc[0]
+
+
+def test_independent_dates_btc_eth_within_24h():
+    t0 = pd.Timestamp("2021-01-01", tz="UTC")
+    mk = lambda a, h: {"asset": a, "ts": t0 + pd.Timedelta(hours=h)}
+    ev = [mk("BTC", 0), mk("ETH", 20), mk("BTC", 200), mk("ETH", 230), mk("ETH", 500)]
+    assert e13.independent_dates(ev) == [0, 0, 1, 2, 3]
+
+
+def test_guard_rejects_data_after_cutoff():
+    ok = frame(10, "2024-11-29")
+    e13.assert_no_future(ok)
+    bad = frame(60, "2024-11-29")  # llega a diciembre
+    with pytest.raises(ValueError):
+        e13.assert_no_future(bad)
+
+
+def test_load_symbol_rejects_cached_future(tmp_path):
+    frame(60, "2024-11-29").to_pickle(tmp_path / "binance_1h_BTCUSDT_20170817_20241130.pkl")
+    with pytest.raises(ValueError):
+        e13.load_symbol("BTCUSDT", tmp_path)
+
+
+def test_job_does_not_run_if_json_exists(tmp_path):
+    res = tmp_path / "e13_dev.json"; script = tmp_path / "s.py"; script.write_text("")
+    assert e13_dev.e13_due(res, script) == (True, "ok")
+    res.write_text("{}")
+    assert e13_dev.e13_due(res, script) == (False, "resultado ya existe")
+    assert e13_dev.e13_due(tmp_path / "x.json", tmp_path / "nope.py") == (False, "falta el script")
+
+
+def test_run_once_skips_when_result_exists(monkeypatch, tmp_path):
+    import asyncio
+    res = tmp_path / "e13_dev.json"; res.write_text("{}")
+    monkeypatch.setattr(e13_dev, "RESULT", res)
+    called = []
+    monkeypatch.setattr(e13_dev, "_run_sync", lambda: called.append(1) or True)
+    assert asyncio.run(e13_dev.run_once_if_due()) is False and not called
+
+
+def _fake_events(deltas, start="2019-01-01"):
+    ev = []
+    t0 = pd.Timestamp(start, tz="UTC")
+    for k, d in enumerate(deltas):
+        ev.append({"asset": "BTCUSDT", "ts": t0 + pd.Timedelta(days=30 * k), "i1": k, "z": -3.1,
+                   "regime": "alcista" if k % 2 else "bajista",
+                   "ladder": {"entries": [100.0] * 3, "exit_px": 100 * (1 + d), "reason": "tiempo", "mae": -0.05},
+                   "single": {"entry": 100.0, "exit_px": 100.0, "reason": "tiempo", "mae": -0.05},
+                   "hold7": {"entry": 100.0, "exit_px": 101.0}})
+    return ev
+
+
+def test_verdict_pass_reject_inconclusive():
+    r = e13.evaluate(_fake_events([0.05 + 0.001 * k for k in range(25)]), boots=2000)
+    assert r["n_dates"] == 25 and r["verdict"] == "pasa_a_sombra" and r["H1"]["p"] < e13.ALPHA
+    r = e13.evaluate(_fake_events([0.05] * 10), boots=2000)
+    assert r["verdict"] == "no_concluyente"  # < 20 fechas
+    r = e13.evaluate(_fake_events([-0.05 + 0.001 * k for k in range(25)]), boots=2000)
+    assert r["verdict"] == "rechazado"
+    assert r["variants"]["fee020"]["b"]["mean_pct"] == 0
+    assert set(r["by_regime"]) >= {"alcista", "bajista"} and len(r["by_half"]) == 2
+
+
+def test_bootstrap_is_deterministic_with_seed_13():
+    ev = _fake_events([0.02 * (-1) ** k + 0.01 for k in range(30)])
+    a = e13.evaluate(ev, boots=1000)
+    b = e13.evaluate(ev, boots=1000)
+    assert a["H1"]["p"] == b["H1"]["p"] and e13.SEED == 13 and e13.B == 10_000
