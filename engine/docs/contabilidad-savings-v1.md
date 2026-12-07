@@ -1,7 +1,7 @@
 # Contabilidad de Savings — v1 (2026-12-07)
 
 ## Regla
-Savings recibe el 40 % de la ganancia NETA realizada (`trades.pnl_usd`, ya neto de comisión) de cada operación rentable de cualquier pool distinto de `savings` (scalper, core, tactical, equities y futuros). El 60 % queda en el pool de origen. Pérdidas, resultado neutro y ganancias no realizadas no transfieren. Cada transferencia es un par atómico de `capital_events` (retiro del pool origen + depósito en savings) con la clave `[savings_split v1 trade=<uuid>]` en `notes`: no cambia el patrimonio consolidado ni cuenta como rentabilidad.
+Savings recibe el 40 % de la ganancia NETA realizada (`trades.pnl_usd`, neto de comisión de entrada y salida desde el corte; ver más abajo) de cada operación rentable de cualquier pool distinto de `savings` (scalper, core, tactical, equities y futuros). El 60 % queda en el pool de origen. Pérdidas, resultado neutro y ganancias no realizadas no transfieren. Cada transferencia es un par atómico de `capital_events` (retiro del pool origen + depósito en savings) con la clave `[savings_split v1 trade=<uuid>]` en `notes`: no cambia el patrimonio consolidado ni cuenta como rentabilidad.
 
 ## Implementación
 - `src/portfolio/savings.py`: funciones puras + `reconcile_savings` (idempotente).
@@ -17,3 +17,13 @@ Savings recibe el 40 % de la ganancia NETA realizada (`trades.pnl_usd`, ya neto 
 - Re-baseline único por pool (config `accounting.hwm_flow_adjusted_v1`): HWM recalculado como max(equity_s + flujos posteriores a s). Core pasa de HWM 200 / DD 51 % (falso, por el retiro de 100 del 2026-11-29) a HWM ≈ 100 / DD ≈ 2,4 %.
 - Snapshots anteriores al despliegue quedan como están (instrumento v0); comparar drawdowns solo dentro de la misma versión.
 - El KPI de acierto (v_hit_rate_kpi) no cambia.
+
+## Comisión de dos puntas en el ledger (corte `accounting.ledger_two_sided_fees_since`)
+- Cambio de instrumento: desde el corte, `trades.pnl_usd` es neto de AMBAS comisiones y `commission_usd` suma entrada + salida en los tres caminos de `jobs.py` que insertan en `trades` (partial TP SHORT, partial TP LONG y `_close_paper_position`). La comisión de entrada se estima con la misma tasa por punta que la de salida: `entry_commission_from_exit = comm_salida * entry_price / exit_price` (exacto en paper, 0,1 %). Antes solo se descontaba la de salida (la de entrada vivía en `orders.commission_paid` y nunca llegaba al ledger ni al cash).
+- Consecuencia: Σpnl y equity dejan de sobrestimar la comisión de entrada desde el corte. Las filas viejas no se reescriben. El scalper ya grababa ambas puntas y no cambia.
+- El corte se fija una sola vez (`ensure_ledger_cutover`: al arrancar, antes de registrar jobs, y como respaldo al inicio de `reconcile_savings`). Nunca se pisa un valor existente.
+- Base del split (`split_base`): fila con `exit_at` anterior al corte cuyo `strategy_name` no empieza con `scalper` (comisión de una sola punta) -> `pnl_usd - commission_usd * entry_price / exit_price`. Cualquier otra fila -> `pnl_usd`. Si la base es <= 0 no transfiere (p. ej. bruto 0,08 sobre USD 50 con 0,1 % por punta: pnl_usd 0,03, base -0,02). Las notas de la transferencia muestran la base neta usada.
+- Las filas de `capital_events` que crea el reconcile llevan `performed_at` con el reloj del engine (mismo formato que `_utc_now_iso`), igual que `equity_snapshots.ts`.
+
+## Vistas SQL (sin migración)
+`v_dashboard_summary.core_invested` / `tactical_invested` ahora bajan con las transferencias (aportes netos incluyen los retiros internos hacia Savings); `total_invested` no cambia porque el depósito en Savings lo compensa. El portal calcula el P&L de cada vertical sumando de vuelta lo transferido (ver `OverviewView.tsx`).

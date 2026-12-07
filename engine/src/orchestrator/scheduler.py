@@ -132,6 +132,17 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.rollover_weekly_dd, CronTrigger(day_of_week="mon", hour=0, minute=0), id="dd_w")
 
 
+async def prepare_ledger() -> None:
+    """Fija (una sola vez) el corte del ledger con comisión de dos puntas, ANTES de registrar jobs."""
+    try:
+        from src.core.db import get_db
+        from src.portfolio.savings import ensure_ledger_cutover
+        cutover = await ensure_ledger_cutover(get_db())
+        log.info("ledger_cutover", since=cutover.isoformat())
+    except Exception as e:
+        log.error("ledger_cutover_failed", error=str(e), exc_info=True)
+
+
 async def run_startup_jobs() -> None:
     """
     Corre los jobs principales una vez al arrancar, para no esperar

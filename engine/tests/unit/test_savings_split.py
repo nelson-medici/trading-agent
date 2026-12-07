@@ -75,6 +75,21 @@ class FakeDB:
         self.client = _Client(self)
         self._n = itertools.count()
 
+    async def select(self, table, columns=None, filters=None, order_by=None, limit=None):
+        rows = [dict(r) for r in self.tables.get(table, [])
+                if all(r.get(k) == v for k, v in (filters or {}).items())]
+        return rows[:limit] if limit else rows
+
+    async def upsert(self, table, data, on_conflict=None, ignore_duplicates=False):
+        rows = self.tables.setdefault(table, [])
+        for r in rows:
+            if r.get(on_conflict) == data.get(on_conflict):
+                if not ignore_duplicates:
+                    r.update(data)
+                return [r]
+        rows.append(dict(data))
+        return [data]
+
     async def insert(self, table, data):
         rows = data if isinstance(data, list) else [data]
         if self.fail_on and self.fail_on(rows):

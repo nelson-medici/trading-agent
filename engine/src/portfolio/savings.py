@@ -31,6 +31,7 @@ _QUANT = Decimal("0.000001")
 _KEY_RE = re.compile(r"\[savings_split " + re.escape(SPLIT_TAG_VERSION) + r" trade=([^\]\s]+)\]")
 PAGE_SIZE = 1000
 BACKFILL_GRACE = timedelta(minutes=10)
+LEDGER_CUTOVER_KEY = "accounting.ledger_two_sided_fees_since"
 
 
 # ============================================================
@@ -56,6 +57,42 @@ def split_amount(pnl_usd: Any) -> Decimal:
     if pnl is None or pnl <= 0:
         return Decimal("0")
     return (pnl * SAVINGS_SPLIT_PCT).quantize(_QUANT, rounding=ROUND_HALF_EVEN)
+
+
+def entry_commission_from_exit(exit_comm: Any, entry_price: Any, exit_price: Any) -> float:
+    """Comisión de entrada estimada con la misma tasa por punta que la de salida:
+    exit_comm * entry / exit. 0 si exit_price <= 0, comisión <= 0 o datos inválidos."""
+    try:
+        c, en, ex = float(exit_comm), float(entry_price), float(exit_price)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (math.isfinite(c) and math.isfinite(en) and math.isfinite(ex)):
+        return 0.0
+    if ex <= 0 or c <= 0 or en <= 0:
+        return 0.0
+    return c * en / ex
+
+
+def split_base(trade: dict, ledger_cutover: Optional[datetime]) -> Optional[Decimal]:
+    """Base neta (de ambas comisiones) sobre la que se calcula el 40 %.
+
+    Fila legada (exit_at < corte) que no es del scalper: su pnl_usd solo descuenta la comisión
+    de salida, así que se resta además la de entrada estimada. Cualquier otra fila ya es neta.
+    None si pnl_usd no es numérico.
+    """
+    pnl = _to_decimal(trade.get("pnl_usd"))
+    if pnl is None:
+        return None
+    if ledger_cutover is None:
+        return pnl
+    name = str(trade.get("strategy_name") or "")
+    if name.startswith("scalper") or _parse_ts(trade.get("exit_at")) >= _parse_ts(ledger_cutover):
+        return pnl
+    exit_comm = _to_decimal(trade.get("commission_usd"))
+    if exit_comm is None or exit_comm <= 0:
+        return pnl
+    entry_comm = entry_commission_from_exit(exit_comm, trade.get("entry_price"), trade.get("exit_price"))
+    return pnl - Decimal(str(entry_comm))
 
 
 def split_key(trade_id: Any) -> str:
@@ -89,6 +126,8 @@ def plan_transfers(
     processed_trade_ids: Iterable[str],
     pool_balances: dict,
     backfill_before: Optional[datetime] = None,
+    ledger_cutover: Optional[datetime] = None,
+    performed_at: Optional[str] = None,
 ) -> list[list[dict]]:
     """Plan puro: un PAR [retiro origen, depósito savings] por cada trade ganador sin procesar.
 
@@ -108,14 +147,17 @@ def plan_transfers(
     candidates.sort(key=lambda c: (c[0], c[1]))
 
     plan: list[list[dict]] = []
+    seen: set[str] = set()
     for exit_at, tid, pool, t in candidates:
-        if tid in processed:
+        if tid in processed or tid in seen:
             continue
-        amount = split_amount(t.get("pnl_usd"))
+        net = split_base(t, ledger_cutover)
+        amount = split_amount(net)
         if amount <= 0:
             continue
+        seen.add(tid)
         key = split_key(tid)
-        pnl = _to_decimal(t["pnl_usd"]).quantize(_QUANT, rounding=ROUND_HALF_EVEN)
+        pnl = net.quantize(_QUANT, rounding=ROUND_HALF_EVEN)
         sym = t.get("symbol") or "?"
         suffix = " · backfill" if (cutoff is not None and exit_at < cutoff) else ""
         base = f"{key} 40% de ganancia neta {pnl} de {sym} ({pool})"
@@ -123,12 +165,14 @@ def plan_transfers(
         savings_after = balances.get(SAVINGS_POOL, Decimal("0")) + amount
         balances[pool] = origin_after
         balances[SAVINGS_POOL] = savings_after
-        plan.append([
-            {"pool": pool, "event_type": "withdrawal", "amount_usd": float(amount),
-             "balance_after_usd": float(origin_after), "notes": f"{base} → savings{suffix}"},
-            {"pool": SAVINGS_POOL, "event_type": "deposit", "amount_usd": float(amount),
-             "balance_after_usd": float(savings_after), "notes": f"{base} ← {pool}{suffix}"},
-        ])
+        wd = {"pool": pool, "event_type": "withdrawal", "amount_usd": float(amount),
+              "balance_after_usd": float(origin_after), "notes": f"{base} → savings{suffix}"}
+        dp = {"pool": SAVINGS_POOL, "event_type": "deposit", "amount_usd": float(amount),
+              "balance_after_usd": float(savings_after), "notes": f"{base} ← {pool}{suffix}"}
+        if performed_at:
+            wd["performed_at"] = performed_at
+            dp["performed_at"] = performed_at
+        plan.append([wd, dp])
     return plan
 
 
@@ -201,12 +245,42 @@ def balances_from_events(events: Iterable[dict]) -> dict[str, Decimal]:
     return bal
 
 
+async def ensure_ledger_cutover(db) -> datetime:
+    """Devuelve el instante desde el cual trades.pnl_usd es neto de AMBAS comisiones.
+    Si la config no existe la crea con el momento actual (idempotente: nunca pisa un valor)."""
+    rows = await db.select("config", ["value"], {"key": LEDGER_CUTOVER_KEY})
+    if rows and rows[0].get("value"):
+        return _parse_ts(rows[0]["value"])
+    ts = datetime.now(timezone.utc)
+    await db.upsert(
+        "config",
+        {"key": LEDGER_CUTOVER_KEY, "value": ts.isoformat(), "category": "accounting",
+         "description": "Desde este instante trades.pnl_usd es neto de comisión de entrada y salida"},
+        on_conflict="key", ignore_duplicates=True,
+    )
+    # Relee: si otro proceso ganó la carrera, vale su valor
+    rows = await db.select("config", ["value"], {"key": LEDGER_CUTOVER_KEY})
+    if rows and rows[0].get("value"):
+        return _parse_ts(rows[0]["value"])
+    return ts
+
+
 async def reconcile_savings(db, now: Optional[datetime] = None) -> dict:
     """Crea las transferencias pendientes (idempotente). Un insert (2 filas) por transferencia."""
     now = now or datetime.now(timezone.utc)
     backfill_before = now - BACKFILL_GRACE
+    try:
+        cutover = await ensure_ledger_cutover(db)
+    except Exception as e:
+        # Sin corte conocido no se puede fijar la base de filas legadas: no transferir este ciclo
+        log.error("ledger_cutover_unavailable", error=str(e))
+        return {"transfers": 0, "total_usd": 0.0, "by_pool": {}, "skipped": "no_cutover"}
+    performed_at = now.astimezone(timezone.utc).isoformat()
 
-    trades = await fetch_all(db, "trades", "id,pool,pnl_usd,exit_at,symbol", gt=("pnl_usd", 0))
+    trades = await fetch_all(
+        db, "trades",
+        "id,pool,pnl_usd,exit_at,symbol,commission_usd,entry_price,exit_price,strategy_name",
+        gt=("pnl_usd", 0))
     events = await fetch_all(db, "capital_events", "id,pool,event_type,amount_usd,notes")
     balances = balances_from_events(events)
     processed = {
@@ -217,7 +291,8 @@ async def reconcile_savings(db, now: Optional[datetime] = None) -> dict:
     summary: dict = {"transfers": 0, "total_usd": 0.0, "by_pool": {}}
     failed: set[str] = set()
     while True:
-        plan = plan_transfers(trades, processed | failed, balances, backfill_before)
+        plan = plan_transfers(trades, processed | failed, balances, backfill_before,
+                              ledger_cutover=cutover, performed_at=performed_at)
         if not plan:
             break
         replan = False
