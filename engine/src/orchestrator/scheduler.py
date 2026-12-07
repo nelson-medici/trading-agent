@@ -84,6 +84,10 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_candle_watcher, CronTrigger(minute=10), id="candle_watcher",
                       max_instances=1, coalesce=True)
 
+    # E12: registrador prospectivo de patrones de velas 5m/15m (solo sombra), 40 s después de cada cierre de 5m
+    scheduler.add_job(jobs.run_candle_shadow, CronTrigger(minute="*/5", second=40), id="candle_shadow",
+                      max_instances=1, coalesce=True, misfire_grace_time=60)
+
     # Attention levels: evalúa qué símbolos necesitan más frecuencia (cada 15 min)
     scheduler.add_job(jobs.update_attention_levels, IntervalTrigger(minutes=15), id="attention_levels",
                       max_instances=1, coalesce=True)

@@ -1227,6 +1227,17 @@ async def run_candle_watcher() -> None:
         log.error("candle_watcher_failed", error=str(e), exc_info=True)
 
 
+async def run_candle_shadow() -> None:
+    """Cada 5 min (+40 s). Registrador prospectivo E12: patrones de velas 5m/15m en sombra (solo escribe señales)."""
+    try:
+        from src.research.candle_shadow import record_signals
+        n = await record_signals()
+        if n:
+            log.info("candle_shadow_recorded", signals=n)
+    except Exception as e:
+        log.error("candle_shadow_failed", error=str(e), exc_info=True)
+
+
 async def update_attention_levels() -> None:
     """Cada 15 min. Evalúa qué nivel de atención merece cada símbolo."""
     try:
