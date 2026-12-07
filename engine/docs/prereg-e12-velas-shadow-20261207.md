@@ -88,3 +88,19 @@ decisión explícita de Nelson.
 `engine/src/research/candle_shadow.py` (registrador, job cada 5 min; escribe en `strategy_signals`, strategy
 `e12_candle_<patrón>_<marco>`, pool `research`, metadata.shadow = true, idempotente por símbolo × marco × patrón × vela)
 y `engine/scripts/candle_shadow_report.py` (resolución, base, métricas, sandbox). El evaluador de `predictions` no se toca.
+
+## Enmienda v1.1 — 2026-12-07 05:20 UTC (antes de registrar ninguna señal; el registrador no se desplegó aún)
+Aclaraciones surgidas de la revisión independiente; ninguna se basa en datos de E12 (no existen todavía):
+1. Mitades: el Δ de cada mitad usa p0 de la base **de esa misma mitad** (no la del período completo). Mitad = punto medio
+   temporal de [inicio, fin].
+2. Solo velas cerradas también en la resolución: el informe descarta la vela en curso; una señal sin sus 12 velas
+   cerradas queda pendiente y se excluye.
+3. Unicidad: una señal = (símbolo, marco, patrón, apertura de t). Duplicados se descartan en la escritura (restricción
+   única) y en el informe.
+4. Almacenamiento: tabla propia `candle_shadow_signals` en lugar de `strategy_signals`, para no desplazar a los otros
+   experimentos en el portal. Se guarda el cierre de t como referencia y el ATR; entrada, objetivo y stop se calculan con
+   la apertura de t+1 en la resolución.
+5. Sandbox: la exposición simultánea puede superar el capital (nocional min(10, equity realizado) por señal, sin control
+   de margen); se informa la exposición máxima. Una señal que no puede resolverse por falta de velas 2·H después de t
+   libera su símbolo × marco y se informa como no resoluble.
+6. Doji: HAMMER/SHOOTING_STAR/PIN con cuerpo 0 disparan (lectura literal).
