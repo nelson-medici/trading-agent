@@ -366,7 +366,7 @@ export default function OverviewView() {
           tone={(summary.total_gain ?? 0) > 0 ? "success" : (summary.total_gain ?? 0) < 0 ? "danger" : "neutral"}
           icon={TrendingUp} />
         <KpiCard label="Ahorro retirable" value={formatUsd(savingsBalance)}
-          sub="40% de ganancias realizadas"
+          sub="30% de ganancias"
           tone={savingsBalance > 0 ? "success" : "neutral"} icon={Wallet} />
         <KpiCard label="Drawdown" value={summary.current_dd != null ? formatPct(summary.current_dd) : "—"}
           tone={summary.current_dd && summary.current_dd > 0.08 ? "warn" : "neutral"} icon={Gauge} />
@@ -760,7 +760,7 @@ function HitRateCard({ hr, error }: { hr: HitRate | null; error: boolean }) {
   const value = error ? "—" : !hr || hr.n_resolved === 0 ? "—" : pct(rate, 1);
   const sub = error ? "no se pudo cargar"
     : !hr || hr.n_resolved === 0 ? "sin evaluadas en 30 d"
-    : `n=${hr.n_resolved} · IC ${pct(hr.wilson_lo)}–${pct(hr.wilson_hi)} · preliminar`;
+    : `n=${hr.n_resolved} · IC95 ${pct(hr.wilson_lo)}–${pct(hr.wilson_hi)} · preliminar`;
   const tooltip = hr && !error
     ? `% de acierto del sistema, últimos 30 días (meta ${pct(HIT_RATE_TARGET)}).\n` +
       `Acierto = correctas / evaluadas (correctas + erróneas + parciales), solo predicciones direccionales; parcial = no acierto.\n` +
