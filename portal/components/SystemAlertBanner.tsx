@@ -28,7 +28,7 @@ function ago(min: number): string {
   return h < 48 ? `${h} h ${min % 60} min` : `${Math.floor(h / 24)} días`;
 }
 
-export default function SystemBanner() {
+export default function SystemAlertBanner() {
   const supabase = useMemo(() => createClient(), []);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [hidden, setHidden] = useState<Record<string, number>>({}); // key → hasta cuándo ocultar (ms)
