@@ -609,20 +609,4 @@ async def _end_session(store, sess, st, reason, detail, now) -> None:
         {"session_id": sess["id"], "reason": reason, "pnl_usd": st["realized_pnl_usd"]},
     )
     log.info("scalper_session_ended", reason=reason, pnl=round(st["realized_pnl_usd"], 4))
-
-    # ── Profit Split: move a portion of profits to savings ──
-    pnl = st["realized_pnl_usd"]
-    if pnl > 0:
-        p = merged_params(sess.get("params"))
-        save_pct = float(p.get("profit_save_pct", 0.3))  # default: 30% to savings
-        if save_pct > 0:
-            to_save = round(pnl * save_pct, 4)
-            to_reinvest = round(pnl - to_save, 4)
-            try:
-                pool = p.get("capital_pool", "scalper")
-                await store.profit_split(pool, to_save, sess["id"], sess["symbol"])
-                log.info("scalper_profit_split", symbol=sess["symbol"],
-                         total_pnl=round(pnl, 4), saved=to_save, reinvested=to_reinvest,
-                         save_pct=save_pct)
-            except Exception as e:
-                log.error("scalper_profit_split_failed", error=str(e))
+    # Savings: la transferencia del 40 % de cada ganancia la hace solo portfolio/savings.py (job de reconciliación).

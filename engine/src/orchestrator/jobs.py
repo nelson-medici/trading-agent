@@ -4,9 +4,12 @@ Cada job es idempotente y loggea su estado.
 Soporta múltiples pools (core, tactical) con config aislada.
 """
 import uuid
+from typing import Optional
 import structlog
 from datetime import datetime, timezone
 import pandas as pd
+
+from src.portfolio.savings import entry_commission_from_exit
 
 log = structlog.get_logger()
 
@@ -745,6 +748,7 @@ async def watch_positions() -> None:
                             half_size = size * 0.5
                             partial_pnl = (entry - current_price) * half_size
                             commission = half_size * current_price * 0.001
+                            commission += entry_commission_from_exit(commission, entry, current_price)
                             await db.insert("trades", {
                                 "symbol": pos["symbol"], "side": "SHORT",
                                 "size_units": half_size,
@@ -789,6 +793,7 @@ async def watch_positions() -> None:
                             current_price = float(fill.get("avg_fill_price") or current_price)
                             partial_pnl = (current_price - entry) * half_size
                             commission = float(fill.get("commission") or 0)
+                            commission += entry_commission_from_exit(commission, entry, current_price)
                             await db.insert("trades", {
                                 "symbol": pos["symbol"], "side": "LONG",
                                 "size_units": half_size,
@@ -925,6 +930,8 @@ async def _close_paper_position(position: dict, exit_price: float, reason: str) 
         return
     exit_price = float(fill.get("avg_fill_price") or exit_price)
     commission = float(fill.get("commission") or 0)
+    # La comisión de entrada solo vive en orders.commission_paid: se suma al ledger (ambas puntas)
+    commission += entry_commission_from_exit(commission, entry, exit_price)
 
     # Detect SHORT: stop above entry means it was a short position
     is_short = stop > entry
@@ -1032,6 +1039,8 @@ async def snapshot_equity() -> None:
     pools = set(cfg.enabled_pools())
     # Always include scalper — it has trades and capital but no pools.scalper config
     pools.add("scalper")
+    # Savings siempre: recibe transferencias aunque la lectura de capital_events falle o se trunque
+    pools.add("savings")
     # Also include any pool that has capital events
     try:
         cap_pools = await db.select("capital_events", ["pool"])
@@ -1045,19 +1054,78 @@ async def snapshot_equity() -> None:
         await _snapshot_pool(pool_name)
 
 
+HWM_FLOW_KEY = "accounting.hwm_flow_adjusted_v1"
+
+
+async def run_savings_reconcile() -> None:
+    """Cada 1 min. ÚNICO lugar que crea transferencias a Savings (40 % de cada ganancia neta)."""
+    try:
+        from src.core.db import get_db
+        from src.portfolio.savings import reconcile_savings
+        await reconcile_savings(get_db())
+    except Exception as e:
+        log.error("savings_reconcile_failed", error=str(e), exc_info=True)
+
+
+async def _rebaseline_hwm(db, pool_name: str) -> Optional[tuple[float, dict]]:
+    """Una sola vez por pool: calcula el HWM descontando los flujos de capital. NO marca el pool como
+    hecho (eso lo hace _mark_rebaselined tras insertar el snapshot). None si ya estaba hecho o falló."""
+    from src.portfolio.savings import fetch_all, replay_hwm
+    try:
+        rows = await db.select("config", ["value"], {"key": HWM_FLOW_KEY})
+        done = dict(rows[0]["value"]) if rows and isinstance(rows[0].get("value"), dict) else {}
+        if pool_name in done:
+            return None
+        snaps = await fetch_all(db, "equity_snapshots", "id,ts,total_equity_usd", order="id",
+                                eq=("pool", pool_name))
+        evs = await fetch_all(db, "capital_events", "id,event_type,amount_usd,performed_at", order="id",
+                              eq=("pool", pool_name))
+        hwm = replay_hwm(
+            [(r["ts"], float(r["total_equity_usd"])) for r in snaps],
+            [(e["performed_at"], float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1))
+             for e in evs],
+        )
+        done[pool_name] = _utc_now_iso()
+        return hwm, done
+    except Exception as e:
+        log.warning("hwm_rebaseline_failed", pool=pool_name, error=str(e))
+        return None
+
+
+async def _mark_rebaselined(db, pool_name: str, done: dict, hwm: float) -> None:
+    """Marca el pool como re-baselineado. Solo se llama tras insertar con éxito el snapshot."""
+    try:
+        await db.upsert("config", {"key": HWM_FLOW_KEY, "value": done, "category": "accounting",
+                                   "description": "Pools con HWM re-baselineado descontando flujos de capital"},
+                        on_conflict="key")
+        log.info("hwm_rebaselined", pool=pool_name, hwm=round(hwm, 4))
+    except Exception as e:
+        log.warning("hwm_rebaseline_mark_failed", pool=pool_name, error=str(e))
+
+
 async def _snapshot_pool(pool_name: str) -> None:
     from src.core.db import get_db
+    from src.portfolio.savings import adjusted_hwm, flow_adjusted_daily_pnl, fetch_all
     db = get_db()
 
     last = await db.select("equity_snapshots", filters={"pool": pool_name}, order_by="-ts", limit=1)
     prev_equity = float(last[0]["total_equity_usd"]) if last else 0.0
     hwm = float(last[0]["high_water_mark"]) if last else 0.0
 
-    cap_events = await db.select("capital_events", ["amount_usd", "event_type"], filters={"pool": pool_name})
+    # Paginado: PostgREST corta en 1000 filas y Savings acumula una fila por transferencia
+    cap_events = await fetch_all(db, "capital_events", "id,amount_usd,event_type,performed_at",
+                                 eq=("pool", pool_name))
     total_deposited = sum(
         float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1)
         for e in cap_events
     )
+    # Flujo neto de capital desde el último snapshot: no es ganancia ni pérdida
+    net_flow = 0.0
+    if last:
+        last_ts = pd.to_datetime(last[0]["ts"], utc=True)
+        for e in cap_events:
+            if e.get("performed_at") and pd.to_datetime(e["performed_at"], utc=True) > last_ts:
+                net_flow += float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1)
 
     positions = await db.select("positions", filters={"pool": pool_name})
     positions_value = 0.0
@@ -1067,7 +1135,7 @@ async def _snapshot_pool(pool_name: str) -> None:
         positions_value += float(p["size_units"]) * current
         unrealized += float(p.get("unrealized_pnl_usd") or 0)
 
-    trades = await db.select("trades", ["pnl_usd"], filters={"pool": pool_name})
+    trades = await fetch_all(db, "trades", "id,pnl_usd", eq=("pool", pool_name))
     realized = sum(float(t["pnl_usd"]) for t in trades)
 
     cost_basis = sum(
@@ -1077,8 +1145,14 @@ async def _snapshot_pool(pool_name: str) -> None:
     cash = total_deposited + realized - cost_basis
 
     total_equity = cash + positions_value
-    new_hwm = max(hwm, total_equity)
+    rb = await _rebaseline_hwm(db, pool_name)
+    rebased = rb[0] if rb else None
+    if rebased is not None:
+        new_hwm = max(rebased, total_equity) if rebased > 0 else total_equity
+    else:
+        new_hwm = adjusted_hwm(hwm, net_flow, total_equity)
     dd = (new_hwm - total_equity) / new_hwm if new_hwm > 0 else 0
+    daily_pnl = flow_adjusted_daily_pnl(total_equity, prev_equity, net_flow)
 
     await db.insert("equity_snapshots", {
         "ts": _utc_now_iso(),
@@ -1086,12 +1160,14 @@ async def _snapshot_pool(pool_name: str) -> None:
         "cash_usd": cash,
         "positions_value_usd": positions_value,
         "unrealized_pnl_usd": unrealized,
-        "daily_pnl_usd": total_equity - prev_equity,
-        "daily_pnl_pct": (total_equity - prev_equity) / prev_equity if prev_equity > 0 else 0,
+        "daily_pnl_usd": daily_pnl,
+        "daily_pnl_pct": daily_pnl / prev_equity if prev_equity > 0 else 0,
         "drawdown_from_hwm_pct": dd,
         "high_water_mark": new_hwm,
         "pool": pool_name,
     })
+    if rb:
+        await _mark_rebaselined(db, pool_name, rb[1], rb[0])
 
     log.info("equity_snapshot", pool=pool_name, total=round(total_equity, 2), cash=round(cash, 2), dd=round(dd * 100, 2))
 

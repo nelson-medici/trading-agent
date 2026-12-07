@@ -196,62 +196,10 @@ async def run_auto_tuner() -> dict:
             },
         })
 
-    # 6. Auto-compound: redistribute savings to active pools
-    try:
-        await _redistribute_savings(db)
-    except Exception as e:
-        log.error("savings_redistribute_failed", error=str(e))
+    # Nota: no hay redistribución automática de Savings. Savings es fondo de preservación;
+    # sus retiros son solo decisión explícita (manual desde el portal).
 
     return summary
-
-
-async def _redistribute_savings(db) -> None:
-    """Move accumulated savings back to active pools for compounding.
-
-    Strategy: 70% of savings goes back to pools (proportional to their performance),
-    30% stays as reserve. Only triggers when savings > $5.
-    """
-    # Get current savings balance
-    rows = await db.select("capital_events", ["amount_usd", "event_type"], {"pool": "savings"})
-    savings_balance = sum(
-        float(r["amount_usd"]) if r["event_type"] == "deposit" else -float(r["amount_usd"])
-        for r in rows
-    )
-
-    if savings_balance < 5.0:
-        return  # not enough to redistribute
-
-    reinvest_pct = 0.7  # 70% goes back to pools
-    to_reinvest = round(savings_balance * reinvest_pct, 2)
-
-    # Split equally among active pools
-    active_pools = ["scalper", "core", "tactical"]
-    per_pool = round(to_reinvest / len(active_pools), 4)
-
-    if per_pool < 1.0:
-        return  # not enough per pool
-
-    # Withdraw from savings
-    await db.insert("capital_events", {
-        "pool": "savings", "event_type": "withdrawal", "amount_usd": to_reinvest,
-        "notes": f"Auto-compound: redistributing ${to_reinvest:.2f} to active pools",
-    })
-
-    # Deposit to each pool
-    for pool in active_pools:
-        await db.insert("capital_events", {
-            "pool": pool, "event_type": "deposit", "amount_usd": per_pool,
-            "notes": f"Auto-compound from savings (${per_pool:.2f})",
-        })
-
-    log.info("savings_redistributed", total=to_reinvest, per_pool=per_pool,
-             savings_remaining=round(savings_balance - to_reinvest, 2))
-
-    await db.insert("alerts", {
-        "level": "info", "category": "capital",
-        "title": f"[auto-compound] ${to_reinvest:.2f} redistribuido",
-        "message": f"Savings: ${savings_balance:.2f} → ${per_pool:.2f} a cada pool activo. Reserva: ${savings_balance - to_reinvest:.2f}",
-    })
 
 
 async def _apply_adjustment(db, adj: ParameterAdjustment) -> bool:

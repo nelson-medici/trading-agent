@@ -5,6 +5,7 @@ import SymbolLink from "@/components/SymbolLink";
 import { createClient } from "@/lib/supabase";
 import { formatUsd, formatPct } from "@/lib/utils";
 import { POOL_INITIAL_USD, POOL_ORDER, POOL_LABEL } from "@/lib/nav";
+import { fetchAllRows, poolCapital, poolPnl, type CapitalEvent } from "@/lib/capital";
 import {
   Wallet, Gauge, TrendingUp, DollarSign,
   Layers, Brain, Timer, Bell, History,
@@ -189,7 +190,14 @@ export default function OverviewView() {
   useEffect(() => {
     async function load() {
       const since30 = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
-      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, savingsRes, radarRes, snapRes, trades30Res, poolCfgRes, fgRes] = await Promise.all([
+            // Paginados: PostgREST corta en 1000 filas y Savings acumula una fila por transferencia
+      const capEventsPromise = fetchAllRows<CapitalEvent>((a, b) =>
+        supabase.from("capital_events").select("pool, event_type, amount_usd, notes").order("id").range(a, b))
+        .catch(() => null);
+      const savingsEventsPromise = fetchAllRows<{ event_type: string; amount_usd: number }>((a, b) =>
+        supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "savings").order("id").range(a, b))
+        .catch(() => null);
+      const [summaryRes, scoresRes, posRes, tradesRes, scalperRes, alertsRes, effRes, exitRes, marketRes, radarRes, snapRes, trades30Res, poolCfgRes, fgRes, capEvents, savingsEvents] = await Promise.all([
         supabase.from("v_dashboard_summary").select("*").single(),
         supabase.from("scores").select("symbol, score_total, state, passes_high_confidence, ts").order("ts", { ascending: false }).limit(30),
         supabase.from("positions").select("symbol, size_units, entry_price, current_price, unrealized_pnl_usd, unrealized_pnl_pct, pool"),
@@ -199,12 +207,13 @@ export default function OverviewView() {
         supabase.from("v_effectiveness_summary").select("*").maybeSingle(),
         supabase.from("v_effectiveness_by_exit_reason").select("*"),
         supabase.from("features").select("symbol, fear_greed, rsi, regime, adx, price_above_sma200, volatility_regime").in("symbol", ["BTC/USDT", "ETH/USDT"]).order("ts", { ascending: false }).limit(2),
-        supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "savings"),
         supabase.from("scalper_scan").select("symbol, score, note, consecutive_hits").gte("score", 25).order("score", { ascending: false }).limit(4),
         supabase.from("equity_snapshots").select("pool, total_equity_usd, cash_usd, positions_value_usd, drawdown_from_hwm_pct, ts").order("ts", { ascending: false }).limit(60),
         supabase.from("trades").select("pool, pnl_usd, exit_at").gte("exit_at", since30).limit(2000),
         supabase.from("config").select("key, value").in("key", ["pools.core", "pools.tactical", "pools.equities", "scalper.auto_start", "strategies.equities_intraday"]),
         supabase.from("market_context").select("indicator, data, created_at").eq("indicator", "fear_greed").order("created_at", { ascending: false }).limit(1),
+        capEventsPromise,
+        savingsEventsPromise,
       ]);
 
       try {
@@ -240,9 +249,8 @@ export default function OverviewView() {
       }
       if (effRes.data) setEffectiveness(effRes.data as Effectiveness);
       if (exitRes.data) setExitBreakdown(exitRes.data as ExitBreakdown[]);
-      if (savingsRes.data) {
-        const events = savingsRes.data as { event_type: string; amount_usd: number }[];
-        const bal = events.reduce((acc, e) => acc + (e.event_type === "deposit" ? Number(e.amount_usd) : -Number(e.amount_usd)), 0);
+      if (savingsEvents) {
+        const bal = savingsEvents.reduce((acc, e) => acc + (e.event_type === "deposit" ? Number(e.amount_usd) : -Number(e.amount_usd)), 0);
         setSavingsBalance(bal);
       }
       if (radarRes.data) setRadarSignals(radarRes.data as RadarSignal[]);
@@ -259,7 +267,10 @@ export default function OverviewView() {
         for (const pool of POOL_ORDER) {
           const sn = latest.get(pool);
           if (!sn) continue;
-          const initial = POOL_INITIAL_USD[pool] ?? 100;
+          const equity = Number(sn.total_equity_usd);
+          const { pnl, pnlPct } = capEvents
+            ? poolPnl(pool, equity, poolCapital(capEvents, pool), POOL_INITIAL_USD[pool] ?? 100)
+            : { pnl: equity - (POOL_INITIAL_USD[pool] ?? 100), pnlPct: equity / (POOL_INITIAL_USD[pool] ?? 100) - 1 };
           const tr = t30.filter((t) => t.pool === pool);
           const wins = tr.filter((t) => Number(t.pnl_usd) > 0);
           const losses = tr.filter((t) => Number(t.pnl_usd) <= 0);
@@ -280,8 +291,7 @@ export default function OverviewView() {
           }
           rows.push({
             pool, label: POOL_LABEL[pool] ?? pool, status, statusNote: note,
-            equity: Number(sn.total_equity_usd), pnl: Number(sn.total_equity_usd) - initial,
-            pnlPct: initial > 0 ? (Number(sn.total_equity_usd) - initial) / initial : 0,
+            equity, pnl, pnlPct,
             dd: Number(sn.drawdown_from_hwm_pct ?? 0), cash: Number(sn.cash_usd),
             positions: pos.filter((p) => p.pool === pool).length,
             n30: tr.length, wins30: wins.length,
@@ -365,8 +375,8 @@ export default function OverviewView() {
           sub={summary.total_gain_pct != null ? `${(summary.total_gain_pct * 100).toFixed(2)}%` : undefined}
           tone={(summary.total_gain ?? 0) > 0 ? "success" : (summary.total_gain ?? 0) < 0 ? "danger" : "neutral"}
           icon={TrendingUp} />
-        <KpiCard label="Ahorro retirable" value={formatUsd(savingsBalance)}
-          sub="30% de ganancias"
+        <KpiCard label="Savings" value={formatUsd(savingsBalance)}
+          sub="40% de cada ganancia neta"
           tone={savingsBalance > 0 ? "success" : "neutral"} icon={Wallet} />
         <KpiCard label="Drawdown" value={summary.current_dd != null ? formatPct(summary.current_dd) : "—"}
           tone={summary.current_dd && summary.current_dd > 0.08 ? "warn" : "neutral"} icon={Gauge} />
