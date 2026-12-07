@@ -300,7 +300,7 @@ export default function OverviewView() {
     }
 
     load();
-    const iv = setInterval(load, 15000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 15000);
     return () => clearInterval(iv);
   }, [supabase]);
 

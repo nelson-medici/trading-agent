@@ -65,7 +65,7 @@ export default function AlertsPage() {
   useEffect(() => {
     if (loading) return;
     load();
-    const iv = setInterval(load, 15000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 15000);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, fDays]);

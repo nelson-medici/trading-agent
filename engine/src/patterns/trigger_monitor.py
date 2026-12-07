@@ -69,6 +69,27 @@ async def run_trigger_monitor() -> None:
         log.error("trigger_monitor_failed", error=str(e))
 
 
+_CANDLE_TTL_SEC = 300
+_candle_cache: dict[tuple[str, str], tuple[float, list]] = {}
+
+
+async def _candles_cached(db, symbol: str, timeframe: str) -> list:
+    import time
+    key = (symbol, timeframe)
+    hit = _candle_cache.get(key)
+    if hit and time.time() - hit[0] < _CANDLE_TTL_SEC:
+        return hit[1]
+    rows = await db.select(
+        "ohlcv",
+        ["ts", "open", "high", "low", "close", "volume"],
+        filters={"symbol": symbol, "timeframe": timeframe},
+        order_by="-ts",
+        limit=50,
+    )
+    _candle_cache[key] = (time.time(), rows)
+    return rows
+
+
 async def _check_trigger(db, trigger: dict, now: datetime) -> None:
     trigger_id = trigger["id"]
     symbol = trigger["symbol"]
@@ -85,13 +106,9 @@ async def _check_trigger(db, trigger: dict, now: datetime) -> None:
             log.info("trigger_expired", id=trigger_id, symbol=symbol)
             return
 
-    # Obtener velas
-    candles = await db.select(
-        "ohlcv",
-        filters={"symbol": symbol, "timeframe": timeframe},
-        order_by="-ts",
-        limit=50,
-    )
+    # Obtener velas (cache compartido: muchos triggers miran el mismo símbolo/timeframe y las
+    # velas en la DB solo cambian con la ingesta; antes eran ~275k lecturas/día de egress)
+    candles = await _candles_cached(db, symbol, timeframe)
     if not candles or len(candles) < 5:
         return
 

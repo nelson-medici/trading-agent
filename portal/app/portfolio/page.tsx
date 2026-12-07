@@ -118,7 +118,7 @@ export default function PortfolioPage() {
       if (eqRes.data) setEquity(eqRes.data as Equity[]);
     }
     load();
-    const iv = setInterval(load, 15000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 15000);
     return () => clearInterval(iv);
   }, [supabase, loading]);
 
@@ -132,7 +132,7 @@ export default function PortfolioPage() {
       if (data) setCloseReqs(data as CloseRequest[]);
     }
     loadReqs();
-    const iv = setInterval(loadReqs, 5000);
+    const iv = setInterval(() => { if (!document.hidden) loadReqs(); }, 5000);
     return () => clearInterval(iv);
   }, [supabase, loading]);
 

@@ -1338,6 +1338,7 @@ async def evaluate_strategies() -> None:
         return
 
     portfolio = PortfolioManager()
+    candle_cache: dict[tuple[str, str], list] = {}  # una lectura por símbolo/timeframe por corrida
 
     for strat_name, strat_cfg in strategies_config.items():
         if not strat_cfg.get("enabled", False):
@@ -1368,12 +1369,16 @@ async def evaluate_strategies() -> None:
                 try:
                     # Las estrategias con EMA200 necesitan >=210 velas; pedimos 500
                     # para tener margen y matchear el límite de ingestión.
-                    rows = await db.select(
-                        "ohlcv",
-                        filters={"symbol": symbol, "timeframe": timeframe},
-                        order_by="-ts",
-                        limit=500,
-                    )
+                    ck = (symbol, timeframe)
+                    if ck not in candle_cache:
+                        candle_cache[ck] = await db.select(
+                            "ohlcv",
+                            ["ts", "open", "high", "low", "close", "volume"],
+                            filters={"symbol": symbol, "timeframe": timeframe},
+                            order_by="-ts",
+                            limit=500,
+                        )
+                    rows = candle_cache[ck]
                     if len(rows) < 50:
                         continue
                     df = pd.DataFrame(rows)
