@@ -13,6 +13,7 @@ class _Q:
     """Imita el builder de supabase-py: pagina como PostgREST (máx. 1000 filas por página)."""
     def __init__(self, rows):
         self.rows, self._gte, self._nn, self._order, self._rng = rows, None, None, None, (0, 999)
+        self._eq = []
         self.not_ = self
 
     def select(self, cols):
@@ -20,6 +21,10 @@ class _Q:
 
     def is_(self, col, val):
         self._nn = col
+        return self
+
+    def eq(self, col, val):
+        self._eq.append((col, val))
         return self
 
     def gte(self, col, val):
@@ -36,6 +41,8 @@ class _Q:
 
     def execute(self):
         rows = self.rows
+        for c, v in self._eq:
+            rows = [r for r in rows if r.get(c) == v]
         if self._nn:
             rows = [r for r in rows if r.get(self._nn) is not None]
         if self._gte:
@@ -47,15 +54,17 @@ class _Q:
 
 
 class FakeDB:
-    def __init__(self, trades=None, pms=None, ohlcv=None):
+    def __init__(self, trades=None, pms=None, ohlcv=None, scalper_trades=None, scalper_sessions=None):
         self.t, self.p, self.o = trades or [], pms or [], ohlcv or []
+        self.st, self.ss = scalper_trades or [], scalper_sessions or []
         self.client = self
         self.selects = []
         self.inserted = []
         self.insert_error = None
 
     def table(self, name):
-        return _Q({"trades": self.t, "trade_postmortems": self.p, "ohlcv": self.o}[name])
+        return _Q({"trades": self.t, "trade_postmortems": self.p, "ohlcv": self.o,
+                    "scalper_trades": self.st, "scalper_sessions": self.ss}[name])
 
     async def select(self, table, columns=None, filters=None, order_by=None, limit=None):
         self.selects.append((table, filters, order_by, limit))
@@ -289,9 +298,25 @@ async def test_is_short_by_side_overrides_text(monkeypatch):
     assert r3.optimal_entry == 101.0
 
 
-def test_binance_fetch_has_timeout():
-    import inspect
-    assert "ClientTimeout(total=15)" in inspect.getsource(pm._fetch_binance_candles)
+async def test_binance_fetch_has_timeout(monkeypatch):
+    import aiohttp
+    seen = {}
+
+    class _Resp:
+        status = 200
+        async def json(self): return []
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class _Sess:
+        def __init__(self, *a, **kw): seen["timeout"] = kw.get("timeout")
+        def get(self, url): return _Resp()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _Sess)
+    await pm._fetch_binance_candles("BTC/USDT", "1m", NOW - timedelta(hours=1), NOW)
+    assert isinstance(seen["timeout"], aiohttp.ClientTimeout) and seen["timeout"].total == 15
 
 
 def test_jobs_registered_in_scheduler():
@@ -305,7 +330,76 @@ def test_jobs_registered_in_scheduler():
     sch.scheduler.remove_all_jobs()
 
 
-def test_scalper_session_no_longer_runs_postmortem_inline():
-    import inspect
-    from src.scalper import session
-    assert "run_postmortem" not in inspect.getsource(session)
+def _scalper_fixture(pool):
+    exit_at = NOW - timedelta(minutes=60)
+    led = trade(7, strategy_name="scalper_momentum_1m", pool=pool, entry_price=123.45678901,
+                exit_at=exit_at.isoformat(), entry_at=(exit_at - timedelta(minutes=3)).isoformat())
+    st = [{"id": "s1", "session_id": "sess1", "symbol": "BTC/USDT", "status": "closed", "entry_price": 123.456789012,
+           "closed_at": (exit_at + timedelta(seconds=2)).isoformat(), "entry_reason": "momentum breakout RSI 61 vol x3"},
+          {"id": "s2", "session_id": "sess2", "symbol": "BTC/USDT", "status": "closed", "entry_price": 999.0,
+           "closed_at": exit_at.isoformat(), "entry_reason": "otro"}]
+    ss = [{"id": "sess1", "params": {"timeframe": "5m"}}, {"id": "sess2", "params": {"timeframe": "15m"}}]
+    return led, st, ss
+
+
+@pytest.mark.parametrize("pool", ["scalper", "tactical"])
+async def test_sweep_enriches_scalper_trade(calls, pool):
+    led, st, ss = _scalper_fixture(pool)
+    await sw.run_postmortem_sweep(FakeDB([led], scalper_trades=st, scalper_sessions=ss))
+    assert len(calls) == 1
+    assert calls[0]["entry_reason"] == "momentum breakout RSI 61 vol x3"
+    assert calls[0]["params"]["timeframe"] == "5m"
+    assert calls[0]["pool"] == pool and calls[0]["trade_id"] == "t00007"
+
+
+async def test_sweep_scalper_without_match_uses_default_mapping(calls):
+    led, _, _ = _scalper_fixture("scalper")
+    await sw.run_postmortem_sweep(FakeDB([led]))
+    assert calls[0]["entry_reason"] == "long scalper_momentum_1m"
+    assert calls[0]["params"]["timeframe"] == "1m"
+
+
+async def test_null_pool_is_unknown(calls):
+    await sw.run_postmortem_sweep(FakeDB([trade(1, pool=None)]))
+    assert calls[0]["pool"] == "unknown"
+
+
+async def test_periodic_run_skipped_while_backfill_runs(calls):
+    await sw._SWEEP_LOCK.acquire()
+    try:
+        r = await sw.run_postmortem_sweep(FakeDB([trade(1)]), wait_for_lock=False)
+    finally:
+        sw._SWEEP_LOCK.release()
+    assert r == {"skipped_busy": True} and calls == []
+    r2 = await sw.run_postmortem_sweep(FakeDB([trade(1)]), wait_for_lock=False)
+    assert r2["created"] == 1
+
+
+async def test_scalper_session_calls_postmortem_with_ledger_trade_id(monkeypatch):
+    import sys, types
+    from src.scalper import session as sess_mod
+    got = []
+
+    async def fake_pm(db, t):
+        got.append(t)
+
+    async def fake_an(db, t):
+        pass
+    monkeypatch.setattr(pm, "run_postmortem", fake_pm)
+    import src.learning.trade_analyzer as ta
+    monkeypatch.setattr(ta, "analyze_trade", fake_an)
+    import src.core.db as coredb
+    monkeypatch.setattr(coredb, "get_db", lambda: object())
+
+    class Store:
+        async def update_trade(self, tid, data): pass
+        async def insert_ledger_trade(self, data): return {**data, "id": "ledger-123"}
+
+    now = datetime.now(timezone.utc)
+    trade_row = {"id": "x", "symbol": "BTC/USDT", "entry_price": 100.0, "size_units": 1.0,
+                 "opened_at": (now - timedelta(minutes=3)).isoformat(), "entry_reason": "senal X"}
+    p = {"commission_per_side_pct": 0.001, "cooldown_after_loss_min": 1, "capital_pool": "scalper", "timeframe": "5m"}
+    st = {"realized_pnl_usd": 0, "peak_pnl_usd": 0, "wins": 0, "losses": 0, "consecutive_losses": 0}
+    await sess_mod._close_trade(Store(), {"id": "s", "strategy": "scalper_momentum_1m"}, trade_row, 101.0, "target", st, p, now)
+    assert len(got) == 1
+    assert got[0]["trade_id"] == "ledger-123" and got[0]["entry_reason"] == "senal X" and got[0]["pool"] == "scalper"

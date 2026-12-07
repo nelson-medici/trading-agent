@@ -127,7 +127,7 @@ def setup_jobs() -> None:
                       id="daily_history_boot", max_instances=1)
     # Postmortem automático de todo trade cerrado (todas las verticales), idempotente
     scheduler.add_job(jobs.run_postmortem_sweep_job, IntervalTrigger(minutes=30), id="postmortem_sweep",
-                      max_instances=1, coalesce=True)
+                      max_instances=1, coalesce=True, misfire_grace_time=600)
     scheduler.add_job(jobs.run_postmortem_backfill_job,
                       DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=120)),
                       id="postmortem_backfill_boot", max_instances=1)

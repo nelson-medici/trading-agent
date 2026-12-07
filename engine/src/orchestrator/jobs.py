@@ -1281,7 +1281,7 @@ async def run_postmortem_sweep_job() -> None:
     try:
         from src.core.db import get_db
         from src.learning.postmortem_sweep import run_postmortem_sweep
-        counts = await run_postmortem_sweep(get_db(), lookback_days=3, max_per_run=20)
+        counts = await run_postmortem_sweep(get_db(), lookback_days=3, max_per_run=20, wait_for_lock=False)
         log.info("postmortem_sweep_done", **counts)
     except Exception as e:
         log.error("postmortem_sweep_failed", error=str(e), exc_info=True)

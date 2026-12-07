@@ -1,6 +1,6 @@
 """
 Barrido de postmortems: genera el postmortem de TODA operación cerrada (todas las verticales,
-incluido el scalper) que todavía no lo tenga. Es la ÚNICA vía de generación de postmortems.
+incluido el scalper) que todavía no lo tenga. El scalper además genera el suyo inline al cerrar (con trade_id); el barrido cubre lo que falte.
 
 Idempotente: deduplica por trade_id (columna única en trade_postmortems, migración 020).
 Fallos persistentes: un trade que falla MAX_ATTEMPTS veces se omite hasta reiniciar el proceso.
@@ -24,6 +24,9 @@ _TRADE_COLS = "id,symbol,side,size_units,entry_price,exit_price,pnl_usd,entry_at
 
 # trade_id -> nº de fallos (memoria del proceso; se pierde al reiniciar a propósito)
 _FAILED: dict[str, int] = {}
+
+# Evita que el backfill de arranque y la corrida periódica se solapen
+_SWEEP_LOCK = asyncio.Lock()
 
 
 def pick_timeframe(opened_at, closed_at) -> str:
@@ -58,7 +61,7 @@ def _to_pm_trade(t: dict) -> dict:
     return {
         "trade_id": str(t["id"]),
         "symbol": t["symbol"],
-        "pool": t.get("pool") or "scalper",
+        "pool": t.get("pool") or "unknown",
         "side": t.get("side"),
         "size_units": t.get("size_units"),
         "entry_price": t["entry_price"],
@@ -71,7 +74,56 @@ def _to_pm_trade(t: dict) -> dict:
     }
 
 
-async def run_postmortem_sweep(db, lookback_days: float | None = 3, max_per_run: int = 20) -> dict:
+def _is_scalper(t: dict) -> bool:
+    return str(t.get("strategy_name") or "").startswith("scalper") or t.get("pool") == "scalper"
+
+
+def _same_instant(a, b, tol_s: float = 5.0) -> bool:
+    try:
+        return abs((pd.to_datetime(a, utc=True) - pd.to_datetime(b, utc=True)).total_seconds()) <= tol_s
+    except Exception:
+        return False
+
+
+def _enrich_scalper(db, t: dict, pm_trade: dict) -> dict:
+    """Si hay un scalper_trades equivalente (mismo symbol, entry_price redondeado a 8 y closed_at ±5 s),
+    usa su entry_reason y el params.timeframe de su sesión. Lecturas acotadas por symbol."""
+    try:
+        rows = (db.client.table("scalper_trades")
+                .select("id,session_id,symbol,entry_price,closed_at,entry_reason")
+                .eq("symbol", t["symbol"]).eq("status", "closed").execute().data or [])
+        ep = round(float(t["entry_price"]), 8)
+        match = next((r for r in rows if r.get("entry_price") is not None
+                      and round(float(r["entry_price"]), 8) == ep
+                      and r.get("closed_at") and _same_instant(r["closed_at"], t["exit_at"])), None)
+        if not match:
+            return pm_trade
+        out = dict(pm_trade)
+        if match.get("entry_reason"):
+            out["entry_reason"] = match["entry_reason"]
+        if match.get("session_id"):
+            sess = (db.client.table("scalper_sessions").select("id,params")
+                    .eq("id", match["session_id"]).execute().data or [])
+            tf = ((sess[0].get("params") or {}).get("timeframe") if sess else None)
+            if tf:
+                out["params"] = {**(pm_trade.get("params") or {}), "timeframe": tf}
+        return out
+    except Exception as e:
+        log.warning("postmortem_sweep_scalper_enrich_failed", trade_id=str(t.get("id")), error=str(e))
+        return pm_trade
+
+
+async def run_postmortem_sweep(db, lookback_days: float | None = 3, max_per_run: int = 20,
+                               wait_for_lock: bool = True) -> dict:
+    """wait_for_lock=False: si otro barrido está en curso, se saltea (corrida periódica)."""
+    if not wait_for_lock and _SWEEP_LOCK.locked():
+        log.info("postmortem_sweep_skipped_busy")
+        return {"skipped_busy": True}
+    async with _SWEEP_LOCK:
+        return await _run_sweep(db, lookback_days, max_per_run)
+
+
+async def _run_sweep(db, lookback_days, max_per_run) -> dict:
     counts = {"created": 0, "already_done": 0, "skipped_no_data_source": 0, "skipped_persistent_fail": 0,
               "failed": 0, "candidates": 0}
 
@@ -99,7 +151,10 @@ async def run_postmortem_sweep(db, lookback_days: float | None = 3, max_per_run:
         if _FAILED.get(tid, 0) >= MAX_ATTEMPTS:
             counts["skipped_persistent_fail"] += 1
             continue
-        missing.append(_to_pm_trade(t))
+        pm_trade = _to_pm_trade(t)
+        if _is_scalper(t) and len(missing) < max_per_run:  # solo los que se procesarán (lecturas acotadas)
+            pm_trade = _enrich_scalper(db, t, pm_trade)
+        missing.append(pm_trade)
     counts["candidates"] = len(missing)
 
     for pm_trade in missing[:max_per_run]:
