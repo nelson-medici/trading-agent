@@ -20,14 +20,15 @@ Retorno = cambio del precio medio (mid) en el horizonte h, h ∈ {60 s, 300 s, 9
   ((buy − sell) / (buy + sell)) predice el signo del retorno a h. Métrica: AUC por símbolo; muestras cada 10 s.
 - **H2 (economía)**: regla maker. Cuando s está en el decil superior (inferior) del período de desarrollo, se pone una
   orden límite en el bid (ask); llenado si una operación agresora cruza ese precio dentro de 10 s; salida a los 300 s con
-  costo taker. Costo total 0,12 % (0,02 maker + 0,10 taker) y sensibilidad 0,075 % por lado (BNB).
+  costo taker. Costo total 0,12 % (0,02 maker + 0,10 taker) y sensibilidad 0,15 % ida y vuelta (0,075 % por lado con descuento BNB).
 - **H3 (liquidaciones)**: tras una ráfaga de liquidaciones de largos (suma USD de 5 min en el percentil 99 de su símbolo),
   el retorno a 15 y 60 min es positivo (reversión). Simétrico para cortos.
 - **H4 (funding, solo descriptivo)**: funding en los extremos (p5/p95) como contexto del retorno a 4–24 h. Pocos casos;
   no cuenta para aceptación.
 
 ## Partición, calendario y aceptación
-- Datos válidos: días con ≥ 90 % de los segundos grabados para el símbolo.
+- Datos válidos: días UTC con ≥ 90 % de los segundos grabados en al menos 5 de los 6 símbolos; las fechas de desarrollo y
+  holdout son las mismas para todos los símbolos (en un símbolo se excluyen sus días con < 90 %).
 - **Desarrollo**: primeros 21 días válidos. Se fijan ahí los umbrales de decil/percentil. **Holdout**: los 14 días
   válidos siguientes, sellado hasta la evaluación; un solo acceso, registrado.
 - **Evaluación**: primera sesión semanal después de reunir 35 días válidos (estimado: 2027-01-11). Si no se llega, se
@@ -36,6 +37,7 @@ Retorno = cambio del precio medio (mid) en el horizonte h, h ∈ {60 s, 300 s, 9
   6 × 2 horizontes × 2 lados para H3). Bootstrap de bloques por hora para p e IC.
 - **H1 informativa**: AUC holdout ≥ 0,55 en ≥ 4 de 6 símbolos, sobreviviendo BH.
 - **H2 / H3 aprovechables**: EV neto > 0 con IC 95 % > 0 en holdout, n ≥ 100 operaciones, sobreviviendo BH.
+- Nota: con umbral p99 y 14 días de holdout, H3 puede quedar sin potencia; en ese caso se declara no concluyente.
 - Lo aprovechable pasa a shadow prospectivo con preregistro propio; nunca directo a operativo.
 
 ## Lo que este cambio NO hace

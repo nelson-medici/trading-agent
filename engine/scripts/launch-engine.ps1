@@ -101,7 +101,7 @@ if ($recorderAlive) {
 } else {
     try {
         $shell = (Get-Process -Id $PID).Path
-        Start-Process -FilePath $shell -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File",(Join-Path $PSScriptRoot "start-recorder.ps1") -WindowStyle Minimized -ErrorAction Stop
+        Start-Process -FilePath $shell -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File",('"' + (Join-Path $PSScriptRoot "start-recorder.ps1") + '"') -WindowStyle Minimized -ErrorAction Stop
         Write-Host "  grabador lanzado en otra ventana (minimizada)" -ForegroundColor Green
     } catch {
         Write-Host "  (!) no se pudo lanzar el grabador: $($_.Exception.Message)" -ForegroundColor Yellow

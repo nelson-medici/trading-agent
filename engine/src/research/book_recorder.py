@@ -267,7 +267,9 @@ class Recorder:
                 t0 = time.time()
                 try:
                     async with session.get(f"{FUTURES_REST}/fapi/v1/premiumIndex") as r:
-                        premium = await r.json() if r.status == 200 else []
+                        if r.status != 200:
+                            raise RuntimeError(f"premiumIndex HTTP {r.status}")
+                        premium = await r.json()
                     oi = {}
                     for k in keys:
                         try:
@@ -291,6 +293,10 @@ class Recorder:
 
     # ── Una fila por símbolo por segundo ──
     async def sampler_loop(self) -> None:
+        try:   # heartbeat inmediato: evita que launch-engine.ps1 lance un segundo grabador en los primeros 30 s
+            write_heartbeat(self.out, heartbeat_payload(time.time(), 0, 0, 0, 0, []))
+        except Exception as e:
+            log(f"no se pudo escribir el heartbeat: {e}")
         nxt = int(time.time()) + 1
         last_flush = last_report = last_hb = time.time()
         while not self.stop.is_set():
