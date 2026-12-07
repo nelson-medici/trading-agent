@@ -28,13 +28,78 @@ def runtime_set(section: str, key: str, value) -> None:
     RUNTIME.setdefault(section, {})[key] = value
 
 
+_IP_STATE: dict = {"ip": None, "since": None, "checked_at": None}
+_IP_CHECK_EVERY_S = 300  # 5 min
+
+
+async def _track_public_ip(db) -> str | None:
+    """Registra la IP pública de salida cada 5 min y alerta UNA vez por cambio.
+
+    Permite medir cuánto dura cada IP del ISP (heartbeats.metrics->>'public_ip').
+    """
+    import aiohttp
+    now = datetime.now(timezone.utc)
+    last = _IP_STATE["checked_at"]
+    if last is not None and (now - last).total_seconds() < _IP_CHECK_EVERY_S:
+        return _IP_STATE["ip"]
+    _IP_STATE["checked_at"] = now
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.ipify.org",
+                                   timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"ipify status {resp.status}")
+                ip = (await resp.text()).strip()
+        import ipaddress
+        ipaddress.ip_address(ip)  # ValueError si no es una IP (página de error, HTML)
+    except Exception as e:
+        log.warning("public_ip_check_failed", error=str(e))
+        return _IP_STATE["ip"]
+
+    if _IP_STATE["ip"] is None and not _IP_STATE.get("seeded"):
+        _IP_STATE["seeded"] = True
+        try:
+            rows = await db.select("heartbeats", ["metrics"], {"service": "engine"},
+                                   order_by="-reported_at", limit=60)
+            last_ip = next(((r.get("metrics") or {}).get("public_ip") for r in rows
+                            if (r.get("metrics") or {}).get("public_ip")), None)
+            if last_ip:
+                _IP_STATE["ip"] = last_ip
+        except Exception:
+            pass
+    prev, since = _IP_STATE["ip"], _IP_STATE["since"]
+    if ip == prev and since is None:
+        _IP_STATE["since"] = now  # sembrada desde heartbeats: empezamos a medir desde ahora
+    if ip != prev:
+        _IP_STATE["ip"], _IP_STATE["since"] = ip, now
+        if prev is not None:
+            lasted_h = round((now - since).total_seconds() / 3600, 2) if since else None  # None: cambió con el engine apagado
+            log.warning("public_ip_changed", previous_ip=prev, current_ip=ip, lasted_hours=lasted_h)
+            try:
+                await db.insert("alerts", {
+                    "level": "warn",
+                    "category": "system",
+                    "title": "IP pública cambió",
+                    "message": f"{prev} → {ip} " + (f"(duró al menos {lasted_h} h). " if lasted_h is not None
+                                                     else "(cambió con el engine apagado). ") +
+                               "Si operás con la key de Binance, actualizá la IP autorizada.",
+                    "metadata": {"previous_ip": prev, "current_ip": ip, "lasted_hours": lasted_h},
+                })
+            except Exception:
+                pass
+        else:
+            log.info("public_ip_initial", current_ip=ip)
+    return ip
+
+
 async def heartbeat() -> None:
     from src.core.db import get_db
     db = get_db()
+    ip = await _track_public_ip(db)
     await db.insert("heartbeats", {
         "service": "engine",
         "status": "healthy",
-        "metrics": RUNTIME,
+        "metrics": {**RUNTIME, "public_ip": ip},
     })
 
 
@@ -85,7 +150,10 @@ async def ingest_market_data() -> None:
             for tf in timeframes_crypto:
                 total += await md.ingest_universe(sorted(crypto_symbols), timeframe=tf, limit=500)
             log.info("crypto_ingested", total=total, symbols=len(crypto_symbols), timeframes=list(timeframes_crypto))
-            runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
+            if total > 0:
+                runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
+            else:
+                log.error("crypto_ingest_empty", symbols=len(crypto_symbols))
             RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
         finally:
             await md.close()
@@ -463,11 +531,9 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 continue
 
             # Compuerta de tendencia: sin longs nuevos con el activo bajo su media de 4h
-            gate_cfg = pool_cfg.get("trend_gate") or {}
-            if trade_action == "BUY" and asset_class == "crypto" and gate_cfg.get("enabled", True):
-                from src.risk.trend_gate import long_allowed
-                trend = await long_allowed(symbol, int(gate_cfg.get("bars", 100)))
-                if not trend.ok:
+            if trade_action == "BUY":
+                trend = await _trend_gate_blocks(pool_cfg, symbol, asset_class)
+                if trend is not None:
                     log.info("trend_gate_blocked", pool=pool_name, symbol=symbol, reason=trend.reason,
                              score=float(score["score_total"]))
                     continue
@@ -1236,6 +1302,20 @@ async def fetch_fear_greed() -> None:
 # ROLLOVER / BACKUP / REPORTS
 # ============================================================
 
+async def _trend_gate_blocks(pool_cfg: dict, symbol: str, asset_class: str):
+    """Compuerta de tendencia para longs nuevos. Devuelve el TrendState si BLOQUEA, None si deja pasar.
+
+    Solo aplica a cripto y respeta pool_cfg["trend_gate"] (enabled default True, bars default 100).
+    Compartido por _evaluate_pool y evaluate_strategies para que no diverjan.
+    """
+    gate_cfg = pool_cfg.get("trend_gate") or {}
+    if asset_class != "crypto" or not gate_cfg.get("enabled", True):
+        return None
+    from src.risk import trend_gate
+    trend = await trend_gate.long_allowed(symbol, int(gate_cfg.get("bars", 100)))
+    return None if trend.ok else trend
+
+
 async def evaluate_strategies() -> None:
     """
     Corre todas las estrategias habilitadas sobre todos los símbolos del universo
@@ -1322,6 +1402,13 @@ async def evaluate_strategies() -> None:
                         continue
                     if signal.confidence < min_conf:
                         log.info("signal_below_confidence", strategy=strat_name, symbol=symbol, conf=signal.confidence)
+                        continue
+
+                    # Compuerta de tendencia (misma que _evaluate_pool): sin longs cripto bajo la media de 4h
+                    trend = await _trend_gate_blocks(pool_cfg, symbol, pool_cfg.get("asset_class", "crypto"))
+                    if trend is not None:
+                        log.info("trend_gate_blocked", pool=pool_name, symbol=symbol, strategy=strat_name,
+                                 reason=trend.reason)
                         continue
 
                     # ¿Ya hay posición?
