@@ -531,11 +531,9 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 continue
 
             # Compuerta de tendencia: sin longs nuevos con el activo bajo su media de 4h
-            gate_cfg = pool_cfg.get("trend_gate") or {}
-            if trade_action == "BUY" and asset_class == "crypto" and gate_cfg.get("enabled", True):
-                from src.risk.trend_gate import long_allowed
-                trend = await long_allowed(symbol, int(gate_cfg.get("bars", 100)))
-                if not trend.ok:
+            if trade_action == "BUY":
+                trend = await _trend_gate_blocks(pool_cfg, symbol, asset_class)
+                if trend is not None:
                     log.info("trend_gate_blocked", pool=pool_name, symbol=symbol, reason=trend.reason,
                              score=float(score["score_total"]))
                     continue
@@ -1304,6 +1302,20 @@ async def fetch_fear_greed() -> None:
 # ROLLOVER / BACKUP / REPORTS
 # ============================================================
 
+async def _trend_gate_blocks(pool_cfg: dict, symbol: str, asset_class: str):
+    """Compuerta de tendencia para longs nuevos. Devuelve el TrendState si BLOQUEA, None si deja pasar.
+
+    Solo aplica a cripto y respeta pool_cfg["trend_gate"] (enabled default True, bars default 100).
+    Compartido por _evaluate_pool y evaluate_strategies para que no diverjan.
+    """
+    gate_cfg = pool_cfg.get("trend_gate") or {}
+    if asset_class != "crypto" or not gate_cfg.get("enabled", True):
+        return None
+    from src.risk import trend_gate
+    trend = await trend_gate.long_allowed(symbol, int(gate_cfg.get("bars", 100)))
+    return None if trend.ok else trend
+
+
 async def evaluate_strategies() -> None:
     """
     Corre todas las estrategias habilitadas sobre todos los símbolos del universo
@@ -1390,6 +1402,13 @@ async def evaluate_strategies() -> None:
                         continue
                     if signal.confidence < min_conf:
                         log.info("signal_below_confidence", strategy=strat_name, symbol=symbol, conf=signal.confidence)
+                        continue
+
+                    # Compuerta de tendencia (misma que _evaluate_pool): sin longs cripto bajo la media de 4h
+                    trend = await _trend_gate_blocks(pool_cfg, symbol, pool_cfg.get("asset_class", "crypto"))
+                    if trend is not None:
+                        log.info("trend_gate_blocked", pool=pool_name, symbol=symbol, strategy=strat_name,
+                                 reason=trend.reason)
                         continue
 
                     # ¿Ya hay posición?

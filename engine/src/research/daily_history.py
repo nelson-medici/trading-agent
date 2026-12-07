@@ -104,6 +104,12 @@ async def refresh_and_maybe_backtest() -> None:
         log.info("ema_shadow_recorded", signals=n_sig)
     except Exception as e:  # un fallo del shadow no debe frenar el backtest de desarrollo
         log.error("ema_shadow_failed", error=str(e), exc_info=True)
+    try:  # shadow E10 (solo registra, nunca opera)
+        from src.research.e10_shadow import record_signals as record_e10
+        n_e10 = await record_e10()
+        log.info("e10_shadow_recorded", signals=n_e10)
+    except Exception as e:
+        log.error("e10_shadow_failed", error=str(e), exc_info=True)
     due, why = backtest_due()
     if not due:
         if why != "resultado ya existe":
