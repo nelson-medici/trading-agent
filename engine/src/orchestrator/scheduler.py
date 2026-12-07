@@ -125,6 +125,9 @@ def setup_jobs() -> None:
                       max_instances=1, coalesce=True, misfire_grace_time=3600)
     scheduler.add_job(jobs.run_daily_history, DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=90)),
                       id="daily_history_boot", max_instances=1)
+    # Investigación E13 (entrada escalonada en capitulación): corrida única diferida, solo si no existe data/e13_dev.json
+    scheduler.add_job(jobs.run_e13_dev, DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=150)),
+                      id="e13_dev_boot", max_instances=1)
     # Postmortem automático de todo trade cerrado (todas las verticales), idempotente
     scheduler.add_job(jobs.run_postmortem_sweep_job, IntervalTrigger(minutes=30), id="postmortem_sweep",
                       max_instances=1, coalesce=True, misfire_grace_time=600)

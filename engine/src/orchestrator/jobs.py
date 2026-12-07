@@ -1276,6 +1276,15 @@ async def run_daily_history() -> None:
         log.error("daily_history_job_failed", error=str(e), exc_info=True)
 
 
+async def run_e13_dev() -> None:
+    """Arranque diferido. Corre una sola vez el backtest de desarrollo preregistrado E13 si no existe data/e13_dev.json."""
+    try:
+        from src.research.e13_dev import run_once_if_due
+        await run_once_if_due()
+    except Exception as e:
+        log.error("e13_dev_job_failed", error=str(e), exc_info=True)
+
+
 async def run_postmortem_sweep_job() -> None:
     """Cada 30 min. Genera el postmortem de todo trade cerrado (todas las verticales) que aún no lo tenga."""
     try:
