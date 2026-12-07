@@ -375,8 +375,8 @@ export default function OverviewView() {
           sub={summary.total_gain_pct != null ? `${(summary.total_gain_pct * 100).toFixed(2)}%` : undefined}
           tone={(summary.total_gain ?? 0) > 0 ? "success" : (summary.total_gain ?? 0) < 0 ? "danger" : "neutral"}
           icon={TrendingUp} />
-        <KpiCard label="Ahorro retirable" value={formatUsd(savingsBalance)}
-          sub="30% de ganancias"
+        <KpiCard label="Savings" value={formatUsd(savingsBalance)}
+          sub="40% de cada ganancia neta"
           tone={savingsBalance > 0 ? "success" : "neutral"} icon={Wallet} />
         <KpiCard label="Drawdown" value={summary.current_dd != null ? formatPct(summary.current_dd) : "—"}
           tone={summary.current_dd && summary.current_dd > 0.08 ? "warn" : "neutral"} icon={Gauge} />

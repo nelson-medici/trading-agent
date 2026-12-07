@@ -9,7 +9,7 @@ Savings recibe el 40 % de la ganancia NETA realizada (`trades.pnl_usd`, neto de 
 - Eliminado: split de fin de sesión del scalper (40 %→30 % sobre PnL de sesión, nunca grabó por faltar `balance_after_usd`) y `_redistribute_savings` del auto_tuner (sacaba 70 % de Savings cada 6 h; nunca se ejecutó porque Savings siempre fue 0). Retiros de Savings: solo decisión explícita, nunca automáticos.
 
 ## Histórico (sin reescribir registros)
-- Al desplegar, el primer ciclo crea transferencias de catch-up para los trades ganadores históricos, fechadas al momento del despliegue y marcadas `backfill`. Estimado al 2026-12-07: tactical 7 trades (≈ USD 1,84) y scalper 6 trades (≈ USD 0,54).
+- Al desplegar, el primer ciclo crea transferencias de catch-up para los trades ganadores históricos, fechadas al momento del despliegue y marcadas `backfill`. Estimado al 2026-12-07: tactical 7 trades (≈ USD 1,78 sobre base neta de ambas comisiones) y scalper 6 trades (≈ USD 0,54).
 - No hubo transferencias ni redistribuciones previas que corregir.
 
 ## Métricas: re-baseline
@@ -27,3 +27,14 @@ Savings recibe el 40 % de la ganancia NETA realizada (`trades.pnl_usd`, neto de 
 
 ## Vistas SQL (sin migración)
 `v_dashboard_summary.core_invested` / `tactical_invested` ahora bajan con las transferencias (aportes netos incluyen los retiros internos hacia Savings); `total_invested` no cambia porque el depósito en Savings lo compensa. El portal calcula el P&L de cada vertical sumando de vuelta lo transferido (ver `OverviewView.tsx`).
+
+## Otras métricas que cambian desde el corte (comparar solo dentro de la misma versión)
+- Win rate, EV, profit factor y Σpnl de core/tactical/equities (portal evidence/history, vistas `v_effectiveness_*`, `learning/analyzer.py` → auto_tuner): una operación con ganancia bruta menor que ambas comisiones pasa de win a loss. Ventanas que crucen el corte mezclan v0 y v1.
+- P&L por vertical en el portal: base = capital externo neto del pool (aportes − retiros manuales) en lugar de la constante inicial; lo transferido a Savings se suma de vuelta. El retiro manual de 100 de core ya no aparece como pérdida.
+- El cash de core/tactical/equities sigue incluyendo las comisiones de entrada no descontadas de filas anteriores al corte (sin entrada correctiva; sobrestimación acumulada < USD 0,2).
+
+## Riesgos conocidos aceptados (validación 2026-12-07)
+- Si el corte no se puede crear al arrancar y tampoco en los primeros ciclos, cierres hechos en ese lapso se tratarían como legados y transferirían de menos. Probabilidad baja.
+- Si falla la lectura paginada de `capital_events` en el portal, el P&L por vertical vuelve al cálculo viejo sin aviso.
+- Depósitos/retiros manuales usan el reloj de la base; con desfase de segundos pueden escapar del ajuste de flujo de un snapshot.
+- La etiqueta `backfill` se aplica a cualquier transferencia que llegue con más de 10 min de atraso.
