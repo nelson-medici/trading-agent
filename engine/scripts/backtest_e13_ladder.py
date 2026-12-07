@@ -15,6 +15,8 @@ Datos: velas 1h de Binance spot (API pública), 2017-08-17 → 2024-11-30. El sc
 No hay red a Binance desde la nube: corre en la notebook del motor (lo dispara src/research/e13_dev.py, una sola vez).
 
 Uso (desde engine/):  python scripts/backtest_e13_ladder.py
+Métrica primaria (enmienda v1.1): retorno neto sobre CAPITAL DESPLEGADO por evento (media simple de los tramos ejecutados,
+nocional igual por tramo). Secundaria informativa, que no decide: retorno sobre la asignación completa (no ejecutados = 0).
 Salida: data/e13_dev.json, data/e13_dev.log y una línea en docs/trial_registry.jsonl.
 """
 from __future__ import annotations
@@ -56,6 +58,7 @@ SEED = 13
 ALPHA = 0.025
 MIN_DATES = 20
 EXPERIMENT = "e13-ladder-v1"
+PREREG_VERSION = "1.1"
 
 
 # --------------------------------------------------------------------------- datos y guardias
@@ -176,8 +179,14 @@ def simulate_hold7(o, c, i1: int) -> dict | None:
     return {"entry": float(o[i1 + 1]), "exit_px": float(c[i1 + HOLD_C])}
 
 
+def ladder_ret_deployed(entries: list[float], exit_px: float, fee: float) -> float:
+    """PRIMARIA (v1.1): retorno neto sobre capital desplegado = media simple del retorno neto de los tramos ejecutados
+    (nocional igual por tramo, costo por tramo). Con stop, todos salen a exit_px (precio del stop)."""
+    return sum(exit_px / p - 1 - fee for p in entries) / len(entries)
+
+
 def ladder_ret(entries: list[float], exit_px: float, fee: float) -> float:
-    """% sobre la asignación del evento: 1/3 por tramo, tramos no ejecutados = capital ocioso (0); costo por tramo."""
+    """SECUNDARIA (informativa): % sobre la asignación completa: 1/3 por tramo, no ejecutados = capital ocioso (0)."""
     return sum((exit_px / p - 1 - fee) / len(THRESHOLDS) for p in entries)
 
 
@@ -291,7 +300,8 @@ def evaluate(events: list[dict], dropped: int = 0, boots: int = B, seed: int = S
         return out
     R = {}
     for tag, fee in (("fee020", FEE), ("fee040", FEE_SENS)):
-        R[tag] = {"lad": np.array([ladder_ret(e["ladder"]["entries"], e["ladder"]["exit_px"], fee) for e in ev]),
+        R[tag] = {"lad": np.array([ladder_ret_deployed(e["ladder"]["entries"], e["ladder"]["exit_px"], fee) for e in ev]),
+                  "lad_alloc": np.array([ladder_ret(e["ladder"]["entries"], e["ladder"]["exit_px"], fee) for e in ev]),
                   "a": np.array([single_ret(e["single"]["entry"], e["single"]["exit_px"], fee) for e in ev]),
                   "c": np.array([single_ret(e["hold7"]["entry"], e["hold7"]["exit_px"], fee) for e in ev]),
                   "b": np.zeros(len(ev))}
@@ -301,6 +311,8 @@ def evaluate(events: list[dict], dropped: int = 0, boots: int = B, seed: int = S
     nd = out["n_dates"]
     half = (dates >= (nd + 1) // 2).astype(int)
     rl, ra = R["fee020"]["lad"], R["fee020"]["a"]
+    out["metric_primary"] = "deployed"  # retorno sobre capital desplegado; "lad" = deployed, "lad_alloc" = allocation
+    out["prereg_version"] = PREREG_VERSION
     out["variants"] = {tag: {k: summarize(v) for k, v in R[tag].items()} for tag in R}
     out["mae_mean_pct"] = {"ladder": float(np.mean([e["ladder"]["mae"] for e in ev]) * 100),
                            "single": float(np.mean([e["single"]["mae"] for e in ev]) * 100)}
@@ -324,6 +336,10 @@ def evaluate(events: list[dict], dropped: int = 0, boots: int = B, seed: int = S
     p2, m_obs = boot_p(rl, dates, idx)
     out["H1"] = {"delta_mean_pct": d_obs * 100, "p": p1, "alpha": ALPHA}
     out["H2"] = {"mean_pct": m_obs * 100, "p": p2, "alpha": ALPHA}
+    out["secondary_allocation"] = {
+        "note": "informativo, no decide: retorno sobre la asignacion completa (tramos no ejecutados = 0)",
+        "ladder_allocation": summarize(R["fee020"]["lad_alloc"]),
+        "delta_mean_pct_vs_single": float((R["fee020"]["lad_alloc"] - ra).mean() * 100)}
     out["sensitivity_fee040"] = {"ladder_mean_pct": float(R["fee040"]["lad"].mean() * 100),
                                  "single_mean_pct": float(R["fee040"]["a"].mean() * 100),
                                  "delta_mean_pct": float((R["fee040"]["lad"] - R["fee040"]["a"]).mean() * 100)}
@@ -354,8 +370,9 @@ def render_text(res: dict) -> str:
                 if s["n"] else f"  {name:<22} n=0")
     for tag, lab in (("fee020", "costo 0,20 % por tramo"), ("fee040", "sensibilidad 0,40 %")):
         L.append(f"[{lab}]")
-        for k, nm in (("lad", "escalonado"), ("a", "(a) entrada unica"), ("b", "(b) no operar"), ("c", "(c) mantener 7d")):
+        for k, nm in (("lad", "escalonado (desplegado)"), ("lad_alloc", "escalon. (asignacion)*"), ("a", "(a) entrada unica"), ("b", "(b) no operar"), ("c", "(c) mantener 7d")):
             L.append(row(nm, res["variants"][tag][k]))
+    L.append("  * secundaria informativa (no decide); la primaria es el retorno sobre capital desplegado (v1.1)")
     L.append(f"MAE media: escalonado {res['mae_mean_pct']['ladder']:+.2f}% / unica {res['mae_mean_pct']['single']:+.2f}%")
     L.append(f"tramos medios {res['tranches_mean']:.2f} dist={res['tranches_dist']} stops={res['stops']}")
     for g, v in res["by_regime"].items():
@@ -392,10 +409,12 @@ def run(data_dir: Path = DATA, registry: Path = REGISTRY, boots: int = B) -> dic
         events += ev
         dropped += d
     res = evaluate(events, dropped, boots=boots)
+    res["prereg_version"] = PREREG_VERSION
     res["prereg_sha256_16"] = hashlib.sha256(PREREG.read_bytes()).hexdigest()[:16] if PREREG.exists() else None
     res["events"] = [{"asset": e["asset"], "ts": e["ts"].isoformat(), "z": e["z"], "regime": e["regime"],
                       "tranches": len(e["ladder"]["entries"]), "reason": e["ladder"]["reason"],
-                      "ret_ladder_pct": ladder_ret(e["ladder"]["entries"], e["ladder"]["exit_px"], FEE) * 100,
+                      "ret_ladder_deployed_pct": ladder_ret_deployed(e["ladder"]["entries"], e["ladder"]["exit_px"], FEE) * 100,
+                      "ret_ladder_allocation_pct": ladder_ret(e["ladder"]["entries"], e["ladder"]["exit_px"], FEE) * 100,
                       "ret_single_pct": single_ret(e["single"]["entry"], e["single"]["exit_px"], FEE) * 100,
                       "ret_hold7_pct": single_ret(e["hold7"]["entry"], e["hold7"]["exit_px"], FEE) * 100}
                      for e in sorted(events, key=lambda e: e["ts"])]
@@ -406,6 +425,7 @@ def run(data_dir: Path = DATA, registry: Path = REGISTRY, boots: int = B) -> dic
                      "H1_delta_pct": res.get("H1", {}).get("delta_mean_pct"), "H1_p": res.get("H1", {}).get("p"),
                      "H2_mean_pct": res.get("H2", {}).get("mean_pct"), "H2_p": res.get("H2", {}).get("p"),
                      "criteria": res.get("criteria"), "verdict": res["verdict"],
+                     "prereg_version": PREREG_VERSION, "metric_primary": "deployed",
                      "prereg_sha256_16": res["prereg_sha256_16"]}, registry)
     return res
 

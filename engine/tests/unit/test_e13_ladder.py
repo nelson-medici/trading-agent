@@ -117,10 +117,31 @@ def test_disaster_stop_on_average_price_with_low():
 
 def test_costs_per_tranche():
     assert e13.ladder_ret([100, 100, 100], 100, 0.002) == pytest.approx(-0.002)
+    assert e13.ladder_ret_deployed([100, 100, 100], 100, 0.002) == pytest.approx(-0.002)
     assert e13.ladder_ret([100], 100, 0.002) == pytest.approx(-0.002 / 3)  # tramos no ejecutados = 0, costo solo del T1
     assert e13.ladder_ret([100, 100], 100, 0.004) == pytest.approx(-0.004 * 2 / 3)
     assert e13.single_ret(100, 110, 0.002) == pytest.approx(0.098)
     assert e13.ladder_ret([100, 50, 100], 100, 0.0) == pytest.approx((0 + 1.0 + 0) / 3)
+
+
+def test_deployed_return_is_mean_of_executed_tranches():
+    # solo T1: desplegado = retorno de T1 (no 1/3); asignación sí es 1/3
+    assert e13.ladder_ret_deployed([100], 110, 0.002) == pytest.approx(0.098)
+    assert e13.ladder_ret([100], 110, 0.002) == pytest.approx(0.098 / 3)
+    # tres tramos: promedio simple; coincide con asignación cuando están los 3
+    ent = [100.0, 90.0, 80.0]
+    exp = np.mean([110 / p - 1 - 0.002 for p in ent])
+    assert e13.ladder_ret_deployed(ent, 110, 0.002) == pytest.approx(exp)
+    assert e13.ladder_ret(ent, 110, 0.002) == pytest.approx(exp)
+    # dos tramos
+    assert e13.ladder_ret_deployed([100, 50], 100, 0.0) == pytest.approx(0.5)
+    assert e13.ladder_ret([100, 50], 100, 0.0) == pytest.approx(1.0 / 3)
+    # stop: todos salen al precio del stop sobre el precio medio
+    o, h, l, c = flat(); o[16] = 90.0; l[30] = 0.0
+    r = e13.simulate_ladder(o, l, c, zarr(z10=-3.1, z15=-4.6), 10)
+    assert r["reason"] == "stop"
+    exp = np.mean([r["exit_px"] / p - 1 - 0.002 for p in r["entries"]])
+    assert e13.ladder_ret_deployed(r["entries"], r["exit_px"], 0.002) == pytest.approx(exp)
 
 
 def _hourly(n_days=200, seed=5):
@@ -211,3 +232,42 @@ def test_bootstrap_is_deterministic_with_seed_13():
     a = e13.evaluate(ev, boots=1000)
     b = e13.evaluate(ev, boots=1000)
     assert a["H1"]["p"] == b["H1"]["p"] and e13.SEED == 13 and e13.B == 10_000
+
+
+def _partial_events(rets, entries_n):
+    """Eventos con retorno de T1 igual al de la base a (single); el escalonado ejecuta entries_n tramos."""
+    ev = _fake_events([0.0] * len(rets))
+    for e, d, k in zip(ev, rets, entries_n):
+        e["ladder"]["entries"] = [100.0] * k
+        e["ladder"]["exit_px"] = 100 * (1 + d)
+        e["single"]["exit_px"] = 100 * (1 + d)
+    return ev
+
+
+def test_verdict_and_halves_use_deployed_metric():
+    # solo T1 en todos los eventos, mismo retorno que la base a: delta desplegado = 0 -> no pasa.
+    # Con la métrica de asignación (1/3) el delta seria negativo/positivo segun signo; aqui probamos que decide la desplegada.
+    ev = _partial_events([0.05 + 0.001 * k for k in range(25)], [1] * 25)
+    r = e13.evaluate(ev, boots=2000)
+    assert r["variants"]["fee020"]["lad"]["mean_pct"] == pytest.approx(r["variants"]["fee020"]["a"]["mean_pct"])
+    assert r["H1"]["delta_mean_pct"] == pytest.approx(0.0, abs=1e-9)
+    assert r["verdict"] == "rechazado" and r["metric_primary"] == "deployed"
+    # H2 y peor evento y mitades también sobre desplegado
+    assert r["H2"]["mean_pct"] == pytest.approx(r["variants"]["fee020"]["lad"]["mean_pct"] - 0.0)
+    assert r["variants"]["fee020"]["lad"]["worst_pct"] == pytest.approx(r["variants"]["fee020"]["a"]["worst_pct"])
+    assert all(abs(h["delta_mean_pct"]) < 1e-9 for h in r["by_half"].values())
+    # secundaria sigue siendo la de asignación (1/3) y no decide
+    sec = r["secondary_allocation"]["ladder_allocation"]["mean_pct"]
+    assert sec == pytest.approx(r["variants"]["fee020"]["lad"]["mean_pct"] / 3, rel=1e-6)
+    assert sec == pytest.approx(r["variants"]["fee020"]["lad_alloc"]["mean_pct"])
+
+
+def test_registry_and_json_record_prereg_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(e13, "SYMBOLS", ["BTCUSDT"])
+    monkeypatch.setattr(e13, "load_symbol", lambda s, d=None: frame(100))
+    reg = tmp_path / "reg.jsonl"
+    res = e13.run(tmp_path, reg, boots=10)
+    import json as _j
+    row = _j.loads(reg.read_text().splitlines()[-1])
+    assert row["prereg_version"] == "1.1" and res["prereg_version"] == "1.1"
+    assert _j.loads((tmp_path / "e13_dev.json").read_text())["prereg_version"] == "1.1"
