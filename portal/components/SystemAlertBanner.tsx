@@ -20,7 +20,12 @@ interface Issue {
   title: string;
   detail: string;
   alertTitle?: string; // si viene de alerts, permite marcarlas como resueltas
+  link?: { href: string; label: string };
 }
+
+const BINANCE_API_MGMT = { href: "https://www.binance.com/en/my/settings/api-management", label: "Abrir API Management de Binance" };
+// Alertas que se resuelven actualizando la IP autorizada de la key
+const needsBinanceLink = (title: string) => /\bIP\b/.test(title) || /API key|Binance/i.test(title);
 
 function ago(min: number): string {
   if (min < 60) return `${min} min`;
@@ -71,6 +76,7 @@ export default function SystemAlertBanner() {
       found.push({
         key: "ingest-stale",
         level: "danger",
+        link: BINANCE_API_MGMT,
         title: binanceAt ? `Sin velas de Binance hace ${ago(ingestAge)}` : `Sin velas de Binance desde el arranque (${ago(ingestAge)})`,
         detail: binanceAt ? "El engine no recibe datos de mercado desde esa hora. Revisá los logs del engine." : "El engine arrancó y todavía no logró ingerir ninguna vela. Revisá los logs del engine.",
       });
@@ -90,6 +96,7 @@ export default function SystemAlertBanner() {
         title: g.count > 1 ? `${title} (×${g.count >= 200 ? "200+" : g.count})` : title,
         detail: `${g.message} · última hace ${ago(minutesSince(g.latest) ?? 0)}`,
         alertTitle: title,
+        link: needsBinanceLink(title) ? BINANCE_API_MGMT : undefined,
       });
     }
 
@@ -151,6 +158,14 @@ export default function SystemAlertBanner() {
             <div className="flex-1 min-w-0">
               <div className="font-semibold">{i.title}</div>
               <div className={`text-xs ${danger ? "text-red-300/80" : "text-amber-300/80"}`}>{i.detail}</div>
+              {i.link && (
+                <a href={i.link.href} target="_blank" rel="noopener noreferrer"
+                  className={`inline-block mt-1 text-xs font-medium underline underline-offset-2 ${
+                    danger ? "text-red-200 hover:text-white" : "text-amber-200 hover:text-white"
+                  }`}>
+                  {i.link.label} ↗
+                </a>
+              )}
             </div>
             <button onClick={() => resolve(i)}
               title={i.alertTitle ? "Marcar estas alertas como resueltas" : "Ocultar 30 min (vuelve si sigue el problema)"}

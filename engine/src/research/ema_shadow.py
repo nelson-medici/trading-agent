@@ -39,7 +39,7 @@ def ema_state(close: pd.Series) -> pd.DataFrame:
     e20 = close.ewm(span=FAST, adjust=False).mean()
     e50 = close.ewm(span=SLOW, adjust=False).mean()
     bull = e20 > e50
-    prev = bull.shift(1).fillna(bull).astype(bool)
+    prev = bull.shift(1, fill_value=bool(bull.iloc[0])) if len(bull) else bull  # 1ª barra: sin cruce
     return pd.DataFrame({"close": close, "ema20": e20, "ema50": e50, "bull": bull,
                          "cross_up": bull & ~prev, "cross_dn": ~bull & prev})
 
