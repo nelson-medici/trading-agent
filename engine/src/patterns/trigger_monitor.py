@@ -77,7 +77,9 @@ async def _candles_cached(db, symbol: str, timeframe: str) -> list:
     import time
     key = (symbol, timeframe)
     hit = _candle_cache.get(key)
-    if hit and time.time() - hit[0] < _CANDLE_TTL_SEC:
+    # Velas de 1h o más solo cambian con la ingesta horaria; las menores (5m/15m) se refrescan cada tick
+    ttl = _CANDLE_TTL_SEC if timeframe.endswith(("h", "d", "w")) else 55
+    if hit and time.time() - hit[0] < ttl:
         return hit[1]
     rows = await db.select(
         "ohlcv",
