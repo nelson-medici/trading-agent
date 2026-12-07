@@ -1,12 +1,14 @@
 -- KPI "% de acierto del sistema" calculado en SQL (no en la UI).
--- hit_rate = correct / n_resolved (parciales y vencidas cuentan como no acierto).
--- hit_rate_decisive = correct / (correct + wrong).
--- Intervalo de Wilson 95 % (z = 1.96) para hit_rate.
--- PRELIMINAR: sin EV ni comparación contra baseline.
+-- Universo: predicciones direccionales (bias bullish/bearish). Las 'neutral' se cuentan aparte
+-- (el evaluador las califica siempre 'partial').
+-- Evaluadas = correct + wrong + partial. 'expired' significa que el evaluador NO tuvo datos para
+-- calificar (sin velas/cierre): se excluye del denominador y se muestra como "sin datos".
+-- hit_rate = correct / evaluadas (parcial = no acierto). hit_rate_decisive = correct / (correct + wrong).
+-- Wilson 95 % (z = 1.96) para hit_rate. PRELIMINAR: sin EV, sin base y mezcla fuentes de semántica distinta.
 
 create or replace view public.v_hit_rate_kpi as
 with scoped as (
-  select w.win, p.source, p.status
+  select w.win, p.source, p.status, p.bias
   from public.predictions p
   cross join lateral (
     values ('all'::text, true),
@@ -15,25 +17,27 @@ with scoped as (
   where w.included
 ),
 by_source as (
-  select win, source, status from scoped
+  select win, source, status, bias from scoped
   union all
-  select win, 'all'::text as source, status from scoped
+  select win, 'all'::text as source, status, bias from scoped
 ),
 agg as (
   select
     win as "window",
     source,
-    count(*)::int                                   as n_emitted,
-    count(*) filter (where status <> 'pending')::int as n_resolved,
-    count(*) filter (where status = 'correct')::int  as correct,
-    count(*) filter (where status = 'wrong')::int    as wrong,
-    count(*) filter (where status = 'partial')::int  as partial,
-    count(*) filter (where status = 'expired')::int  as expired
+    count(*) filter (where bias in ('bullish','bearish'))::int                                   as n_emitted,
+    count(*) filter (where bias in ('bullish','bearish') and status in ('correct','wrong','partial'))::int as n_resolved,
+    count(*) filter (where bias in ('bullish','bearish') and status = 'correct')::int            as correct,
+    count(*) filter (where bias in ('bullish','bearish') and status = 'wrong')::int              as wrong,
+    count(*) filter (where bias in ('bullish','bearish') and status = 'partial')::int            as partial,
+    count(*) filter (where bias in ('bullish','bearish') and status = 'expired')::int            as no_data,
+    count(*) filter (where bias in ('bullish','bearish') and status = 'pending')::int            as pending,
+    count(*) filter (where bias not in ('bullish','bearish') or bias is null)::int               as neutral_excluded
   from by_source
   group by win, source
 )
 select
-  "window", source, n_emitted, n_resolved, correct, wrong, partial, expired,
+  "window", source, n_emitted, n_resolved, correct, wrong, partial, no_data, pending, neutral_excluded,
   case when n_resolved > 0 then correct::numeric / n_resolved end as hit_rate,
   case when correct + wrong > 0 then correct::numeric / (correct + wrong) end as hit_rate_decisive,
   case when n_resolved > 0 then

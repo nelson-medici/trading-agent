@@ -93,10 +93,12 @@ export default function SystemAlertBanner() {
       ingestAgeMin: binanceAt ? ingestAge : null, // sin ingesta real no hay "sano"
       ingestStaleMin: INGEST_STALE_MIN,
     };
-    const autoResolved: string[] = [];
+    const autoResolved: { title: string; latest: string }[] = [];
     for (const [title, g] of groups) {
-      if (shouldAutoResolveAlertGroup(title, minutesSince(g.latest) ?? 0, health)) {
-        autoResolved.push(title);
+      const hbAt = (hbRes.data as any)?.reported_at;
+      const quietServer = hbAt ? (new Date(hbAt).getTime() - new Date(g.latest).getTime()) / 60000 : null;
+      if (shouldAutoResolveAlertGroup(title, quietServer, health)) {
+        autoResolved.push({ title, latest: g.latest });
         continue;
       }
       found.push({
@@ -111,10 +113,11 @@ export default function SystemAlertBanner() {
 
     // Auto-resolver: mismo update que el botón "Resuelto"
     if (autoResolved.length > 0) {
-      const results = await Promise.all(autoResolved.map((t) =>
+      const results = await Promise.all(autoResolved.map((g) =>
         supabase.from("alerts")
           .update({ acknowledged: true, acknowledged_at: new Date().toISOString() })
-          .eq("category", "system").eq("title", t).eq("acknowledged", false)));
+          .eq("category", "system").eq("title", g.title).eq("acknowledged", false)
+          .lte("created_at", g.latest)));
       if (results.some((r) => r.error)) console.error("auto_ack_failed", results.map((r) => r.error).filter(Boolean));
       else window.dispatchEvent(new Event("alerts-changed"));
     }

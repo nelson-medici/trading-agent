@@ -108,7 +108,9 @@ interface HitRate {
   correct: number;
   wrong: number;
   partial: number;
-  expired: number;
+  no_data: number;
+  pending: number;
+  neutral_excluded: number;
   hit_rate: number | null;
   hit_rate_decisive: number | null;
   wilson_lo: number | null;
@@ -753,19 +755,20 @@ function KpiCard({ label, value, sub, icon: Icon, tone = "neutral" }: {
 function HitRateCard({ hr, error }: { hr: HitRate | null; error: boolean }) {
   const pct = (v: number | null | undefined, d = 0) => (v == null ? "—" : `${(Number(v) * 100).toFixed(d)} %`);
   const rate = hr?.hit_rate != null ? Number(hr.hit_rate) : null;
-  const tone = rate == null ? "text-zinc-500" : rate >= HIT_RATE_TARGET ? "text-lime-400" : rate >= 0.5 ? "text-amber-400" : "text-red-400";
+  const validated90 = hr != null && hr.n_resolved >= 200 && hr.wilson_lo != null && Number(hr.wilson_lo) >= HIT_RATE_TARGET;
+  const tone = rate == null ? "text-zinc-500" : validated90 ? "text-lime-400" : rate >= 0.5 ? "text-amber-400" : "text-red-400";
   return (
     <div className="border border-zinc-800 bg-zinc-950 p-3"
-      title="Acierto = predicciones correctas / predicciones resueltas (incluye parciales y vencidas como no acierto)">
+      title="Acierto = correctas / evaluadas (correctas + erróneas + parciales), solo predicciones direccionales. Parcial = no acierto. Las que no se pudieron evaluar por falta de datos y las neutrales quedan fuera">
       <div className="flex items-start justify-between gap-2 flex-wrap">
         <div className="text-[10px] uppercase tracking-[0.18em] text-zinc-500">% de acierto del sistema · 30 días</div>
-        <div className="text-[10px] text-amber-400 border border-amber-800 px-1.5 py-0.5">Preliminar · sin EV ni comparación con base</div>
+        <div className="text-[10px] text-amber-400 border border-amber-800 px-1.5 py-0.5">Preliminar · sin EV, cobertura ni comparación con base</div>
       </div>
       {error ? (
         <div className="mt-1.5 text-xs text-zinc-500">No se pudo cargar el KPI de acierto.</div>
       ) : !hr || hr.n_resolved === 0 ? (
         <div className="mt-1.5 text-xs text-zinc-500">
-          Sin predicciones resueltas en 30 días{hr ? ` (${hr.n_emitted} emitidas, pendientes)` : ""}.
+          Sin predicciones evaluadas en 30 días{hr ? ` (${hr.n_emitted} emitidas, pendientes)` : ""}.
         </div>
       ) : (
         <>
@@ -774,14 +777,14 @@ function HitRateCard({ hr, error }: { hr: HitRate | null; error: boolean }) {
             <div className="text-[10px] text-zinc-500">meta {pct(HIT_RATE_TARGET)}</div>
           </div>
           <div className="text-[10px] text-zinc-500 mt-1 tabular-nums">
-            {hr.n_resolved} resueltas de {hr.n_emitted} · IC 95 % [{pct(hr.wilson_lo)}–{pct(hr.wilson_hi)}] ·{" "}
-            {hr.correct} correctas / {hr.wrong} erróneas / {hr.partial} parciales / {hr.expired} vencidas ·{" "}
+            {hr.n_resolved} evaluadas de {hr.n_emitted} direccionales · IC 95 % [{pct(hr.wilson_lo)}–{pct(hr.wilson_hi)}] ·{" "}
+            {hr.correct} correctas / {hr.wrong} erróneas / {hr.partial} parciales · fuera: {hr.no_data} sin datos, {hr.pending} pendientes, {hr.neutral_excluded} neutrales ·{" "}
             entre decisivas: {pct(hr.hit_rate_decisive)}
           </div>
         </>
       )}
       <div className="text-[10px] text-zinc-600 mt-1">
-        Acierto = predicciones correctas / predicciones resueltas (incluye parciales y vencidas como no acierto).
+        Acierto = correctas / evaluadas (correctas + erróneas + parciales), solo predicciones direccionales. Parcial = no acierto. Las que no se pudieron evaluar por falta de datos y las neutrales quedan fuera.
       </div>
     </div>
   );
