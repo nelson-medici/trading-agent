@@ -100,6 +100,10 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_sentiment_scan, IntervalTrigger(minutes=30), id="sentiment",
                       max_instances=1, coalesce=True)
 
+    # Savings: transfiere el 40 % de cada ganancia neta realizada (idempotente; único lugar que lo hace)
+    scheduler.add_job(jobs.run_savings_reconcile, IntervalTrigger(minutes=1), id="savings_reconcile",
+                      max_instances=1, coalesce=True)
+
     # Prediction evaluator: evalúa predicciones vencidas cada 15 min
     scheduler.add_job(jobs.evaluate_pending_predictions, IntervalTrigger(minutes=15), id="prediction_eval",
                       max_instances=1, coalesce=True)

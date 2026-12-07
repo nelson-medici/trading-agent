@@ -79,22 +79,6 @@ class SupabaseStore:
              .gte("requested_at", since.isoformat()).execute())
         return r.data or []
 
-    async def profit_split(self, source_pool: str, amount: float, session_id: str, symbol: str) -> None:
-        """Move profit portion from source pool to savings pool."""
-        if amount <= 0:
-            return
-        # Withdraw from source pool
-        await self.db.insert("capital_events", {
-            "pool": source_pool, "event_type": "withdrawal", "amount_usd": amount,
-            "notes": f"Profit split → savings ({symbol}, session {session_id[:8]})",
-        })
-        # Deposit to savings pool
-        await self.db.insert("capital_events", {
-            "pool": "savings", "event_type": "deposit", "amount_usd": amount,
-            "notes": f"Profit split ← {source_pool} ({symbol}, session {session_id[:8]})",
-        })
-        log.info("profit_split_recorded", from_pool=source_pool, amount=round(amount, 4))
-
 
 class BinanceMarket:
     """Velas en múltiples timeframes y cotización en vivo. Reutiliza una sola conexión CCXT."""

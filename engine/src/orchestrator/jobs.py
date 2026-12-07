@@ -4,6 +4,7 @@ Cada job es idempotente y loggea su estado.
 Soporta múltiples pools (core, tactical) con config aislada.
 """
 import uuid
+from typing import Optional
 import structlog
 from datetime import datetime, timezone
 import pandas as pd
@@ -1045,19 +1046,69 @@ async def snapshot_equity() -> None:
         await _snapshot_pool(pool_name)
 
 
+HWM_FLOW_KEY = "accounting.hwm_flow_adjusted_v1"
+
+
+async def run_savings_reconcile() -> None:
+    """Cada 1 min. ÚNICO lugar que crea transferencias a Savings (40 % de cada ganancia neta)."""
+    try:
+        from src.core.db import get_db
+        from src.portfolio.savings import reconcile_savings
+        await reconcile_savings(get_db())
+    except Exception as e:
+        log.error("savings_reconcile_failed", error=str(e), exc_info=True)
+
+
+async def _rebaseline_hwm(db, pool_name: str) -> Optional[float]:
+    """Una sola vez por pool: recalcula el HWM descontando los flujos de capital. None si ya estaba hecho o falló."""
+    from src.portfolio.savings import fetch_all, replay_hwm
+    try:
+        rows = await db.select("config", ["value"], {"key": HWM_FLOW_KEY})
+        done = dict(rows[0]["value"]) if rows and isinstance(rows[0].get("value"), dict) else {}
+        if pool_name in done:
+            return None
+        snaps = await fetch_all(db, "equity_snapshots", "id,ts,total_equity_usd", order="id",
+                                eq=("pool", pool_name))
+        evs = await fetch_all(db, "capital_events", "id,event_type,amount_usd,performed_at", order="id",
+                              eq=("pool", pool_name))
+        hwm = replay_hwm(
+            [(r["ts"], float(r["total_equity_usd"])) for r in snaps],
+            [(e["performed_at"], float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1))
+             for e in evs],
+        )
+        done[pool_name] = _utc_now_iso()
+        await db.upsert("config", {"key": HWM_FLOW_KEY, "value": done, "category": "accounting",
+                                   "description": "Pools con HWM re-baselineado descontando flujos de capital"},
+                        on_conflict="key")
+        log.info("hwm_rebaselined", pool=pool_name, hwm=round(hwm, 4))
+        return hwm
+    except Exception as e:
+        log.warning("hwm_rebaseline_failed", pool=pool_name, error=str(e))
+        return None
+
+
 async def _snapshot_pool(pool_name: str) -> None:
     from src.core.db import get_db
+    from src.portfolio.savings import adjusted_hwm, flow_adjusted_daily_pnl
     db = get_db()
 
     last = await db.select("equity_snapshots", filters={"pool": pool_name}, order_by="-ts", limit=1)
     prev_equity = float(last[0]["total_equity_usd"]) if last else 0.0
     hwm = float(last[0]["high_water_mark"]) if last else 0.0
 
-    cap_events = await db.select("capital_events", ["amount_usd", "event_type"], filters={"pool": pool_name})
+    cap_events = await db.select("capital_events", ["amount_usd", "event_type", "performed_at"],
+                                 filters={"pool": pool_name})
     total_deposited = sum(
         float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1)
         for e in cap_events
     )
+    # Flujo neto de capital desde el último snapshot: no es ganancia ni pérdida
+    net_flow = 0.0
+    if last:
+        last_ts = pd.to_datetime(last[0]["ts"], utc=True)
+        for e in cap_events:
+            if e.get("performed_at") and pd.to_datetime(e["performed_at"], utc=True) > last_ts:
+                net_flow += float(e["amount_usd"]) * (1 if e["event_type"] == "deposit" else -1)
 
     positions = await db.select("positions", filters={"pool": pool_name})
     positions_value = 0.0
@@ -1077,8 +1128,13 @@ async def _snapshot_pool(pool_name: str) -> None:
     cash = total_deposited + realized - cost_basis
 
     total_equity = cash + positions_value
-    new_hwm = max(hwm, total_equity)
+    rebased = await _rebaseline_hwm(db, pool_name)
+    if rebased is not None:
+        new_hwm = max(rebased, total_equity) if rebased > 0 else total_equity
+    else:
+        new_hwm = adjusted_hwm(hwm, net_flow, total_equity)
     dd = (new_hwm - total_equity) / new_hwm if new_hwm > 0 else 0
+    daily_pnl = flow_adjusted_daily_pnl(total_equity, prev_equity, net_flow)
 
     await db.insert("equity_snapshots", {
         "ts": _utc_now_iso(),
@@ -1086,8 +1142,8 @@ async def _snapshot_pool(pool_name: str) -> None:
         "cash_usd": cash,
         "positions_value_usd": positions_value,
         "unrealized_pnl_usd": unrealized,
-        "daily_pnl_usd": total_equity - prev_equity,
-        "daily_pnl_pct": (total_equity - prev_equity) / prev_equity if prev_equity > 0 else 0,
+        "daily_pnl_usd": daily_pnl,
+        "daily_pnl_pct": daily_pnl / prev_equity if prev_equity > 0 else 0,
         "drawdown_from_hwm_pct": dd,
         "high_water_mark": new_hwm,
         "pool": pool_name,
