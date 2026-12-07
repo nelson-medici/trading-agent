@@ -37,8 +37,8 @@ class SupabaseStore:
     async def update_trade(self, tid: str, data: dict) -> None:
         await self.db.update("scalper_trades", data, {"id": tid})
 
-    async def insert_ledger_trade(self, data: dict) -> None:
-        await self.db.insert("trades", data)
+    async def insert_ledger_trade(self, data: dict) -> dict:
+        return await self.db.insert("trades", data)
 
     async def insert_alert(self, level: str, category: str, title: str, message: str, metadata: dict) -> None:
         await self.db.insert("alerts", {

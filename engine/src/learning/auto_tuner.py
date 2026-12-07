@@ -88,7 +88,7 @@ async def run_auto_tuner() -> dict:
                 log.info("scalper_auto_adjust", changes=changes)
         # Generate/update dynamic rules from postmortems
         from .dynamic_rules import generate_rules
-        dyn_rules = await generate_rules(db, pool="scalper")
+        dyn_rules = await generate_rules(db, pool="scalper", apply=apply_mode)
         summary["dynamic_rules"] = len(dyn_rules)
         summary["dynamic_rules_active"] = sum(1 for r in dyn_rules if r.active)
     except Exception as e:

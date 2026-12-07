@@ -552,7 +552,7 @@ async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_sh
         "status": "closed", "closed_at": _iso(now), "exit_price": exit_price, "exit_reason": reason,
         "pnl_usd": pnl, "pnl_pct": pnl_pct, "commission_usd": commission, "last_price": exit_price,
     })
-    await store.insert_ledger_trade({
+    ledger_row = await store.insert_ledger_trade({
         "symbol": trade["symbol"], "side": "SHORT" if is_short else "LONG", "size_units": size, "entry_price": entry,
         "exit_price": exit_price, "entry_at": trade["opened_at"], "exit_at": _iso(now),
         "pnl_usd": pnl, "pnl_pct": pnl_pct, "commission_usd": commission, "exit_reason": reason,
@@ -585,9 +585,11 @@ async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_sh
         # Quick classification
         from src.learning.trade_analyzer import analyze_trade
         await analyze_trade(_db, trade_data)
-        # Deep postmortem: find optimal entry, missed signals, lessons
+        # Deep postmortem: find optimal entry, missed signals, lessons.
+        # trade_id = fila del ledger: el índice único de trade_postmortems absorbe carreras con el barrido.
         from src.learning.postmortem import run_postmortem
-        await run_postmortem(_db, trade_data)
+        ledger_id = ledger_row.get("id") if isinstance(ledger_row, dict) else None
+        await run_postmortem(_db, {**trade_data, "trade_id": str(ledger_id) if ledger_id else None})
     except Exception as e:
         log.warning("post_trade_analysis_failed", error=str(e))
 

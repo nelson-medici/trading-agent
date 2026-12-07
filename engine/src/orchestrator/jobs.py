@@ -1276,6 +1276,28 @@ async def run_daily_history() -> None:
         log.error("daily_history_job_failed", error=str(e), exc_info=True)
 
 
+async def run_postmortem_sweep_job() -> None:
+    """Cada 30 min. Genera el postmortem de todo trade cerrado (todas las verticales) que aún no lo tenga."""
+    try:
+        from src.core.db import get_db
+        from src.learning.postmortem_sweep import run_postmortem_sweep
+        counts = await run_postmortem_sweep(get_db(), lookback_days=3, max_per_run=20, wait_for_lock=False)
+        log.info("postmortem_sweep_done", **counts)
+    except Exception as e:
+        log.error("postmortem_sweep_failed", error=str(e), exc_info=True)
+
+
+async def run_postmortem_backfill_job() -> None:
+    """Una vez tras el arranque: barrido histórico completo para rellenar postmortems faltantes."""
+    try:
+        from src.core.db import get_db
+        from src.learning.postmortem_sweep import run_postmortem_sweep
+        counts = await run_postmortem_sweep(get_db(), lookback_days=None, max_per_run=200)
+        log.info("postmortem_backfill_done", **counts)
+    except Exception as e:
+        log.error("postmortem_backfill_failed", error=str(e), exc_info=True)
+
+
 async def run_trigger_monitor() -> None:
     """Cada 1 min. Verifica pattern triggers en 'watching' y ejecuta si se confirman."""
     try:
