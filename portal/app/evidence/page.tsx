@@ -110,7 +110,7 @@ export default function EvidencePage() {
       if (btRes.data) setBacktests(btRes.data as BacktestRow[]);
     }
     load();
-    const iv = setInterval(load, 30000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 30000);
     return () => clearInterval(iv);
   }, [supabase, loading]);
 

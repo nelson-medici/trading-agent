@@ -99,7 +99,7 @@ export default function SystemAlertBanner() {
 
   useEffect(() => {
     load();
-    const iv = setInterval(load, 30000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 30000);
     const onRefresh = () => load();
     window.addEventListener("alerts-changed", onRefresh);
     return () => { clearInterval(iv); window.removeEventListener("alerts-changed", onRefresh); };

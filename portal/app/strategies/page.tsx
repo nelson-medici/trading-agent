@@ -120,7 +120,7 @@ export default function StrategiesPage() {
   useEffect(() => {
     if (loading) return;
     load();
-    const iv = setInterval(load, 10000);  // más frecuente para ver jobs completarse
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 10000);  // más frecuente para ver jobs completarse
     return () => clearInterval(iv);
   }, [loading]);
 

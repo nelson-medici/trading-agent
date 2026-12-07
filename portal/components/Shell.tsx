@@ -113,7 +113,7 @@ export default function Shell({ current, children }: { current: View; children: 
       }
     }
     loadKpis();
-    const iv = setInterval(loadKpis, 15000);
+    const iv = setInterval(() => { if (!document.hidden) loadKpis(); }, 15000);
     return () => clearInterval(iv);
   }, [supabase]);
 
@@ -131,7 +131,7 @@ export default function Shell({ current, children }: { current: View; children: 
   }
   useEffect(() => {
     loadAlerts();
-    const iv = setInterval(loadAlerts, 15000);
+    const iv = setInterval(() => { if (!document.hidden) loadAlerts(); }, 15000);
     // Listen for custom event from alerts page when alerts are deleted/changed
     const onRefresh = () => loadAlerts();
     window.addEventListener("alerts-changed", onRefresh);

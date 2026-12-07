@@ -144,7 +144,7 @@ export default function ScalperPage() {
   useEffect(() => {
     if (loading) return;
     load();
-    const iv = setInterval(load, 5000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 5000);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading]);

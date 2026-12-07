@@ -86,7 +86,7 @@ export default function HistoryPage() {
       if (data) setTrades(data as Trade[]);
     }
     load();
-    const iv = setInterval(load, 20000);
+    const iv = setInterval(() => { if (!document.hidden) load(); }, 20000);
     return () => clearInterval(iv);
   }, [loading, fDays, supabase]);
 
