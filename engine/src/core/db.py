@@ -61,11 +61,14 @@ class DB:
         table: str,
         data: dict | list[dict],
         on_conflict: Optional[str] = None,
+        ignore_duplicates: bool = False,
     ) -> list[dict]:
-        query = self.client.table(table).upsert(
-            data,
-            on_conflict=on_conflict,
-        )
+        """UPSERT. Con ignore_duplicates=True los conflictos se ignoran (ON CONFLICT DO NOTHING) y
+        solo se devuelven las filas realmente insertadas. Por defecto (False) el comportamiento no cambia."""
+        kwargs: dict = {"on_conflict": on_conflict}
+        if ignore_duplicates:
+            kwargs["ignore_duplicates"] = True
+        query = self.client.table(table).upsert(data, **kwargs)
         result = query.execute()
         return result.data or []
 

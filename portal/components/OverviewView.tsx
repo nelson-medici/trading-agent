@@ -102,6 +102,23 @@ interface Effectiveness {
   max_loss_streak: number;
 }
 
+interface HitRate {
+  n_emitted: number;
+  n_resolved: number;
+  correct: number;
+  wrong: number;
+  partial: number;
+  no_data: number;
+  pending: number;
+  neutral_excluded: number;
+  hit_rate: number | null;
+  hit_rate_decisive: number | null;
+  wilson_lo: number | null;
+  wilson_hi: number | null;
+}
+
+const HIT_RATE_TARGET = 0.9;
+
 interface PoolSnapshot {
   pool: string;
   total_equity_usd: number;
@@ -164,6 +181,8 @@ export default function OverviewView() {
   const [savingsBalance, setSavingsBalance] = useState<number>(0);
   const [radarSignals, setRadarSignals] = useState<RadarSignal[]>([]);
   const [poolRows, setPoolRows] = useState<PoolRow[]>([]);
+  const [hitRate, setHitRate] = useState<HitRate | null>(null);
+  const [hitRateError, setHitRateError] = useState(false);
 
   const [marketPulse, setMarketPulse] = useState<{ fg: number; fear: number; greed: number; fgLabel: string; regime: string; btc_rsi: number; eth_rsi: number; btc_above_200: boolean; btc_adx: number } | null>(null);
 
@@ -187,6 +206,12 @@ export default function OverviewView() {
         supabase.from("config").select("key, value").in("key", ["pools.core", "pools.tactical", "pools.equities", "scalper.auto_start", "strategies.equities_intraday"]),
         supabase.from("market_context").select("indicator, data, created_at").eq("indicator", "fear_greed").order("created_at", { ascending: false }).limit(1),
       ]);
+
+      try {
+        const hrRes = await supabase.from("v_hit_rate_kpi").select("*").eq("window", "30d").eq("source", "all").maybeSingle();
+        if (hrRes.error) { setHitRateError(true); }
+        else { setHitRateError(false); setHitRate((hrRes.data as HitRate | null) ?? null); }
+      } catch { setHitRateError(true); }
 
       if (summaryRes.data) setSummary(summaryRes.data as Summary);
 
@@ -346,6 +371,9 @@ export default function OverviewView() {
         <KpiCard label="Drawdown" value={summary.current_dd != null ? formatPct(summary.current_dd) : "—"}
           tone={summary.current_dd && summary.current_dd > 0.08 ? "warn" : "neutral"} icon={Gauge} />
       </div>
+
+      {/* KPI: % de acierto del sistema (calculado en SQL: v_hit_rate_kpi) */}
+      <HitRateCard hr={hitRate} error={hitRateError} />
 
       {/* MERCADO — indicador de régimen */}
       {marketPulse && (
@@ -720,6 +748,44 @@ function KpiCard({ label, value, sub, icon: Icon, tone = "neutral" }: {
       </div>
       <div className={`mt-1.5 text-xl font-light tabular-nums ${color}`}>{value}</div>
       {sub && <div className="text-[10px] text-zinc-500 mt-0.5">{sub}</div>}
+    </div>
+  );
+}
+
+function HitRateCard({ hr, error }: { hr: HitRate | null; error: boolean }) {
+  const pct = (v: number | null | undefined, d = 0) => (v == null ? "—" : `${(Number(v) * 100).toFixed(d)} %`);
+  const rate = hr?.hit_rate != null ? Number(hr.hit_rate) : null;
+  const validated90 = hr != null && hr.n_resolved >= 200 && hr.wilson_lo != null && Number(hr.wilson_lo) >= HIT_RATE_TARGET;
+  const tone = rate == null ? "text-zinc-500" : validated90 ? "text-lime-400" : rate >= 0.5 ? "text-amber-400" : "text-red-400";
+  return (
+    <div className="border border-zinc-800 bg-zinc-950 p-3"
+      title="Acierto = correctas / evaluadas (correctas + erróneas + parciales), solo predicciones direccionales. Parcial = no acierto. Las que no se pudieron evaluar por falta de datos y las neutrales quedan fuera">
+      <div className="flex items-start justify-between gap-2 flex-wrap">
+        <div className="text-[10px] uppercase tracking-[0.18em] text-zinc-500">% de acierto del sistema · 30 días</div>
+        <div className="text-[10px] text-amber-400 border border-amber-800 px-1.5 py-0.5">Preliminar · sin EV, cobertura ni comparación con base</div>
+      </div>
+      {error ? (
+        <div className="mt-1.5 text-xs text-zinc-500">No se pudo cargar el KPI de acierto.</div>
+      ) : !hr || hr.n_resolved === 0 ? (
+        <div className="mt-1.5 text-xs text-zinc-500">
+          Sin predicciones evaluadas en 30 días{hr ? ` (${hr.n_emitted} emitidas, pendientes)` : ""}.
+        </div>
+      ) : (
+        <>
+          <div className="mt-1.5 flex items-baseline gap-3 flex-wrap">
+            <div className={`text-3xl font-light tabular-nums ${tone}`}>{pct(rate, 1)}</div>
+            <div className="text-[10px] text-zinc-500">meta {pct(HIT_RATE_TARGET)}</div>
+          </div>
+          <div className="text-[10px] text-zinc-500 mt-1 tabular-nums">
+            {hr.n_resolved} evaluadas de {hr.n_emitted} direccionales · IC 95 % [{pct(hr.wilson_lo)}–{pct(hr.wilson_hi)}] ·{" "}
+            {hr.correct} correctas / {hr.wrong} erróneas / {hr.partial} parciales · fuera: {hr.no_data} sin datos, {hr.pending} pendientes, {hr.neutral_excluded} neutrales ·{" "}
+            entre decisivas: {pct(hr.hit_rate_decisive)}
+          </div>
+        </>
+      )}
+      <div className="text-[10px] text-zinc-600 mt-1">
+        Acierto = correctas / evaluadas (correctas + erróneas + parciales), solo predicciones direccionales. Parcial = no acierto. Las que no se pudieron evaluar por falta de datos y las neutrales quedan fuera.
+      </div>
     </div>
   );
 }

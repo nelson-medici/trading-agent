@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { AlertOctagon, AlertTriangle, X } from "lucide-react";
+import { needsBinanceLink, shouldAutoResolveAlertGroup } from "@/lib/alertAutoResolve";
 
 // Banner de ancho completo para problemas que exigen acción inmediata.
 // Se muestra en todas las páginas (lo monta Shell) y pone ⚠ en el título de la pestaña.
@@ -24,8 +25,6 @@ interface Issue {
 }
 
 const BINANCE_API_MGMT = { href: "https://www.binance.com/en/my/settings/api-management", label: "Abrir API Management de Binance" };
-// Alertas que se resuelven actualizando la IP autorizada de la key
-const needsBinanceLink = (title: string) => /\bIP\b/.test(title) || /API key|Binance/i.test(title);
 
 function ago(min: number): string {
   if (min < 60) return `${min} min`;
@@ -46,7 +45,7 @@ export default function SystemAlertBanner() {
 
     const [posRes, hbRes, alertRes] = await Promise.all([
       supabase.from("positions").select("symbol, last_updated").order("last_updated", { ascending: true }).limit(50),
-      supabase.from("heartbeats").select("metrics").eq("service", "engine").order("reported_at", { ascending: false }).limit(1).maybeSingle(),
+      supabase.from("heartbeats").select("metrics, reported_at").eq("service", "engine").order("reported_at", { ascending: false }).limit(1).maybeSingle(),
       supabase.from("alerts").select("title, level, message, created_at")
         .eq("category", "system").eq("acknowledged", false).in("level", ["critical", "warn"])
         .order("created_at", { ascending: false }).limit(200),
@@ -89,7 +88,19 @@ export default function SystemAlertBanner() {
       if (g) g.count++;
       else groups.set(a.title, { level: a.level, message: a.message ?? "", latest: a.created_at, count: 1 });
     }
+    const health = {
+      heartbeatAgeMin: minutesSince((hbRes.data as any)?.reported_at),
+      ingestAgeMin: binanceAt ? ingestAge : null, // sin ingesta real no hay "sano"
+      ingestStaleMin: INGEST_STALE_MIN,
+    };
+    const autoResolved: { title: string; latest: string }[] = [];
     for (const [title, g] of groups) {
+      const hbAt = (hbRes.data as any)?.reported_at;
+      const quietServer = hbAt ? (new Date(hbAt).getTime() - new Date(g.latest).getTime()) / 60000 : null;
+      if (shouldAutoResolveAlertGroup(title, quietServer, health)) {
+        autoResolved.push({ title, latest: g.latest });
+        continue;
+      }
       found.push({
         key: `alert:${title}`,
         level: g.level === "critical" ? "danger" : "warning",
@@ -98,6 +109,17 @@ export default function SystemAlertBanner() {
         alertTitle: title,
         link: needsBinanceLink(title) ? BINANCE_API_MGMT : undefined,
       });
+    }
+
+    // Auto-resolver: mismo update que el botón "Resuelto"
+    if (autoResolved.length > 0) {
+      const results = await Promise.all(autoResolved.map((g) =>
+        supabase.from("alerts")
+          .update({ acknowledged: true, acknowledged_at: new Date().toISOString() })
+          .eq("category", "system").eq("title", g.title).eq("acknowledged", false)
+          .lte("created_at", g.latest)));
+      if (results.some((r) => r.error)) console.error("auto_ack_failed", results.map((r) => r.error).filter(Boolean));
+      else window.dispatchEvent(new Event("alerts-changed"));
     }
 
     found.sort((a, b) => (a.level === b.level ? 0 : a.level === "danger" ? -1 : 1));
