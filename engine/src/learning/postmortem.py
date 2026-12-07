@@ -19,6 +19,11 @@ from dataclasses import dataclass, field, asdict
 
 log = structlog.get_logger()
 
+_TF_DELTA = {
+    "1m": timedelta(minutes=1), "5m": timedelta(minutes=5), "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1), "4h": timedelta(hours=4), "1d": timedelta(days=1),
+}
+
 
 @dataclass
 class PostmortemResult:
@@ -76,17 +81,17 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
     opened_dt = pd.to_datetime(opened_at, utc=True)
     closed_dt = pd.to_datetime(closed_at, utc=True)
 
-    # Fetch candles: from 30 min before entry to close time
-    # This window captures the buildup pattern before our entry
-    lookback_start = opened_dt - timedelta(minutes=30)
-    lookafter_end = closed_dt + timedelta(minutes=10)
+    # Timeframe: params.timeframe si viene (cualquier pool); default 1m
+    params = trade.get("params") or {}
+    tf = params.get("timeframe") or "1m"
+
+    # Ventana: 30 velas antes de la entrada hasta 10 velas después del cierre
+    # (para 1m: 30 min y 10 min, igual que siempre)
+    tf_delta = _TF_DELTA.get(tf, timedelta(minutes=1))
+    lookback_start = opened_dt - 30 * tf_delta
+    lookafter_end = closed_dt + 10 * tf_delta
 
     try:
-        # Determine timeframe from trade params or default
-        tf = "1m"
-        if pool == "scalper":
-            params = trade.get("params") or {}
-            tf = params.get("timeframe", "1m")
 
         rows = await db.select(
             "ohlcv",
@@ -111,8 +116,13 @@ async def run_postmortem(db, trade: dict) -> PostmortemResult | None:
             # Filter to our window
             df = df[(df["ts"] >= lookback_start) & (df["ts"] <= lookafter_end)].reset_index(drop=True)
             if len(df) < 10:
+                # ohlcv no cubre la ventana: caer a Binance como cuando no hay filas
                 log.debug("postmortem_window_small", symbol=symbol, rows=len(df))
-                return None
+                candles = await _fetch_binance_candles(symbol, tf, lookback_start, lookafter_end)
+                if candles is None or len(candles) < 10:
+                    log.debug("postmortem_no_candles", symbol=symbol)
+                    return None
+                df = candles
 
     except Exception as e:
         log.warning("postmortem_fetch_fail", symbol=symbol, error=str(e))

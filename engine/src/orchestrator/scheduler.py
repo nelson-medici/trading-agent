@@ -125,6 +125,12 @@ def setup_jobs() -> None:
                       max_instances=1, coalesce=True, misfire_grace_time=3600)
     scheduler.add_job(jobs.run_daily_history, DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=90)),
                       id="daily_history_boot", max_instances=1)
+    # Postmortem automático de todo trade cerrado (todas las verticales), idempotente
+    scheduler.add_job(jobs.run_postmortem_sweep_job, IntervalTrigger(minutes=30), id="postmortem_sweep",
+                      max_instances=1, coalesce=True)
+    scheduler.add_job(jobs.run_postmortem_backfill_job,
+                      DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=120)),
+                      id="postmortem_backfill_boot", max_instances=1)
     scheduler.add_job(jobs.backup_db, CronTrigger(hour=4, minute=0), id="backup")
     scheduler.add_job(jobs.daily_report, CronTrigger(hour=23, minute=55), id="daily")
     scheduler.add_job(jobs.weekly_review, CronTrigger(day_of_week="sun", hour=23, minute=0), id="weekly")
