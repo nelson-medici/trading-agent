@@ -6,6 +6,7 @@ import Shell from "@/components/Shell";
 import SubNav from "@/components/SubNav";
 import { SISTEMA_TABS } from "@/lib/nav";
 import { formatUsd } from "@/lib/utils";
+import { fetchAllRows } from "@/lib/capital";
 import Link from "next/link";
 import { Shield, AlertCircle, Activity, DollarSign } from "lucide-react";
 
@@ -108,11 +109,19 @@ export default function ControlPage() {
     if (!amt || amt <= 0) { setMsg("Monto inválido"); return; }
     if (!window.confirm(`¿Confirmás agregar ${formatUsd(amt)} de capital?`)) return;
     setBusy(true);
-    // Última balance
-    const { data: lastEvent } = await supabase.from("capital_events")
-      .select("balance_after_usd").order("performed_at", { ascending: false }).limit(1).single();
-    const prevBalance = lastEvent?.balance_after_usd ?? 0;
+    // Saldo del pool que recibe el depósito (core): Σ(deposit − withdrawal), paginado
+    let prevBalance = 0;
+    try {
+      const evs = await fetchAllRows<{ event_type: string; amount_usd: number }>((a, b) =>
+        supabase.from("capital_events").select("event_type, amount_usd").eq("pool", "core").order("id").range(a, b));
+      prevBalance = evs.reduce((acc, e) => acc + (e.event_type === "deposit" ? 1 : -1) * Number(e.amount_usd), 0);
+    } catch (e: any) {
+      setBusy(false);
+      setMsg(`Error leyendo saldo: ${e?.message ?? e}`);
+      return;
+    }
     const { error } = await supabase.from("capital_events").insert({
+      pool: "core",
       event_type: "deposit",
       amount_usd: amt,
       balance_after_usd: prevBalance + amt,
