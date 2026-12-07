@@ -17,13 +17,17 @@ No hay red a Binance desde la nube: corre en la notebook del motor (lo dispara s
 Uso (desde engine/):  python scripts/backtest_e13_ladder.py
 Métrica primaria (enmienda v1.1): retorno neto sobre CAPITAL DESPLEGADO por evento (media simple de los tramos ejecutados,
 nocional igual por tramo). Secundaria informativa, que no decide: retorno sobre la asignación completa (no ejecutados = 0).
-Salida: data/e13_dev.json, data/e13_dev.log y una línea en docs/trial_registry.jsonl.
+Salida: data/e13_dev.json, data/e13_dev.log y una línea en data/trial_registry.jsonl (ignorado por git; la corrida
+automática no escribe en archivos versionados). Al terminar inserta una fila en alerts (category research) para que las
+sesiones en la nube vean el resultado. Lockfile data/e13_dev.lock contra doble corrida.
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -35,7 +39,9 @@ import pandas as pd
 
 ENGINE = Path(__file__).resolve().parents[1]
 DATA = ENGINE / "data"
-REGISTRY = ENGINE / "docs" / "trial_registry.jsonl"
+REGISTRY = ENGINE / "data" / "trial_registry.jsonl"  # ignorado por git (como backtest_pivot_econ)
+LOCK_NAME = "e13_dev.lock"
+LOCK_MAX_AGE_S = 4 * 3600
 PREREG = ENGINE / "docs" / "prereg-e13-capitulacion-escalonada-20261207.md"
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT"]
@@ -68,6 +74,10 @@ def assert_no_future(df: pd.DataFrame) -> None:
         raise ValueError(f"datos posteriores a 2024-11-30 rechazados (último: {df.index.max()})")
 
 
+def _open(url: str):
+    return urllib.request.urlopen(url, timeout=30)
+
+
 def _download(symbol: str) -> pd.DataFrame:
     rows, cur = [], int(START.timestamp() * 1000)
     end = int(END_EXCLUSIVE.timestamp() * 1000) - 1
@@ -77,7 +87,7 @@ def _download(symbol: str) -> pd.DataFrame:
         for h in ([host] if host else HOSTS):
             url = f"{h}/api/v3/klines?symbol={symbol}&interval=1h&startTime={cur}&endTime={end}&limit=1000"
             try:
-                with urllib.request.urlopen(url, timeout=30) as r:
+                with _open(url) as r:
                     data = json.loads(r.read())
                 host = h
                 break
@@ -100,14 +110,28 @@ def _download(symbol: str) -> pd.DataFrame:
 def load_symbol(symbol: str, data_dir: Path = DATA) -> pd.DataFrame:
     data_dir.mkdir(parents=True, exist_ok=True)
     f = data_dir / f"binance_1h_{symbol}_20170817_20241130.pkl"
+    df = None
     if f.exists():
-        df = pd.read_pickle(f)
-    else:
+        try:
+            df = pd.read_pickle(f)
+        except Exception as e:  # noqa: BLE001  caché corrupta: se borra y se re-descarga una vez
+            print(f"caché corrupta {f.name} ({e}); se borra y se re-descarga", file=sys.stderr)
+            f.unlink(missing_ok=True)
+    if df is None:
         df = _download(symbol)
         assert_no_future(df)
-        df.to_pickle(f)
+        tmp = f.with_name(f.name + f".tmp{os.getpid()}")
+        df.to_pickle(tmp)
+        os.replace(tmp, f)  # atómico: nunca queda un .pkl a medio escribir
     assert_no_future(df)
     return df
+
+
+def count_gaps(df: pd.DataFrame) -> int:
+    """Informativo: cantidad de huecos > 1 h entre velas consecutivas (no cambia ninguna métrica)."""
+    if len(df) < 2:
+        return 0
+    return int((df.index.to_series().diff().dropna() > pd.Timedelta(hours=1)).sum())
 
 
 # --------------------------------------------------------------------------- señal
@@ -402,14 +426,73 @@ def _jsonable(o):
     raise TypeError(type(o))
 
 
-def run(data_dir: Path = DATA, registry: Path = REGISTRY, boots: int = B) -> dict:
-    events, dropped = [], 0
+def acquire_lock(path: Path, max_age_s: float = LOCK_MAX_AGE_S) -> bool:
+    """Creación exclusiva. Si existe y es más joven que max_age_s, False (otra corrida activa); si es más vieja, se reemplaza."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - path.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            if age < max_age_s:
+                return False
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{os.getpid()} {datetime.now(timezone.utc).isoformat()}\n")
+        return True
+    return False
+
+
+def release_lock(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+def alert_row(res: dict) -> dict:
+    """Fila para la tabla alerts (category research) con el resumen corto de la corrida de desarrollo."""
+    h1, v = res.get("H1", {}), res.get("variants", {}).get("fee020", {})
+    lad, single = v.get("lad", {}), v.get("a", {})
+    fmt = lambda x, f: (f % x) if isinstance(x, (int, float)) else "n/d"  # noqa: E731
+    msg = (f"E13 dev: {res['verdict']} · fechas={res['n_dates']} · Δ desplegado={fmt(h1.get('delta_mean_pct'), '%+.2f')}% "
+           f"(p={fmt(h1.get('p'), '%.4f')}) · escalonado={fmt(lad.get('mean_pct'), '%+.2f')}% · única={fmt(single.get('mean_pct'), '%+.2f')}%")
+    meta = {"experiment": res["experiment"], "verdict": res["verdict"], "n_events": res["n_events"], "n_dates": res["n_dates"],
+            "H1": res.get("H1"), "H2": res.get("H2"), "criteria": res.get("criteria"),
+            "ladder_deployed_mean_pct": lad.get("mean_pct"), "single_mean_pct": single.get("mean_pct"),
+            "prereg_version": res.get("prereg_version"), "data_gaps_gt_1h": res.get("data_gaps_gt_1h")}
+    return {"level": "info", "category": "research", "title": "E13 dev: " + res["verdict"], "message": msg,
+            "metadata": json.loads(json.dumps(meta, default=_jsonable))}
+
+
+def post_alert(res: dict, db=None) -> bool:
+    """Un insert en alerts con el cliente del motor. Si falla, se loguea y no se rompe la corrida."""
+    try:
+        if db is None:
+            sys.path.insert(0, str(ENGINE))
+            from src.core.db import get_db
+            db = get_db()
+        asyncio.run(db.insert("alerts", alert_row(res)))
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"alerta E13 no insertada: {e}", file=sys.stderr)
+        return False
+
+
+def run(data_dir: Path = DATA, registry: Path | None = None, boots: int = B, notify=None) -> dict:
+    """Orden: log → registro local → JSON (marca 'hecho') → alerta (notify(res), opcional, nunca rompe la corrida)."""
+    registry = registry or REGISTRY
+    events, dropped, gaps = [], 0, {}
     for s in SYMBOLS:
-        ev, d = find_events(load_symbol(s, data_dir), asset=s)
+        df = load_symbol(s, data_dir)
+        gaps[s] = count_gaps(df)
+        ev, d = find_events(df, asset=s)
         events += ev
         dropped += d
     res = evaluate(events, dropped, boots=boots)
     res["prereg_version"] = PREREG_VERSION
+    res["data_gaps_gt_1h"] = gaps
     res["prereg_sha256_16"] = hashlib.sha256(PREREG.read_bytes()).hexdigest()[:16] if PREREG.exists() else None
     res["events"] = [{"asset": e["asset"], "ts": e["ts"].isoformat(), "z": e["z"], "regime": e["regime"],
                       "tranches": len(e["ladder"]["entries"]), "reason": e["ladder"]["reason"],
@@ -420,20 +503,34 @@ def run(data_dir: Path = DATA, registry: Path = REGISTRY, boots: int = B) -> dic
                      for e in sorted(events, key=lambda e: e["ts"])]
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "e13_dev.log").write_text(render_text(res) + "\n", encoding="utf-8")
-    (data_dir / "e13_dev.json").write_text(json.dumps(res, default=_jsonable, indent=2), encoding="utf-8")
+    registry.parent.mkdir(parents=True, exist_ok=True)
     registry_append({"experiment": EXPERIMENT, "mode": "dev", "n_events": res["n_events"], "n_dates": res["n_dates"],
                      "H1_delta_pct": res.get("H1", {}).get("delta_mean_pct"), "H1_p": res.get("H1", {}).get("p"),
                      "H2_mean_pct": res.get("H2", {}).get("mean_pct"), "H2_p": res.get("H2", {}).get("p"),
                      "criteria": res.get("criteria"), "verdict": res["verdict"],
                      "prereg_version": PREREG_VERSION, "metric_primary": "deployed",
                      "prereg_sha256_16": res["prereg_sha256_16"]}, registry)
+    (data_dir / "e13_dev.json").write_text(json.dumps(res, default=_jsonable, indent=2), encoding="utf-8")
+    if notify is not None:
+        try:
+            notify(res)
+        except Exception as e:  # noqa: BLE001
+            print(f"notify falló: {e}", file=sys.stderr)
     return res
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default=str(DATA))
+    ap.add_argument("--no-alert", action="store_true")
     a = ap.parse_args()
-    r = run(Path(a.data_dir))
-    print(render_text(r))
+    lock = Path(a.data_dir) / LOCK_NAME
+    if not acquire_lock(lock):
+        print(f"otra corrida E13 activa (lock {lock} < 4 h); no se lanza", file=sys.stderr)
+        sys.exit(0)
+    try:
+        r = run(Path(a.data_dir), notify=None if a.no_alert else post_alert)
+        print(render_text(r))
+    finally:
+        release_lock(lock)
     sys.exit(0)

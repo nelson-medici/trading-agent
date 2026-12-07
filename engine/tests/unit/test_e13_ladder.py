@@ -271,3 +271,145 @@ def test_registry_and_json_record_prereg_version(tmp_path, monkeypatch):
     row = _j.loads(reg.read_text().splitlines()[-1])
     assert row["prereg_version"] == "1.1" and res["prereg_version"] == "1.1"
     assert _j.loads((tmp_path / "e13_dev.json").read_text())["prereg_version"] == "1.1"
+
+
+# ---------------------------------------------------------------- correcciones del validador
+def _mini_run(monkeypatch, tmp_path, **kw):
+    monkeypatch.setattr(e13, "SYMBOLS", ["BTCUSDT"])
+    monkeypatch.setattr(e13, "load_symbol", lambda s, d=None: frame(100))
+    return e13.run(tmp_path, tmp_path / "reg.jsonl", boots=10, **kw)
+
+
+def test_registry_default_is_ignored_data_path_not_docs():
+    assert e13.REGISTRY == e13.ENGINE / "data" / "trial_registry.jsonl"
+    assert "docs" not in e13.REGISTRY.parts
+
+
+def test_automatic_run_does_not_write_into_docs(tmp_path, monkeypatch):
+    docs = e13.ENGINE / "docs"
+    before = {p: p.stat().st_mtime_ns for p in docs.rglob("*") if p.is_file()}
+    monkeypatch.setattr(e13, "REGISTRY", tmp_path / "data" / "trial_registry.jsonl")
+    monkeypatch.setattr(e13, "SYMBOLS", ["BTCUSDT"])
+    monkeypatch.setattr(e13, "load_symbol", lambda s, d=None: frame(100))
+    e13.run(tmp_path, boots=10)  # registry por defecto (monkeypatcheado a tmp para no tocar el real)
+    assert (tmp_path / "data" / "trial_registry.jsonl").exists()
+    after = {p: p.stat().st_mtime_ns for p in docs.rglob("*") if p.is_file()}
+    assert before == after
+
+
+def test_run_timeout_and_nonzero_exit_are_captured_in_job(monkeypatch, tmp_path):
+    import asyncio
+    import subprocess
+    from src.orchestrator import jobs
+    monkeypatch.setattr(e13_dev, "RESULT", tmp_path / "e13_dev.json")
+    monkeypatch.setattr(e13_dev, "RUN_ERR", tmp_path / "err.log")
+    script = tmp_path / "s.py"; script.write_text("")
+    monkeypatch.setattr(e13_dev, "SCRIPT", script)
+    # timeout
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("x", 1)
+    monkeypatch.setattr(e13_dev.subprocess, "run", boom)
+    assert e13_dev._run_sync() is False
+    asyncio.run(jobs.run_e13_dev())  # no propaga
+    # código de salida != 0
+    monkeypatch.setattr(e13_dev.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 3, stdout="o", stderr="e"))
+    assert e13_dev._run_sync() is False
+    assert "e" in (tmp_path / "err.log").read_text()
+    asyncio.run(jobs.run_e13_dev())
+
+
+def test_corrupt_cache_is_deleted_and_redownloaded_once(tmp_path, monkeypatch):
+    f = tmp_path / "binance_1h_BTCUSDT_20170817_20241130.pkl"
+    f.write_bytes(b"basura no pickle")
+    calls = []
+    monkeypatch.setattr(e13, "_download", lambda s: calls.append(s) or frame(60, "2024-11-01"))
+    df = e13.load_symbol("BTCUSDT", tmp_path)
+    assert calls == ["BTCUSDT"] and len(df) == 60
+    assert len(pd.read_pickle(f)) == 60  # reescrita bien
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_cache_write_is_atomic_via_replace(tmp_path, monkeypatch):
+    monkeypatch.setattr(e13, "_download", lambda s: frame(10, "2024-11-01"))
+    seen = []
+    real = e13.os.replace
+    monkeypatch.setattr(e13.os, "replace", lambda a, b: seen.append((Path(a).name, Path(b).name)) or real(a, b))
+    e13.load_symbol("ETHUSDT", tmp_path)
+    assert seen and seen[0][0] != seen[0][1] and ".tmp" in seen[0][0]
+
+
+def test_lockfile(tmp_path):
+    import os
+    import time as _t
+    lk = tmp_path / "e13_dev.lock"
+    assert e13.acquire_lock(lk) is True
+    assert e13.acquire_lock(lk) is False  # fresco: no lanzar
+    old = _t.time() - 5 * 3600
+    os.utime(lk, (old, old))
+    assert e13.acquire_lock(lk) is True  # viejo: se reemplaza
+    assert _t.time() - lk.stat().st_mtime < 60
+    e13.release_lock(lk)
+    assert not lk.exists()
+
+
+def test_download_respects_end_time(monkeypatch):
+    import io
+    import json as _j
+    urls = []
+
+    class R(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(url):
+        urls.append(url)
+        return R(_j.dumps([[1_500_000_000_000, "1", "2", "0.5", "1.5", "10"]]).encode())
+    monkeypatch.setattr(e13, "_open", fake_open)
+    monkeypatch.setattr(e13, "PAUSE_S", 0)
+    df = e13._download("BTCUSDT")
+    end = int(e13.END_EXCLUSIVE.timestamp() * 1000) - 1
+    assert urls and all(f"endTime={end}" in u for u in urls) and len(df) == 1
+
+
+def test_count_gaps_and_json_reports_it(tmp_path, monkeypatch):
+    df = frame(10)
+    assert e13.count_gaps(df) == 0
+    assert e13.count_gaps(df.drop(df.index[[3, 4, 7]])) == 2  # dos huecos > 1 h
+    res = _mini_run(monkeypatch, tmp_path)
+    assert res["data_gaps_gt_1h"] == {"BTCUSDT": 0}
+    import json as _j
+    assert _j.loads((tmp_path / "e13_dev.json").read_text())["data_gaps_gt_1h"] == {"BTCUSDT": 0}
+
+
+class FakeDB:
+    def __init__(self, fail=False):
+        self.rows, self.fail = [], fail
+
+    async def insert(self, table, data):
+        if self.fail:
+            raise RuntimeError("supabase caido")
+        self.rows.append((table, data))
+        return {}
+
+
+def test_alert_insert_category_research_and_failure_does_not_break_run(tmp_path, monkeypatch):
+    db = FakeDB()
+    res = _mini_run(monkeypatch, tmp_path, notify=lambda r: e13.post_alert(r, db))
+    (table, row), = db.rows
+    assert table == "alerts" and row["category"] == "research" and row["level"] == "info"
+    assert row["message"].startswith("E13 dev: ") and "fechas=" in row["message"] and "escalonado=" in row["message"]
+    assert row["metadata"]["verdict"] == res["verdict"]
+    # db que falla: post_alert devuelve False y la corrida termina igual
+    bad = FakeDB(fail=True)
+    assert e13.post_alert(res, bad) is False
+    tmp2 = tmp_path / "b"
+    res2 = _mini_run(monkeypatch, tmp2, notify=lambda r: e13.post_alert(r, bad))
+    assert (tmp2 / "e13_dev.json").exists() and res2["verdict"]
+
+
+def test_run_order_json_before_alert(tmp_path, monkeypatch):
+    seen = {}
+    _mini_run(monkeypatch, tmp_path, notify=lambda r: seen.update(json=(tmp_path / "e13_dev.json").exists(),
+                                                                  log=(tmp_path / "e13_dev.log").exists()))
+    assert seen == {"json": True, "log": True}

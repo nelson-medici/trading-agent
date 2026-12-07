@@ -1,6 +1,6 @@
 # E13 — Entrada escalonada en capitulación de BTC/ETH para Core (preregistro)
 
-Escrito: 2026-12-07 ~11:30 UTC, **antes de correr nada**. Origen: pregunta de Nelson (07/12): BTC tocó ~41,3k el
+Escrito: 2026-12-07, commit cbe8ad5 (11:12 UTC), **antes de correr nada**. Origen: pregunta de Nelson (07/12): BTC tocó ~41,3k el
 05/12 y rebotó a ~47,7k; ¿por qué no compró aunque fuera una parte?
 
 ## Sesgo declarado
@@ -63,7 +63,7 @@ medios ejecutados, desglose por régimen y por mitad temporal.
   propone para Core por la compuerta; si no, se descarta.
 - Un ajuste de umbrales después de ver resultados invalida la corrida: nueva variante con preregistro propio.
 
-## Enmienda v1.1 (2026-12-07 ~12:00 UTC, antes de cualquier corrida; solo hay tests sintéticos)
+## Enmienda v1.1 (2026-12-07, commit 0e5632a (11:16 UTC), antes de cualquier corrida; solo hay tests sintéticos)
 Al implementar apareció que medir el escalonado en % de la asignación completa compara exposiciones distintas: un
 evento con solo T1 invierte 1/3 y la base (a) invierte todo, así que H1 quedaría sesgada por tamaño y no mide lo que
 pregunta (si escalonar consigue mejor precio medio y mejor resultado). Cambio:
@@ -73,3 +73,4 @@ pregunta (si escalonar consigue mejor precio medio y mejor resultado). Cambio:
 - Lo demás queda igual. Interpretaciones de implementación (cruce = primer cierre con z ≤ umbral; cooldown de 72 h
   contado desde el fin del evento; fecha independiente BTC/ETH ≤ 24 h encadenada; mitades por fechas independientes;
   < 20 fechas = no concluyente, si no rechazado) quedan fijadas tal como están en el código y sus tests.
+- Horas y velas se cuentan por filas de velas 1h (como bounce); un hueco de datos de Binance alarga la ventana; se informa la cantidad de huecos > 1 h en el JSON.

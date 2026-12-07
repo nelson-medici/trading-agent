@@ -2,7 +2,8 @@
 
 Patrón de daily_history: un job diferido tras el arranque lanza scripts/backtest_e13_ladder.py en un proceso aparte,
 solo si data/e13_dev.json todavía no existe. El script baja las velas 1h de Binance (la nube no llega; la notebook sí),
-escribe data/e13_dev.json, data/e13_dev.log y una línea en docs/trial_registry.jsonl. No opera ni escribe en la base.
+escribe data/e13_dev.json, data/e13_dev.log y una línea en data/trial_registry.jsonl (ignorado por git)
+y una fila en alerts (category research) para las sesiones en la nube. No opera ni toca archivos versionados.
 Preregistro: engine/docs/prereg-e13-capitulacion-escalonada-20261207.md
 """
 from __future__ import annotations
@@ -34,7 +35,11 @@ def e13_due(result: Path | None = None, script: Path | None = None) -> tuple[boo
 
 
 def _run_sync() -> bool:
-    p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=TIMEOUT_S, cwd=ENGINE)
+    try:
+        p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=TIMEOUT_S, cwd=ENGINE)
+    except subprocess.TimeoutExpired:
+        log.error("e13_dev_timeout", timeout_s=TIMEOUT_S)
+        return False
     if p.returncode != 0:
         RUN_ERR.parent.mkdir(parents=True, exist_ok=True)
         RUN_ERR.write_text(p.stdout + "\n--- stderr ---\n" + p.stderr, encoding="utf-8")
