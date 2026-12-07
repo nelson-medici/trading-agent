@@ -62,3 +62,14 @@ medios ejecutados, desglose por régimen y por mitad temporal.
   operar el pool Core. Decisión operativa al llegar a 8 eventos prospectivos: media neta > 0 y > entrada única → se
   propone para Core por la compuerta; si no, se descarta.
 - Un ajuste de umbrales después de ver resultados invalida la corrida: nueva variante con preregistro propio.
+
+## Enmienda v1.1 (2026-12-07 ~12:00 UTC, antes de cualquier corrida; solo hay tests sintéticos)
+Al implementar apareció que medir el escalonado en % de la asignación completa compara exposiciones distintas: un
+evento con solo T1 invierte 1/3 y la base (a) invierte todo, así que H1 quedaría sesgada por tamaño y no mide lo que
+pregunta (si escalonar consigue mejor precio medio y mejor resultado). Cambio:
+- **Métrica primaria de H1, H2, peor evento y mitades:** retorno neto sobre **capital desplegado** por evento (media de los
+  tramos ejecutados, cada uno con igual nocional).
+- Secundaria (informativa, no decide): retorno sobre la asignación completa (tramos no ejecutados = 0).
+- Lo demás queda igual. Interpretaciones de implementación (cruce = primer cierre con z ≤ umbral; cooldown de 72 h
+  contado desde el fin del evento; fecha independiente BTC/ETH ≤ 24 h encadenada; mitades por fechas independientes;
+  < 20 fechas = no concluyente, si no rechazado) quedan fijadas tal como están en el código y sus tests.
