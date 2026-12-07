@@ -92,7 +92,10 @@ async def record_signals(now: datetime | None = None) -> int:
     for sym in CRYPTO:
         p = DATA_DIR / f"{sym}_1d.pkl"
         if p.exists():
-            frames[sym] = pd.read_pickle(p)
+            try:
+                frames[sym] = pd.read_pickle(p)
+            except Exception as e:  # un pickle roto no corta el registro de los demás
+                log.warning("e10_shadow_read_failed", symbol=sym, error=str(e))
     if not frames:
         return 0
     first_run = _ensure_start(now)
