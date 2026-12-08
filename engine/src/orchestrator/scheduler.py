@@ -88,6 +88,12 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_candle_shadow, CronTrigger(minute="*/5", second=40), id="candle_shadow",
                       max_instances=1, coalesce=True, misfire_grace_time=60)
 
+    # Laboratorio 1m del scalper (solo sombra): registra señales crudas cada minuto (+20 s) y las resuelve cada 5 min
+    scheduler.add_job(jobs.run_scalper_lab_record, CronTrigger(minute="*", second=20), id="scalper_lab_record",
+                      max_instances=1, coalesce=True, misfire_grace_time=30)
+    scheduler.add_job(jobs.run_scalper_lab_resolve, CronTrigger(minute="*/5", second=50), id="scalper_lab_resolve",
+                      max_instances=1, coalesce=True, misfire_grace_time=60)
+
     # E17: salud del grabador de microestructura (proceso aparte); avisa si se detuvo
     scheduler.add_job(jobs.run_recorder_health, IntervalTrigger(minutes=30), id="recorder_health",
                       max_instances=1, coalesce=True)

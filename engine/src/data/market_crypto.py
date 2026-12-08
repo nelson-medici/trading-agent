@@ -59,10 +59,15 @@ class CryptoMarketData:
         symbol: str,
         timeframe: str = "1h",
         limit: int = 500,
+        since: int | None = None,
     ) -> list[dict]:
+        """`since` (opcional, ms epoch UTC): primera vela a pedir. Sin él, el comportamiento es el de siempre."""
         try:
             await self._ensure_time_sync()
-            ohlcv = await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+            if since is None:
+                ohlcv = await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+            else:
+                ohlcv = await self.exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
             return [
                 {
                     "symbol": symbol,
