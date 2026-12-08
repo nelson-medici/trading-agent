@@ -31,6 +31,9 @@ async def _run():
         return
     log.info("engine_starting", env=get_env().env)
     db = get_db()
+    # Migraciones pendientes de supabase/migrations (ya pasaron la compuerta para llegar a main)
+    from src.core.migrations import run_on_startup
+    await run_on_startup(get_env().supabase_db_url, db)
     cfg = DBConfig(db)
     await cfg.refresh()
     log.info("config_loaded", keys=list(cfg._cache.keys()))
