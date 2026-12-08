@@ -27,6 +27,17 @@ def _dt(v) -> datetime | None:
     return pd.to_datetime(v, utc=True).to_pydatetime()
 
 
+def _trade_is_short(trade: dict) -> bool:
+    """Lado del trade a partir del stop INICIAL (fijo desde la entrada).
+
+    El stop vigente no sirve: tras breakeven el stop de un LONG queda por encima de la entrada
+    (entry*(1+2c)) y el de un SHORT por debajo, y el lado se invertía (bug 2026-12-08: trades que iban
+    ganando se cerraban como pérdida con el P&L del lado contrario)."""
+    init = trade.get("initial_stop")
+    ref = float(init) if init is not None else float(trade["stop_price"])
+    return ref > float(trade["entry_price"])
+
+
 def _iso(d: datetime) -> str:
     return d.astimezone(timezone.utc).isoformat()
 
@@ -151,7 +162,7 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     unreal = 0.0
     if trade and have_data:
         trade_entry = float(trade["entry_price"])
-        is_short_trade = float(trade["stop_price"]) > trade_entry  # stop above = short
+        is_short_trade = _trade_is_short(trade)
         if is_short_trade:
             unreal = (trade_entry - bid) * float(trade["size_units"])
         else:
@@ -206,11 +217,13 @@ async def _run_active(store, market, sess: dict, now: datetime) -> None:
     if reason:
         if trade:
             if have_data:
-                await _close_trade(store, sess, trade, bid, "session_end", st, p, now)
+                await _close_trade(store, sess, trade, bid, "session_end", st, p, now,
+                                   is_short=_trade_is_short(trade))
             elif reason in ("time_expired", "manual", "kill_switch"):
                 # sin cotización: se cierra al último precio conocido para no dejar la posición huérfana
                 px = float(trade.get("last_price") or trade["entry_price"])
-                await _close_trade(store, sess, trade, px, "session_end", st, p, now)
+                await _close_trade(store, sess, trade, px, "session_end", st, p, now,
+                                   is_short=_trade_is_short(trade))
             else:
                 return
         await _end_session(store, sess, st, reason, detail, now)
@@ -467,8 +480,7 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
     opened = _dt(trade["opened_at"])
     be_moved = bool(trade["breakeven_moved"])
 
-    # Detect side from entry_reason or stop/target relationship
-    is_short = stop > entry  # SHORT: stop is ABOVE entry
+    is_short = _trade_is_short(trade)  # lado fijo: stop INICIAL arriba de la entrada = SHORT
     r = abs(entry - float(trade["initial_stop"]))  # always positive
 
     def stop_label() -> str:
@@ -483,10 +495,16 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
             return "trailing_stop" if stop > entry * (1 + 2 * p["commission_per_side_pct"]) + 1e-12 else "breakeven_stop"
 
     after = df[df["ts"] >= pd.Timestamp(opened).ceil("min")]
+    # Con el stop ya movido (breakeven/trailing) no se compara contra mínimos/máximos ANTERIORES al
+    # movimiento (cerraba al instante por una mecha previa). Sin registro de cuándo se movió, se usa solo
+    # la cotización del tick (cada ~15 s), como haría un stop vigilado en vivo.
+    init_stop = float(trade["initial_stop"])
+    stop_moved = abs(stop - init_stop) > 1e-12
+    stop_bars = after.iloc[0:0] if stop_moved else after
 
     if is_short:
         # SHORT: lose when price goes UP (bid >= stop), win when price goes DOWN (bid <= target)
-        if len(after) and float(after["high"].max()) >= stop:
+        if len(stop_bars) and float(stop_bars["high"].max()) >= stop:
             return await _close_trade(store, sess, trade, stop, stop_label(), st, p, now, is_short=True)
         if bid >= stop:
             return await _close_trade(store, sess, trade, bid, stop_label(), st, p, now, is_short=True)
@@ -512,7 +530,7 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
 
     else:
         # LONG (original logic)
-        if len(after) and float(after["low"].min()) <= stop:
+        if len(stop_bars) and float(stop_bars["low"].min()) <= stop:
             return await _close_trade(store, sess, trade, stop if bid >= stop else bid, stop_label(), st, p, now)
         if bid <= stop:
             return await _close_trade(store, sess, trade, bid, stop_label(), st, p, now)
