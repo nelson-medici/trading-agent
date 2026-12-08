@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,7 +31,8 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "supabase" / "migrations"
 BASELINE = "020"          # última migración aplicada a mano antes de este mecanismo (2026-12-08)
 _NAME = re.compile(r"^(\d{3})_[A-Za-z0-9_\-]+\.sql$")
 # Corre dentro de una transacción: control de transacciones propio o CONCURRENTLY no se permiten
-_FORBIDDEN = re.compile(r"\b(begin|commit|rollback)\s*;|\bconcurrently\b", re.IGNORECASE)
+_FORBIDDEN = re.compile(r"\b(begin|commit|rollback)\s*;|\bbegin\s+(work|transaction)\b|\bstart\s+transaction\b"
+                        r"|\bconcurrently\b|\bvacuum\b", re.IGNORECASE)
 
 TRACKING_DDL = """
 create table if not exists public.engine_schema_migrations (
@@ -85,7 +87,13 @@ async def apply_pending(conn, migrations: list[Migration] | None = None, baselin
     """Aplica lo pendiente sobre una conexión asyncpg (o compatible: execute, fetch, transaction)."""
     migrations = list_migrations() if migrations is None else migrations
     await conn.execute(TRACKING_DDL)
-    applied = {r["version"] for r in await conn.fetch("select version from public.engine_schema_migrations")}
+    rows = await conn.fetch("select version, checksum, baseline from public.engine_schema_migrations")
+    applied = {r["version"] for r in rows}
+    by_v = {m.version: m for m in migrations}
+    modified = [by_v[r["version"]].name for r in rows
+                if r["version"] in by_v and not r["baseline"] and r["checksum"] != by_v[r["version"]].checksum]
+    for name in modified:
+        log.warning("migration_modified_after_apply", name=name)
     base, todo = plan(migrations, applied, baseline)
     for m in base:
         await conn.execute(
@@ -99,6 +107,7 @@ async def apply_pending(conn, migrations: list[Migration] | None = None, baselin
             break
         try:
             async with conn.transaction():
+                await conn.execute("set local lock_timeout = '10s'; set local statement_timeout = '120s'")
                 await conn.execute(m.sql)
                 await conn.execute(
                     "insert into public.engine_schema_migrations (version, name, checksum) values ($1, $2, $3)",
@@ -109,7 +118,7 @@ async def apply_pending(conn, migrations: list[Migration] | None = None, baselin
             failed = {"name": m.name, "error": str(e)[:500]}
             log.error("migration_failed", name=m.name, error=str(e))
             break
-    return {"baseline": [m.name for m in base], "applied": done, "failed": failed}
+    return {"baseline": [m.name for m in base], "applied": done, "failed": failed, "modified": modified}
 
 
 async def run_on_startup(db_url: str, db=None) -> dict | None:
@@ -118,12 +127,19 @@ async def run_on_startup(db_url: str, db=None) -> dict | None:
         log.warning("migrations_skipped_no_db_url",
                     hint="definir SUPABASE_DB_URL en engine/.env para aplicar migraciones automáticamente")
         return None
+    ok, why = on_validated_main()
+    if not ok:
+        log.warning("migrations_skipped_not_main", reason=why)
+        await _alert(db, "warn", "Migraciones no aplicadas: el engine no está en main",
+                     f"Solo se aplican migraciones validadas de main ({why}).")
+        return None
     try:
         import asyncpg
         # statement_cache_size=0: compatible con el pooler de Supabase (pgbouncer)
-        conn = await asyncpg.connect(db_url, statement_cache_size=0, timeout=20)
+        conn = await asyncpg.connect(db_url, statement_cache_size=0, timeout=20, command_timeout=180)
     except Exception as e:
-        log.error("migrations_connect_failed", error=str(e)[:300])
+        # solo el tipo: un DSN mal formado puede devolver un pedazo de la contraseña en el mensaje
+        log.error("migrations_connect_failed", error_type=type(e).__name__)
         await _alert(db, "warn", "No se pudieron aplicar migraciones: falla la conexión a la base",
                      "Revisar SUPABASE_DB_URL en engine/.env.")
         return None
@@ -134,13 +150,35 @@ async def run_on_startup(db_url: str, db=None) -> dict | None:
         await _alert(db, "warn", "Falló el registro de migraciones", str(e)[:300])
         return None
     finally:
-        await conn.close()
+        try:
+            await conn.close()
+        except Exception:
+            pass
     if res["applied"]:
         await _alert(db, "info", f"Migraciones aplicadas: {', '.join(res['applied'])}", "Aplicadas al arrancar el engine.")
+    if res.get("modified"):
+        await _alert(db, "warn", f"Migración modificada después de aplicada: {', '.join(res['modified'])}",
+                     "El archivo en git ya no coincide con lo aplicado. No se vuelve a correr: crear una migración nueva.")
     if res["failed"]:
         await _alert(db, "critical", f"Migración fallida: {res['failed']['name']}",
                      f"{res['failed']['error']} — se hizo rollback y no se aplicaron las siguientes.")
     return res
+
+
+def on_validated_main(repo: Path = MIGRATIONS_DIR.parents[1]) -> tuple[bool, str]:
+    """Solo main (lo que pasó la compuerta): rama actual = main y HEAD contenido en origin/main."""
+    try:
+        branch = subprocess.run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        if branch != "main":
+            return False, f"rama actual: {branch or 'desconocida'}"
+        r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", "HEAD", "origin/main"],
+                           capture_output=True, timeout=10)
+        if r.returncode != 0:
+            return False, "HEAD tiene commits que no están en origin/main"
+        return True, "main"
+    except Exception as e:
+        return False, f"no se pudo verificar git ({type(e).__name__})"
 
 
 async def _alert(db, level: str, title: str, message: str) -> None:

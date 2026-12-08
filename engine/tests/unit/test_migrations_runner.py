@@ -21,11 +21,11 @@ class FakeConn:
             raise RuntimeError("boom")
         if sql.startswith("insert into public.engine_schema_migrations"):
             target = self._tx if self._tx is not None else self.rows
-            target[args[0]] = {"version": args[0], "baseline": "true" in sql}
+            target[args[0]] = {"version": args[0], "baseline": "true" in sql, "checksum": args[2]}
         self.executed.append(sql)
 
     async def fetch(self, sql):
-        return list(self.rows.values())
+        return [{"checksum": None, "baseline": False, **r} for r in self.rows.values()]
 
     def transaction(self):
         conn = self
@@ -106,3 +106,33 @@ def test_real_migrations_dir_is_valid():
     ms = mg.list_migrations()
     assert ms and ms[-1].version >= "021"
     assert all(not mg._FORBIDDEN.search(m.sql) for m in ms if m.version > mg.BASELINE)
+
+
+@pytest.mark.asyncio
+async def test_detects_modified_applied_migration_without_rerun():
+    conn = FakeConn()
+    await mg.apply_pending(conn, [_m("020"), _m("021", "create table a();")], "020")
+    conn.executed.clear()
+    res = await mg.apply_pending(conn, [_m("020"), _m("021", "create table a(); -- editada")], "020")
+    assert res["modified"] == ["021_x.sql"] and res["applied"] == []
+    assert not any("create table a" in s for s in conn.executed)
+
+
+@pytest.mark.asyncio
+async def test_sets_local_timeouts_inside_transaction():
+    conn = FakeConn(applied=["020"])
+    await mg.apply_pending(conn, [_m("020"), _m("021", "create table b();")], "020")
+    i = next(i for i, s in enumerate(conn.executed) if "create table b" in s)
+    assert "lock_timeout" in conn.executed[i - 1]
+
+
+@pytest.mark.asyncio
+async def test_skips_when_not_on_main(monkeypatch):
+    monkeypatch.setattr(mg, "on_validated_main", lambda: (False, "rama actual: feat/x"))
+    called = []
+
+    class DB:
+        async def insert(self, t, row):
+            called.append(row)
+    assert await mg.run_on_startup("postgresql://x", DB()) is None
+    assert called and "main" in called[0]["title"]
