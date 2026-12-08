@@ -466,9 +466,11 @@ async def _resolve_symbol(sym: str, rows: list[dict], now: datetime, p: dict, ma
             out = compute_outcome(int(r["direction"]), float(r["entry"]), float(r["stop"]), float(r["target"]),
                                   t, after, p)
             if out is None:
-                if is_expired(t, now):
-                    done += await _mark_no_data(db, r, now)
-                continue                     # se reintenta en la próxima corrida
+                # la ventana ya está cubierta por velas cerradas y aun así faltan velas: hueco de Binance que no
+                # se va a llenar. Se marca ya para no trabar la cola (las más viejas se cargan primero).
+                await db.update(TABLE, {"outcome": {"status": "gap"}, "resolved_at": now.isoformat()}, {"id": r["id"]})
+                done += 1
+                continue
             out["params_version"] = pv
             await db.update(TABLE, {"outcome": out, "resolved_at": now.isoformat()}, {"id": r["id"]})
             done += 1

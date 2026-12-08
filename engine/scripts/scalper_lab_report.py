@@ -141,7 +141,7 @@ def first_per_hour(rows: list[dict], minutes: int = 60) -> list[dict]:
     ventana y no es independiente (como en producción: un trade a la vez por sesión). Sin esto los p-valores
     salen demasiado chicos."""
     out, last = [r for r in rows if not r.get("bar_open_time")], {}
-    for r in sorted((r for r in rows if r.get("bar_open_time")), key=lambda r: str(r["bar_open_time"])):
+    for r in sorted((r for r in rows if r.get("bar_open_time")), key=lambda r: pd.Timestamp(r["bar_open_time"])):
         k = (r["symbol"], r["signal"], int(r["direction"]))
         t = pd.Timestamp(r["bar_open_time"])
         if k in last and t - last[k] < pd.Timedelta(minutes=minutes):
