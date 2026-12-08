@@ -220,14 +220,14 @@ async def run(db, md, cfg: dict, now: datetime | None = None, execute=None, equi
             justification = (
                 f"{TAG} Rebote tras capitulación: cayó {abs(sig.drop_pct):.1f}% en 24h ({abs(sig.z):.1f} desvíos de un día normal). "
                 f"Disparo {sig.trigger_at:%d-%m %H:%M} UTC, entrada {sig.hours_since}h después. "
-                f"Salida por tiempo el {exit_at:%d-%m %H:%M} UTC. Histórico: +4,0% promedio a 72h, 72% de eventos positivos (39 eventos)."
+                f"Salida por tiempo el {exit_at:%d-%m %H:%M} UTC. Sobre su SMA200 diaria. Histórico (E18b, 11 altcoins 2018–2024): +5,0% promedio a 72h, 63% positivos (142 eventos)."
             )
             decision = await db.insert("decisions", {
                 "symbol": symbol, "action": "BUY", "score": round(min(99.0, abs(sig.z) * 20), 1), "pool": pool,
                 "justification": justification,
                 "risks": ["El precio suele seguir cayendo antes de rebotar (mediana −6% en el camino)",
                           "Peores eventos históricos: −8% a −13% a 72h",
-                          "Evidencia de 39 eventos en 21 meses: estrategia en validación"],
+                          "Evidencia fuera de muestra con eventos agrupados en fases alcistas: estrategia en validación"],
                 "stop_price": stop, "target_price": target,
                 "size_units": notional / price, "notional_usd": notional, "entry_price": price,
                 "status": "pending", "requires_confirmation": False,
