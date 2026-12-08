@@ -29,6 +29,8 @@ class EnvSettings(BaseSettings):
     # Supabase
     supabase_url: str = ""
     supabase_service_role_key: str = ""
+    # Cadena de conexión Postgres (Project Settings > Database). Solo para aplicar migraciones al arrancar.
+    supabase_db_url: str = ""
 
     # Binance
     binance_api_key: str = ""
