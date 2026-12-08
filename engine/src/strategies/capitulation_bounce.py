@@ -17,6 +17,11 @@ Regla
              `stop_sigmas` desvíos diarios, o un objetivo simétrico igual de lejano
   tamaño   : `notional_usd` por operación, hasta `max_positions` abiertas a la vez
 
+Filtro de régimen (E18b, 2026-12-08, knowledge/claude/e18-resultados-20261208.md): solo se dispara si el
+activo cerró el último día completo sobre su SMA200 diaria. En 11 altcoins 2018–2024 (fuera de la muestra
+original) el rebote a 72h rindió +5,04% sobre la SMA200 (n=142, p=0,0002) y −0,30% debajo (n=181);
+en BTC/ETH bajo la SMA200 perdió en 2018, 2022 y 2026. Las dos compras perdedoras del 03/12 fueron bajo la SMA200.
+
 Es una estrategia nueva con pocos eventos: corre en paper para validarse en vivo.
 """
 from __future__ import annotations
@@ -40,6 +45,8 @@ DEFAULTS = {
     "stop_sigmas": 6.0,
     "notional_usd": 25.0,
     "max_positions": 4,
+    "require_above_sma": True,   # E18b: sin rebote bajo la SMA200 diaria
+    "sma_days": 200,
     "universe": ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "DOGE/USDT", "AVAX/USDT",
                  "LINK/USDT", "SUI/USDT", "NEAR/USDT", "INJ/USDT", "RENDER/USDT", "WLD/USDT"],
 }
@@ -48,6 +55,8 @@ TAG = "[bounce]"
 
 # velas de 1h cerradas por símbolo; solo se vuelve a pedir cuando cerró una hora nueva
 _candles: dict[str, tuple[pd.Timestamp, pd.Series]] = {}
+# cierres diarios cerrados por símbolo; se vuelven a pedir cuando cierra un día nuevo
+_daily: dict[str, tuple[pd.Timestamp, pd.Series]] = {}
 
 
 @dataclass
@@ -88,6 +97,36 @@ def find_signal(closes: pd.Series, z_threshold: float = -3.0, fresh_hours: int =
         trigger_at=closes.index[last] + pd.Timedelta(hours=1),
         hours_since=n - 1 - last,
     )
+
+
+def above_sma(daily_closes: pd.Series, as_of: pd.Timestamp, days: int = 200) -> bool | None:
+    """¿El último día CERRADO antes de `as_of` cerró en o sobre su SMA de `days` días?
+
+    daily_closes: índice = apertura del día (UTC). Solo cuentan días que terminaron <= as_of.
+    None si no hay historia suficiente (el llamador decide: sin dato no se compra)."""
+    d = daily_closes[daily_closes.index + pd.Timedelta(days=1) <= as_of]
+    if len(d) < days:
+        return None
+    return bool(float(d.iloc[-1]) >= float(d.iloc[-days:].mean()))
+
+
+async def _closed_1d(md, symbol: str, now: datetime) -> pd.Series | None:
+    """Cierres diarios cerrados (sin el día en formación). Reusa lo bajado hasta que cierra un día nuevo."""
+    last_closed_open = pd.Timestamp(now).floor("D") - pd.Timedelta(days=1)
+    hit = _daily.get(symbol)
+    if hit and hit[0] >= last_closed_open:
+        return hit[1]
+    rows = await md.fetch_ohlcv(symbol, "1d", 400)
+    if not rows:
+        return hit[1] if hit else None
+    df = pd.DataFrame(rows)
+    ts = pd.to_datetime(df["ts"], utc=True)
+    closes = pd.Series(pd.to_numeric(df["close"]).to_numpy(), index=ts).sort_index()
+    closes = closes[~closes.index.duplicated()]
+    closes = closes[closes.index + pd.Timedelta(days=1) <= pd.Timestamp(now)]
+    if len(closes):
+        _daily[symbol] = (closes.index[-1], closes)
+    return closes
 
 
 async def _closed_1h(md, symbol: str, now: datetime) -> pd.Series | None:
@@ -131,8 +170,16 @@ async def run(db, md, cfg: dict, now: datetime | None = None, execute=None, equi
             if closes is None:
                 continue
             sig = find_signal(closes, float(c["z_threshold"]), int(c["fresh_hours"]), int(c["cooldown_hours"]))
-            if sig is not None and symbol not in held:
-                candidates.append((symbol, sig))
+            if sig is None or symbol in held:
+                continue
+            if c["require_above_sma"]:
+                daily = await _closed_1d(md, symbol, now)
+                ok = above_sma(daily, sig.trigger_at, int(c["sma_days"])) if daily is not None else None
+                if not ok:
+                    log.info("bounce_skipped_regime", symbol=symbol, z=round(sig.z, 2),
+                             reason="bajo_sma" if ok is False else "sin_historia_diaria")
+                    continue
+            candidates.append((symbol, sig))
         except Exception as e:
             log.error("bounce_scan_failed", symbol=symbol, error=str(e))
     if not candidates:
