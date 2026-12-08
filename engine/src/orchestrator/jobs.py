@@ -1345,6 +1345,29 @@ async def run_candle_shadow() -> None:
         log.error("candle_shadow_failed", error=str(e), exc_info=True)
 
 
+async def run_scalper_lab_record() -> None:
+    """Cada minuto (+20 s). Laboratorio 1m en sombra del scalper: registra señales crudas (solo escribe señales).
+    Independiente de auto_start; se apaga con scalper.config -> lab.enabled = false."""
+    try:
+        from src.scalper.lab import record_signals
+        n = await record_signals()
+        if n:
+            log.info("scalper_lab_recorded", signals=n)
+    except Exception as e:
+        log.error("scalper_lab_record_failed", error=str(e), exc_info=True)
+
+
+async def run_scalper_lab_resolve() -> None:
+    """Cada 5 min (+50 s). Laboratorio 1m: resuelve señales con >= 65 min (retornos, MFE/MAE, salidas simuladas)."""
+    try:
+        from src.scalper.lab import resolve_signals
+        n = await resolve_signals()
+        if n:
+            log.info("scalper_lab_resolved", signals=n)
+    except Exception as e:
+        log.error("scalper_lab_resolve_failed", error=str(e), exc_info=True)
+
+
 async def run_recorder_health() -> None:
     """Cada 30 min. E17: avisa en alerts si el grabador de libro/flujo/liquidaciones/funding está detenido."""
     try:
