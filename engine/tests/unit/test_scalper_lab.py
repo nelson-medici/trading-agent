@@ -428,3 +428,16 @@ def test_build_report_aggregates():
     assert e[("momentum", 1)]["n"] == 40 and e[("momentum", 1)]["win15"] == 1.0 and e[("momentum", 1)]["bh"]
     assert e[("momentum", -1, "ETH/USDT")]["win15"] == 0.0 and not e[("momentum", -1)]["bh"]
     assert "momentum" in rep.format_table(rp)
+
+
+def test_report_keeps_one_signal_per_hour():
+    base = {"signal": "momentum", "direction": 1, "symbol": "BTC/USDT",
+            "outcome": {"status": "ok", "fwd_5": 0.001, "fwd_15": 0.001, "fwd_30": 0.001, "fwd_60": 0.001,
+                        "net_maker": 0.001, "net_taker": -0.001}}
+    times = ["2026-12-08T10:00:00+00:00", "2026-12-08T10:01:00+00:00", "2026-12-08T10:59:00+00:00",
+             "2026-12-08T11:00:00+00:00", "2026-12-08T11:30:00+00:00"]
+    rows = [{**base, "bar_open_time": t} for t in times]
+    rows.append({**base, "symbol": "ETH/USDT", "bar_open_time": times[1]})
+    kept = rep.first_per_hour(rows)
+    assert sorted((r["symbol"], r["bar_open_time"]) for r in kept) == [
+        ("BTC/USDT", times[0]), ("BTC/USDT", times[3]), ("ETH/USDT", times[1])]

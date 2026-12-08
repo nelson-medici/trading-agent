@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -135,9 +136,24 @@ def group_stats(rows: list[dict]) -> dict:
     return st
 
 
+def first_per_hour(rows: list[dict], minutes: int = 60) -> list[dict]:
+    """Una señal por (símbolo, señal, dirección) cada `minutes`: la misma señal en velas seguidas comparte
+    ventana y no es independiente (como en producción: un trade a la vez por sesión). Sin esto los p-valores
+    salen demasiado chicos."""
+    out, last = [r for r in rows if not r.get("bar_open_time")], {}
+    for r in sorted((r for r in rows if r.get("bar_open_time")), key=lambda r: str(r["bar_open_time"])):
+        k = (r["symbol"], r["signal"], int(r["direction"]))
+        t = pd.Timestamp(r["bar_open_time"])
+        if k in last and t - last[k] < pd.Timedelta(minutes=minutes):
+            continue
+        last[k] = t
+        out.append(r)
+    return out
+
+
 def build_report(rows: list[dict], min_n: int = 1) -> dict:
     """rows: filas con signal, direction, symbol, outcome(jsonb). Ignora no resueltas / no_data."""
-    ok = [r for r in rows if isinstance(r.get("outcome"), dict) and r["outcome"].get("status") == "ok"]
+    ok = first_per_hour([r for r in rows if isinstance(r.get("outcome"), dict) and r["outcome"].get("status") == "ok"])
     n_nodata = sum(1 for r in rows if isinstance(r.get("outcome"), dict) and r["outcome"].get("status") == "no_data")
     groups: dict[tuple, list[dict]] = {}
     for r in ok:
@@ -157,7 +173,7 @@ def _pct(v: float | None, d: int = 3) -> str:
 
 
 def format_table(rep: dict) -> str:
-    head = (f"{'señal':<18}{'dir':>4} {'símbolo':<10}{'n':>6} {'win15':>6} {'Wilson95':>11} "
+    head = (f"{'señal':<18}{'dir':>4} {'símbolo':<10}{'n':>6} {'win15b':>6} {'Wilson95':>11} "
             f"{'neto_tk':>9}{'neto_mk':>9}{'f5':>8}{'f15':>8}{'f30':>8}{'f60':>8} BH")
     lines = [f"Laboratorio 1m del scalper: {rep['n_ok']} señales resueltas, {rep['n_no_data']} sin datos "
              f"(BH q={BH_Q}: t-test unilateral neto maker > 0; descriptivo).", head, "-" * len(head)]

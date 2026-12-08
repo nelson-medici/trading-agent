@@ -28,6 +28,7 @@ Convenciones y límites documentados
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -44,7 +45,7 @@ log = structlog.get_logger()
 TABLE = "scalper_lab_signals"
 ON_CONFLICT = "symbol,signal,direction,bar_open_time"
 
-FETCH_LIMIT = 240              # velas 1m por símbolo (VWAP necesita 120 + margen de indicadores)
+FETCH_LIMIT = 400              # velas 1m por símbolo (VWAP 120; tendencia 15m necesita 22 velas de 15m)
 CATCH_UP = 3                   # últimas N velas cerradas que se reevalúan de forma causal
 MIN_CLOSED = 61                # mínimo de velas cerradas para evaluar (las señales piden 35-120 según el caso)
 RESOLVE_AFTER_MIN = 65         # t+60 cierra en t+61; 65 da margen al exchange
@@ -53,7 +54,7 @@ HORIZON_MIN = 60
 FWD_MINUTES = (5, 15, 30, 60)
 COST_TAKER = 0.0020            # ida y vuelta, taker
 COST_MAKER = 0.0004            # ida y vuelta, maker
-MAX_RESOLVE_ROWS = 600
+MAX_RESOLVE_ROWS = 100        # tope por corrida: el cliente de DB es síncrono y bloquea el loop
 MAX_FETCH_PER_SYMBOL = 5
 RESOLVE_FETCH_LIMIT = 1000     # tope de velas por llamada de Binance
 
@@ -272,6 +273,8 @@ def compute_outcome(direction: int, sig_entry: float, sig_stop: float, sig_targe
     if not ts.equals(expected):
         return None
     d = 1 if direction > 0 else -1
+    # costo taker ida y vuelta = 2 × comisión por lado de la config (hoy 0,1 % → 0,20 %)
+    cost_taker = 2 * float(p.get("commission_per_side_pct", COST_TAKER / 2))
     entry = float(w["open"].iloc[0])
     if not (math.isfinite(entry) and entry > 0):
         return None
@@ -289,11 +292,11 @@ def compute_outcome(direction: int, sig_entry: float, sig_stop: float, sig_targe
     if stop_dist > 0 and target_dist > 0:
         sim = simulate_exit(d, entry, stop_dist, target_dist, w, p)
         out.update(sim)
-        out["net_taker"] = sim["gross_ret"] - COST_TAKER
+        out["net_taker"] = sim["gross_ret"] - cost_taker
         out["net_maker"] = sim["gross_ret"] - COST_MAKER
     else:
         out["exit_reason"] = "bad_levels"
-    out["cost_taker"], out["cost_maker"] = COST_TAKER, COST_MAKER
+    out["cost_taker"], out["cost_maker"] = cost_taker, COST_MAKER
     return out
 
 
@@ -469,6 +472,7 @@ async def _resolve_symbol(sym: str, rows: list[dict], now: datetime, p: dict, ma
             out["params_version"] = pv
             await db.update(TABLE, {"outcome": out, "resolved_at": now.isoformat()}, {"id": r["id"]})
             done += 1
+            await asyncio.sleep(0)       # cede el loop (scalper_tick) entre escrituras
         if len(raw) < RESOLVE_FETCH_LIMIT:   # la ventana llegó hasta el presente: no hay más que pedir
             break
         pending = [r for r in uncovered if not is_expired(pd.Timestamp(r["bar_open_time"]), now)]
