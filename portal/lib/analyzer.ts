@@ -13,7 +13,7 @@ import { detectCandlePatterns } from "./candlePatterns";
 import { computeProjection } from "./projection";
 import { buildDrawing, analysisSwings, readIndicators, readTrendlines, trendlineReasons, type Drawing, type TrendlineRead } from "./chartAnalysis";
 import { computeEMA } from "./utils";
-import { leanMeasuredText, motiveKeyOf, motiveMeasuredText, scenarioShortNote, scenariosMeasuredText } from "./evidenceE24";
+import { NOT_MEASURED, leanMeasuredText, motiveKeyOf, motiveMeasuredText, scenarioShortNote, scenariosMeasuredText } from "./evidenceE24";
 import {
   chartUnit, candleUnit, unitStats, statusOf, verdictFrom, projectionDirectionHasEdge, inMeasuredScope, E23_META,
   type EvidenceStatus, type UnitStats, type Verdict,
@@ -296,13 +296,15 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
   const reasons: LeanReason[] = [];
   let trendlines: TrendlineRead[] = [];
   const dirOf = (t: Trend): 1 | -1 | 0 => (t === "alcista" ? 1 : t === "bajista" ? -1 : 0);
-  reasons.push({ text: `Tendencia en ${tfName(timeframe)}: ${trend}`, dir: dirOf(trend) });
+  // E24 midió cripto en 1h y 4h, con la regla de tendencia que exige EMA200. Lo que quede fuera va "sin medir".
+  const e24Scope = inMeasuredScope(symbol, timeframe);
+  reasons.push({ text: `Tendencia en ${tfName(timeframe)}: ${trend}`, dir: dirOf(trend), measured: n < 200 ? NOT_MEASURED : undefined });
   const higherOut: HigherTimeframe[] = [];
   for (const h of higher) {
     if (h.timeframe === timeframe || h.candles.length < 50) continue;
     const t = trendOf(h.candles.map((c) => c.close));
     higherOut.push({ timeframe: h.timeframe, trend: t, bars: h.candles.length });
-    reasons.push({ text: `Tendencia en ${tfName(h.timeframe)}: ${t}`, dir: dirOf(t) });
+    reasons.push({ text: `Tendencia en ${tfName(h.timeframe)}: ${t}`, dir: dirOf(t), measured: h.candles.length < 200 ? NOT_MEASURED : undefined });
   }
   if (proj) {
     const d = proj.direction === "up" ? 1 : proj.direction === "down" ? -1 : 0;
@@ -420,13 +422,13 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
   });
 
   if (verdict === "SIN_SEÑAL") {
-    headline = lean === "neutral" ? "Proyección: lateral" : `Proyección: sesgo ${lean}`;
-    explanation = `Lectura del gráfico, sus temporalidades y sus patrones, sin validar. ${lean === "neutral" ? "" : `${leanMeasuredText()} `}Ninguno de sus motivos anticipó el movimiento siguiente: sirve para orientarse, no como señal para operar.`;
+    headline = lean === "neutral" ? "Lectura: lateral (sin validar)" : `Lectura: sesgo ${lean} (sin validar)`;
+    explanation = `Lectura del gráfico, sus temporalidades y sus patrones, sin validar. ${lean === "neutral" ? "" : `${leanMeasuredText()} `}Ninguno de los motivos medidos anticipó el movimiento siguiente${e24Scope ? "" : ", y este gráfico está fuera de lo medido"}: sirve para orientarse, no como señal para operar.`;
   }
 
   // Cada motivo lleva lo que midió E24 para su tipo. El motivo mensual quedó sin medir.
   const ownTf = tfName(timeframe);
-  for (const r of reasons) r.measured = motiveMeasuredText(motiveKeyOf(r.text, ownTf));
+  for (const r of reasons) if (r.measured === undefined) r.measured = e24Scope ? motiveMeasuredText(motiveKeyOf(r.text, ownTf)) : NOT_MEASURED;
 
   const outlook: Outlook = { lean, score, reasons, higher: higherOut, scenarios, validated: false };
 

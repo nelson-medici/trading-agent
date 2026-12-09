@@ -51,36 +51,46 @@ export function motiveStats(key: MotiveKey | null): MotiveStats | null {
   return key ? MOTIVES[key] ?? null : null;
 }
 
-const pct = (v: number, d = 2) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(d).replace(".", ",")} %`;
+const pct = (v: number, d = 2) => {
+  const r = Number(v.toFixed(d));
+  return `${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r).toFixed(d).replace(".", ",")} %`;
+};
+/** Alcance de lo medido, para que ningún número se lea como propio de otro activo o temporalidad. */
+export const E24_SCOPE = "cripto, velas de 1 hora y 4 horas";
+/** Rótulo de un motivo que E24 no midió (otra temporalidad, otro mercado o una regla posterior a la medición). */
+export const NOT_MEASURED = "sin medir";
 const int = (v: number) => v.toLocaleString("es-AR");
 
 /** Texto corto de lo medido para un motivo: nunca el acierto solo, siempre con lo que dejó después de costos. */
 export function motiveMeasuredText(key: MotiveKey | null): string | null {
   const s = motiveStats(key);
   if (!s) return null;
-  if (s.n < E24_MIN_N || s.ev == null || s.hit == null) return "sin medir";
+  if (s.n < E24_MIN_N || s.ev == null || s.hit == null) return NOT_MEASURED;
   return `medido: no anticipó (seguirlo dejó ${pct(s.ev)} neto en ${int(s.n)} casos)`;
 }
 
-/** Resultado medido de seguir el sesgo de la lectura, en una frase. */
+/**
+ * Resultado medido de operar a favor del sesgo, por lado y en conjunto. Los netos por lado son el bruto medido
+ * menos el costo; la prueba preregistrada (H2) es la del conjunto.
+ */
 export function leanMeasuredText(): string {
   const l = E24_LEAN;
-  return `Medido (E24, ${int(E24_META.evaluations)} lecturas de ${E24_META.symbols} monedas, 2021 a 2024): operar a favor de este sesgo dejó ${pct(l.ev)} por operación después de costos (profit factor ${l.pf.toFixed(2).replace(".", ",")}, ganó el ${l.hit.toFixed(0)} % de ${int(l.n)} casos).`;
+  return `Medido (E24, ${E24_SCOPE}, ${int(E24_META.evaluations)} lecturas de 2021 a 2024): operar a favor del sesgo alcista dejó ${pct(l.long.netPct)} por operación después de costos (${int(l.long.n)} casos, con el mercado subiendo ${pct(l.meanReturnAllPct)} en promedio) y a favor del bajista ${pct(l.short.netPct)} (${int(l.short.n)} casos). Los dos juntos: ${pct(l.ev)}, profit factor ${l.pf.toFixed(2).replace(".", ",")}, sin ventaja.`;
 }
 
 /** Resultado medido de operar los escenarios cuando se activan, en una frase. */
 export function scenariosMeasuredText(): string {
   const s = E24_SCENARIOS;
-  return `Medido en conjunto (E24): operar un escenario cuando se activó dejó ${pct(s.ev)} por operación después de costos (ganó el ${s.hit.toFixed(0)} % de ${int(s.n)} casos).`;
+  return `Medido en conjunto, alcistas y bajistas (E24, ${E24_SCOPE}): operar un escenario cuando se activó dejó ${pct(s.ev)} por operación después de costos (ganó el ${s.hit.toFixed(0)} % de ${int(s.n)} casos).`;
 }
 
 /** Nota corta para la caja de objetivo del gráfico cuando el objetivo no tiene medición propia. */
 export function scenarioShortNote(): string {
   const s = E24_SCENARIOS;
-  return `medido: gana ${s.hit.toFixed(0)} %, deja ${pct(s.ev)}`;
+  return `medido en conjunto: gana ${s.hit.toFixed(0)} %, deja ${pct(s.ev)}`;
 }
 
 /** Lo medido sobre toques y retesteo de las líneas de tendencia. */
 export function trendlineMeasuredText(): string {
-  return "Medido (E24): una línea con más toques o una ruptura con retesteo no anticiparon mejor que las demás.";
+  return "Medido (E24, cripto en 1 hora y 4 horas): una línea con más toques o una ruptura con retesteo no anticiparon mejor que las demás.";
 }

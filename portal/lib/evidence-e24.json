@@ -29,8 +29,8 @@
     "patterns":   { "id": "H1.11", "name": "Patrones activos",              "n": 13479, "ic": -0.0097, "p": 0.766, "ev": -0.298, "pf": 0.86, "hit": 48.8 },
     "trendlines": { "id": "H1.12", "name": "Líneas de tendencia",           "n": 4635,  "ic": -0.0269, "p": 0.907, "ev": -0.152, "pf": 0.92, "hit": 47.6 }
   },
-  "lean":      { "id": "H2", "n": 9709,  "ev": -0.009, "p": 0.537, "pf": 1.00, "hit": 43.2, "neutral": 8531, "long": { "n": 5455, "grossPct": 0.457 }, "short": { "n": 4254, "grossPct": -0.035 }, "meanReturnAllPct": 0.212 },
+  "lean":      { "id": "H2", "n": 9709,  "ev": -0.009, "p": 0.537, "pf": 1.00, "hit": 43.2, "neutral": 8531, "long": { "n": 5455, "grossPct": 0.457, "netPct": 0.207 }, "short": { "n": 4254, "grossPct": -0.035, "netPct": -0.285 }, "meanReturnAllPct": 0.212 },
   "scenarios": { "id": "H3", "n": 10838, "ev": -0.333, "p": 1.0,   "pf": 0.77, "hit": 41.5 },
   "retest":    { "id": "H4", "n": 4261,  "retest": { "n": 2590, "meanPct": -0.105 }, "plain": { "n": 1671, "meanPct": 0.447 }, "diffPct": -0.552, "p": 0.98 },
-  "touches":   { "id": "H5", "n": 13667, "ic": -0.0131, "p": 0.897, "by": { "2": { "n": 7086, "meanPct": -0.081 }, "3": { "n": 3312, "meanPct": -0.137 }, "4+": { "n": 3262, "meanPct": 0.075 } } }
+  "touches":   { "id": "H5", "n": 13667, "ic": -0.0131, "p": 0.897, "by": { "1": { "n": 7, "meanPct": -0.732 }, "2": { "n": 7086, "meanPct": -0.081 }, "3": { "n": 3312, "meanPct": -0.137 }, "4+": { "n": 3262, "meanPct": 0.075 } } }
 }

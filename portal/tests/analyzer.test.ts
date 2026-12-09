@@ -118,7 +118,7 @@ describe("proyección (outlook)", () => {
       else if (o.lean === "bajista") expect(o.score).toBeLessThanOrEqual(-LEAN_THRESHOLD);
       else expect(Math.abs(o.score)).toBeLessThan(LEAN_THRESHOLD);
       expect(a.verdict).toBe("SIN_SEÑAL");
-      expect(a.headline.startsWith("Proyección")).toBe(true);
+      expect(a.headline.startsWith("Lectura")).toBe(true);
     }
   });
 

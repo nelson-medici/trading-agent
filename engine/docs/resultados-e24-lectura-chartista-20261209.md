@@ -37,7 +37,9 @@ Reparto de lecturas: neutral 8.531, alcista 5.455, bajista 4.254.
 Baseline: el retorno medio a 20 velas de todas las evaluaciones fue +0,212 % (mercado alcista en el período). H2 bruto: largos n 5.455, +0,457 %; cortos n 4.254, −0,035 %. El lado largo cobra la deriva del mercado, no una ventaja de la lectura; neto de costos y con el lado corto, la lectura queda en cero.
 
 H4: tras retesteo (n 2.590) el retorno medio fue −0,105 %; tras ruptura simple (n 1.671), +0,447 %. El retesteo no mejora a la ruptura; apunta al revés, sin significación.
-H5: retorno medio a favor de la línea vigente por toques: 2 → −0,081 % (n 7.086); 3 → −0,137 % (n 3.312); 4 o más → +0,075 % (n 3.262). Más toques no anticipan mejor.
+H2 neto por lado (bruto menos costo, derivado, no es una prueba aparte): largos +0,207 %, cortos −0,285 %.
+
+H5: retorno medio a favor de la línea vigente por toques: 1 → −0,732 % (n 7); 2 → −0,081 % (n 7.086); 3 → −0,137 % (n 3.312); 4 o más → +0,075 % (n 3.262). Más toques no anticipan mejor.
 
 ## Hallazgo sobre el instrumento
 
@@ -48,6 +50,9 @@ H1.4 (tendencia mensual) quedó con n = 0. Causa: `trendOf` en `portal/lib/analy
 - La lectura queda como dibujo descriptivo, rotulada "sin validar", y no se usa para abrir posiciones. El veredicto de Analizar sigue saliendo solo de `evidence-e23.json`; hoy es siempre "Sin señal".
 - La interfaz muestra la frecuencia medida: el sesgo con su resultado de H2, los escenarios y las cajas de objetivo con el de H3, cada motivo con lo que dejó seguirlo.
 - La interfaz deja de sugerir que el retesteo o los toques dan más fuerza: se muestran como descripción, con la aclaración medida.
+- Interpretación de la cláusula: el preregistro dice que los motivos que no informan "salen de la suma" y también que "si nada pasa, la lectura queda como dibujo descriptivo". Como no informa ninguno, se aplica la segunda: el sesgo se sigue calculando con la suma original, solo como descripción, y el título pasa a "Lectura: sesgo … (sin validar)". No entra en el veredicto ni abre posiciones.
+- Los números de E24 se muestran solo en su alcance (cripto, 1h y 4h). En otras temporalidades o mercados cada motivo figura "sin medir".
+- La corrección de `trendOf` cambia el cálculo del sesgo en gráficos con temporalidades mayores de menos de 200 velas (mensual siempre; semanal o diario de activos nuevos): esos motivos ahora pueden sumar ±1. Esa regla es posterior a la medición y cada uno de esos motivos figura "sin medir"; el resultado de H2 corresponde al sesgo anterior a la corrección.
 - Números en `portal/lib/evidence-e24.json`, única fuente (`portal/lib/evidenceE24.ts`).
 
 ## Límites
