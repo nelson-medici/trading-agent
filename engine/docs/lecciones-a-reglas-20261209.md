@@ -22,7 +22,7 @@ Trades cerrados por fuente (tabla `trades`, todo el histórico):
 - `src/risk/entry_mode.py`: una fuente sin ventaja validada opera en sombra **por defecto**. Volver a vivo exige escribir
   `pools.<pool>.score_entries = "live"` o `strategies.enabled.<name>.mode = "live"` (rollback sin código ni reinicio).
 - `jobs._evaluate_pool` y `jobs.evaluate_strategies`: los mismos filtros de siempre; al final la decisión se guarda con
-  `status='shadow'` y no se ejecuta. Una sombra por símbolo/fuente cada 4 h.
+  `status='shadow'` y no se ejecuta. Estrategias: una sombra por símbolo/estrategia cada 4 h; score: una decisión por símbolo/pool cada 4 h (cualquier fuente reciente la frena, igual que antes en vivo). El bounce ahora mira las últimas 100 decisiones (antes 5) para que las sombras no le oculten su disparo. Las sombras de equities intradía (salida al cierre) no entran en este resumen.
 - `src/research/shadow_decisions.py` + job diario 00:50 UTC: resuelve cada sombra con velas 1h (stop/target de la
   decisión, salida a 72 h, stop primero si ambos en la misma vela, 0,1 % por lado) y publica el resumen por fuente en
   `alerts` category='research'.

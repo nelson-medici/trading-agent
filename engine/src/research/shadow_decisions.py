@@ -21,6 +21,8 @@ log = structlog.get_logger()
 
 HORIZON_H = 72
 COST_SIDE = 0.001
+# Sombras de equities_intraday (5m, salida al cierre de la sesión): otra mecánica, no se resuelven acá.
+INTRADAY_SOURCES = {"orb_ny_open", "silver_bullet_5m"}
 
 
 @dataclass
@@ -112,9 +114,16 @@ async def run_shadow_decisions_report(db=None, horizon_h: int = HORIZON_H) -> di
             cache[sym] = pd.DataFrame(c or [], columns=["ts", "high", "low", "close"])
         if cache[sym].empty:
             continue
-        o = resolve_decision(d, cache[sym], horizon_h)
+        src = source_of(d)
+        if src in INTRADAY_SOURCES:  # salen al cierre de la sesión, no a 72 h: se miden aparte
+            continue
+        try:
+            o = resolve_decision(d, cache[sym], horizon_h)
+        except Exception as e:
+            log.warning("shadow_decision_unresolvable", id=d.get("id"), error=str(e))
+            continue
         if o is not None:
-            outcomes.append((source_of(d), o))
+            outcomes.append((src, o))
     summary = summarize(outcomes)
     lines = [f"{k}: n {v['n']}, acierto {v['hit']:.0%}, EV neto {v['ev_pct']:+.2f} %, PF {v['pf']}"
              for k, v in sorted(summary.items())]

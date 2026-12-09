@@ -287,3 +287,20 @@ async def test_report_only_resolves_finished_horizon():
     assert summary["score:equities"]["n"] == 1
     alert = [r for t, r in db.inserts if t == "alerts"][0]
     assert alert["category"] == "research" and alert["metadata"]["pending"] == 1
+
+
+async def test_report_skips_intraday_and_bad_rows():
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(hours=100)).replace(minute=0, second=0, microsecond=0)
+    base = {**BUY, "symbol": "SPY", "pool": "equities", "status": "shadow", "created_at": old.isoformat()}
+    db = FakeDB({
+        "decisions": [
+            {**base, "justification": "[orb_ny_open] x"},
+            {**base, "justification": "[equities] x", "entry_price": "no-num"},
+            {**base, "justification": "[equities] y"},
+        ],
+        "ohlcv": [{"symbol": "SPY", "timeframe": "1h", "ts": (old + timedelta(hours=1)).isoformat(),
+                   "high": 105, "low": 99, "close": 104}],
+    })
+    summary = await sd.run_shadow_decisions_report(db)
+    assert set(summary) == {"score:equities"} and summary["score:equities"]["n"] == 1
