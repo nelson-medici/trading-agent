@@ -1349,7 +1349,8 @@ function detectHarmonics(candles: Candle[], pivots: { highs: Pivot[]; lows: Pivo
 // DETECTOR PRINCIPAL
 // ------------------------------------------------------------------
 
-export function detectChartPatterns(candles: Candle[]): ChartPattern[] {
+/** `max`: tope de patrones devueltos (los de mayor confianza geométrica primero). */
+export function detectChartPatterns(candles: Candle[], max = 8): ChartPattern[] {
   if (candles.length < 25) return [];
 
   const pivots = findPivots(candles, 3);
@@ -1386,8 +1387,7 @@ export function detectChartPatterns(candles: Candle[]): ChartPattern[] {
   // Dedup: solo duplicados exactos
   const unique = dedupePatterns(patterns);
 
-  // Limitar a 8 patrones max para no saturar
-  return unique.slice(0, 8);
+  return unique.slice(0, max);
 }
 
 // ------------------------------------------------------------------
@@ -1456,4 +1456,68 @@ export function freshPatterns(patterns: ChartPattern[], candles: Candle[], maxBa
     if (out.length >= max) break;
   }
   return out;
+}
+
+// ------------------------------------------------------------------
+// TODOS LOS PATRONES DEL GRÁFICO, ORDENADOS PARA LEER
+// ------------------------------------------------------------------
+
+/**
+ * formando = el precio todavía no cruzó el nivel de ruptura: es el que anticipa hacia dónde puede salir.
+ * vigente  = ya rompió y su último pivote está dentro de las últimas `freshBars` velas.
+ * pasado   = ya rompió hace más que eso: es historia del gráfico.
+ */
+export type PatternPhase = "formando" | "vigente" | "pasado";
+
+/** Qué pasó después de la ruptura, mirando solo las velas del gráfico. */
+export type PatternOutcome = "objetivo" | "stop" | "abierto";
+
+export function patternPhase(p: ChartPattern, candles: Candle[], freshBars = 30): PatternPhase {
+  if (p.status !== "confirmed") return "formando";
+  return isFreshPattern(p, candles, freshBars) ? "vigente" : "pasado";
+}
+
+/**
+ * Resultado de un patrón ya confirmado: desde la primera vela posterior a su último pivote que cierra
+ * más allá de la entrada, ¿tocó antes el objetivo o el stop? Si una misma vela toca los dos, cuenta stop.
+ * Devuelve null si faltan niveles o si nunca hubo ruptura dentro de las velas dadas.
+ */
+export function patternOutcome(p: ChartPattern, candles: Candle[]): PatternOutcome | null {
+  if (p.entry == null || p.stop == null || p.target == null) return null;
+  const up = p.bias === "bullish";
+  if (up ? !(p.stop < p.entry && p.entry < p.target) : !(p.target < p.entry && p.entry < p.stop)) return null;
+  const lastT = patternLastTime(p);
+  let i = candles.findIndex((c) => timeToNum(c.time) > lastT);
+  if (i < 0) return null;
+  for (; i < candles.length; i++) {
+    if (up ? candles[i].close > p.entry : candles[i].close < p.entry) break;
+  }
+  if (i >= candles.length) return null;
+  // La vela de ruptura es la de entrada (a su cierre): el resultado se cuenta desde la siguiente.
+  for (let j = i + 1; j < candles.length; j++) {
+    const c = candles[j];
+    const hitStop = up ? c.low <= p.stop : c.high >= p.stop;
+    const hitTarget = up ? c.high >= p.target : c.low <= p.target;
+    if (hitStop) return "stop";
+    if (hitTarget) return "objetivo";
+  }
+  return "abierto";
+}
+
+export interface ListedPattern {
+  p: ChartPattern;
+  phase: PatternPhase;
+  outcome: PatternOutcome | null;
+}
+
+const PHASE_ORDER: Record<PatternPhase, number> = { formando: 0, vigente: 1, pasado: 2 };
+
+/** Todos los patrones, sin esconder ninguno: primero los que se están formando, después los vigentes, al final los pasados. */
+export function listPatterns(patterns: ChartPattern[], candles: Candle[], freshBars = 30): ListedPattern[] {
+  return dedupePatterns(patterns)
+    .map((p) => {
+      const phase = patternPhase(p, candles, freshBars);
+      return { p, phase, outcome: phase === "formando" ? null : patternOutcome(p, candles) };
+    })
+    .sort((a, b) => PHASE_ORDER[a.phase] - PHASE_ORDER[b.phase] || patternLastTime(b.p) - patternLastTime(a.p));
 }

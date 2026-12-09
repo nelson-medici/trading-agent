@@ -39,6 +39,8 @@ export interface HorizontalLine {
   color: string;
   title: string;
   lineStyle?: LineStyle;
+  /** Muestra el título como etiqueta sobre el eje de precios. */
+  axisLabel?: boolean;
 }
 
 export interface TrendLine {
@@ -57,7 +59,32 @@ export interface PatternZone {
   toTime: number | string;
 }
 
+/** Caja de precio (zona de soporte, resistencia u objetivo). Se dibuja sobre el gráfico. */
+export interface ChartBox {
+  id: string;
+  fromTime: number | string;
+  toTime: number | string | null;   // null = hasta el borde derecho
+  top: number;
+  bottom: number;
+  color: string;
+  label: string;
+  note?: string;
+  dim?: boolean;
+}
+
+/** Texto anclado a una vela y un precio (letras de los giros). */
+export interface ChartLabel {
+  id: string;
+  time: number | string;
+  price: number;
+  text: string;
+  color: string;
+  above: boolean;
+}
+
 interface Props {
+  boxes?: ChartBox[];
+  labels?: ChartLabel[];
   candles: Candle[];
   emas?: EmaOverlay[];
   markers?: Marker[];
@@ -80,8 +107,11 @@ export interface ChartHandle {
   getVisibleRange: () => { from: number; to: number } | null;
 }
 
+const NO_BOXES: ChartBox[] = [];
+const NO_LABELS: ChartLabel[] = [];
+
 const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function CandlestickChartInner(
-  { candles, emas = [], markers = [], horizontalLines = [], trendLines = [], patternZones = [], selectedZoneId = null, onZoneSelect, height = 480 },
+  { candles, emas = [], markers = [], horizontalLines = [], trendLines = [], patternZones = [], selectedZoneId = null, onZoneSelect, height = 480, boxes = NO_BOXES, labels = NO_LABELS },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -270,7 +300,7 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
         color: line.color,
         lineWidth: 1,
         lineStyle: line.lineStyle ?? LineStyle.Dashed,
-        axisLabelVisible: false,
+        axisLabelVisible: line.axisLabel ?? false,
         title: line.title,
       });
       priceLinesRef.current.push(pl);
@@ -335,6 +365,61 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
     return () => { ts.unsubscribeVisibleLogicalRangeChange(updateZones); };
   }, [patternZones, candles]);
 
+  // Cajas y letras: se ubican con las coordenadas del gráfico y se recalculan al mover o escalar.
+  interface BoxPos { id: string; left: number; width: number; top: number; height: number; color: string; label: string; note?: string; dim?: boolean }
+  interface LabelPos { id: string; left: number; top: number; text: string; color: string }
+  const [boxPos, setBoxPos] = useState<BoxPos[]>([]);
+  const [labelPos, setLabelPos] = useState<LabelPos[]>([]);
+  useEffect(() => {
+    const chart = chartRef.current, series = candleSeriesRef.current;
+    if (!chart || !series || (boxes.length === 0 && labels.length === 0)) {
+      setBoxPos([]); setLabelPos([]);
+      return;
+    }
+    let lastKey = "";
+    const update = () => {
+      if (!chartRef.current || !candleSeriesRef.current) return;
+      const ts = chartRef.current.timeScale();
+      const plotW = ts.width();
+      const paneH = Math.max(0, height - 30);
+      const bp: BoxPos[] = [];
+      for (const b of boxes) {
+        const x0 = ts.timeToCoordinate(toTime(b.fromTime));
+        const x1 = b.toTime == null ? plotW : ts.timeToCoordinate(toTime(b.toTime));
+        const y0 = candleSeriesRef.current.priceToCoordinate(b.top);
+        const y1 = candleSeriesRef.current.priceToCoordinate(b.bottom);
+        if (x0 == null || x1 == null || y0 == null || y1 == null) continue;
+        const left = Math.max(0, x0);
+        const right = Math.min(plotW, x1);
+        if (right - left < 12) continue;
+        // Fuera del área visible de precios: no se dibuja.
+        if (Math.max(y0, y1) < 0 || Math.min(y0, y1) > paneH) continue;
+        bp.push({ id: b.id, left, width: right - left, top: Math.min(y0, y1), height: Math.max(3, Math.abs(y1 - y0)), color: b.color, label: b.label, note: b.note, dim: b.dim });
+      }
+      const lp: LabelPos[] = [];
+      for (const l of labels) {
+        const x = ts.timeToCoordinate(toTime(l.time));
+        const y = candleSeriesRef.current.priceToCoordinate(l.price);
+        if (x == null || y == null || x < 0 || x > plotW || y < 0 || y > paneH) continue;
+        lp.push({ id: l.id, left: x, top: l.above ? y - 20 : y + 6, text: l.text, color: l.color });
+      }
+      const key = JSON.stringify([bp, lp]);
+      if (key === lastKey) return;
+      lastKey = key;
+      setBoxPos(bp); setLabelPos(lp);
+    };
+    update();
+    const ts = chart.timeScale();
+    ts.subscribeVisibleLogicalRangeChange(update);
+    chart.subscribeCrosshairMove(update);
+    // La escala de precios no avisa cuando cambia: se revisa cada tanto.
+    const iv = setInterval(update, 400);
+    return () => {
+      clearInterval(iv);
+      try { ts.unsubscribeVisibleLogicalRangeChange(update); chart.unsubscribeCrosshairMove(update); } catch {}
+    };
+  }, [boxes, labels, candles, trendLines, height]);
+
   const maxRow = zonePositions.length > 0 ? Math.max(...zonePositions.map((z) => z.row)) : -1;
   const zonesHeight = (maxRow + 1) * 18;
 
@@ -389,6 +474,32 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
 
       {/* Chart */}
       <div ref={containerRef} style={{ height: `${height}px`, width: "100%" }} />
+
+      {/* Zonas y objetivos */}
+      {boxPos.map((b) => (
+        <div key={`box-${b.id}`} style={{
+          position: "absolute", pointerEvents: "none", zIndex: 2,
+          top: `${zonesHeight + b.top}px`, left: `${b.left}px`, width: `${b.width}px`, height: `${b.height}px`,
+          background: `${b.color}${b.dim ? "12" : "26"}`, border: `1px ${b.dim ? "dashed" : "solid"} ${b.color}${b.dim ? "66" : "aa"}`,
+        }}>
+          <div style={{
+            position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", whiteSpace: "nowrap",
+            fontSize: "9px", letterSpacing: "0.04em", color: b.color, opacity: b.dim ? 0.7 : 1, textShadow: "0 0 3px #09090b",
+          }}>
+            <span style={{ textTransform: "uppercase", fontWeight: 600 }}>{b.label}</span>
+            {b.note && <span style={{ opacity: 0.75 }}> · {b.note}</span>}
+          </div>
+        </div>
+      ))}
+
+      {/* Letras de los giros */}
+      {labelPos.map((l) => (
+        <div key={`lbl-${l.id}`} style={{
+          position: "absolute", pointerEvents: "none", zIndex: 2, transform: "translateX(-50%)",
+          top: `${zonesHeight + l.top}px`, left: `${l.left}px`,
+          fontSize: "12px", fontWeight: 700, color: l.color, textShadow: "0 0 4px #09090b, 0 0 2px #09090b",
+        }}>{l.text}</div>
+      ))}
 
       {/* Resaltado del patron: seleccionado (click) = fuerte, hover = vista previa suave */}
       {(selectedZoneId ?? hoveredZoneId) && zonePositions.filter((z) => z.id === (selectedZoneId ?? hoveredZoneId)).map((z) => {

@@ -5,7 +5,7 @@
  */
 import Link from "next/link";
 import { Save } from "lucide-react";
-import type { AnalysisResult, Finding } from "@/lib/analyzer";
+import { tfName, type AnalysisResult, type Finding, type Scenario } from "@/lib/analyzer";
 import { E23_META, LEADS, SCOPE_NOTE, STATUS_COLOR, STATUS_LABEL, formatStats, formatLive, liveKey, type EvidenceStatus, type LiveIndex } from "@/lib/evidence";
 
 const fmtPrice = (v: number) => v.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -37,6 +37,28 @@ export function FindingRow({ f, selected, onSelect, live }: { f: Finding; select
         {f.stats ? `${f.state === "en formación" ? "Cuando se confirma: " : ""}${formatStats(f.stats)}` : "Sin casos medidos: no hay evidencia de que anticipe algo."}
       </div>
       {lv && <div className="text-[10px] text-zinc-600 mt-0.5 leading-snug tabular-nums">{formatLive(lv)}</div>}
+    </div>
+  );
+}
+
+const SCN_COLOR: Record<Scenario["key"], string> = { base: "#a1a1aa", alcista: "#34d399", bajista: "#f87171" };
+
+function ScenarioRow({ s, price, leaning }: { s: Scenario; price: number; leaning: boolean }) {
+  return (
+    <div className="border px-2 py-1.5" style={{ borderColor: leaning ? `${SCN_COLOR[s.key]}99` : "#27272a" }}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium" style={{ color: SCN_COLOR[s.key] }}>{s.title}</span>
+        {leaning && <span className="text-[9px] uppercase tracking-wider text-zinc-400">hacia acá se inclina</span>}
+      </div>
+      <div className="text-[10px] text-zinc-400 mt-1 leading-snug">{s.trigger}</div>
+      {s.target != null && (
+        <div className="text-[10px] text-zinc-300 mt-0.5 leading-snug tabular-nums">
+          Objetivo ${fmtPrice(s.target)} <span className="text-zinc-500">({pctFrom(s.target, price)})</span>
+          <span className="text-zinc-500"> · {s.targetSource}</span>
+        </div>
+      )}
+      {s.target == null && <div className="text-[10px] text-zinc-300 mt-0.5 leading-snug tabular-nums">{s.targetSource}</div>}
+      <div className="text-[10px] text-zinc-600 mt-0.5 leading-snug">{s.measuredText}</div>
     </div>
   );
 }
@@ -78,7 +100,38 @@ export default function AnalysisPanel({ analysis, selectedId, onSelectFinding, o
         <div className="text-[11px] text-zinc-400 mt-1.5 leading-snug">{a.explanation}</div>
       </div>
 
-      {/* 2. Contexto: hechos, no señales */}
+      {/* 2. Proyección: escenarios */}
+      {a.outlook.scenarios.length > 0 && (
+        <div className="px-3 py-2 border-b border-zinc-800 space-y-1.5">
+          <div className="text-[9px] uppercase tracking-wider text-zinc-600">Escenarios · próximas {c.range?.horizon ?? 20} velas</div>
+          {a.outlook.scenarios.map((sc) => (
+            <ScenarioRow key={sc.key} s={sc} price={a.price} leaning={sc.key === a.outlook.lean} />
+          ))}
+        </div>
+      )}
+
+      {/* 3. Por qué: lo que empuja hacia cada lado */}
+      <div className="px-3 py-2 border-b border-zinc-800">
+        <div className="text-[9px] uppercase tracking-wider text-zinc-600 mb-1.5">
+          Por qué · {a.outlook.reasons.filter((r) => r.dir > 0).length} a favor de subir, {a.outlook.reasons.filter((r) => r.dir < 0).length} de bajar
+        </div>
+        <ul className="space-y-0.5 text-[11px] leading-snug">
+          {a.outlook.reasons.map((r, i) => (
+            <li key={i} className="flex gap-1.5">
+              <span className={r.dir > 0 ? "text-emerald-400" : r.dir < 0 ? "text-red-400" : "text-zinc-600"}>{r.dir > 0 ? "▲" : r.dir < 0 ? "▼" : "•"}</span>
+              <span className="text-zinc-300">{r.text}</span>
+            </li>
+          ))}
+        </ul>
+        {a.outlook.higher.length === 0 && (
+          <div className="text-[10px] text-zinc-600 mt-1">Sin datos de temporalidades mayores ({tfName("1d")}, {tfName("1w")}) para este activo.</div>
+        )}
+        <div className="text-[10px] text-zinc-600 mt-1.5 leading-snug">
+          En el gráfico: letras = giros del precio · cajas = zonas de soporte, resistencia y objetivo · línea blanca = camino proyectado · líneas punteadas grises = rango esperado.
+        </div>
+      </div>
+
+      {/* 4. Contexto: hechos, no señales */}
       <div className="px-3 py-2 border-b border-zinc-800">
         <div className="text-[9px] uppercase tracking-wider text-zinc-600 mb-1.5">Contexto · describe, no predice</div>
         <dl className="grid grid-cols-[84px_1fr] gap-x-2 gap-y-1 text-[11px] tabular-nums">
@@ -108,10 +161,10 @@ export default function AnalysisPanel({ analysis, selectedId, onSelectFinding, o
 
       {/* 3. Lo que se ve ahora, con su medición */}
       <div className="px-3 py-2 border-b border-zinc-800 space-y-1.5">
-        <div className="text-[9px] uppercase tracking-wider text-zinc-600">En el gráfico ahora · velas cerradas</div>
+        <div className="text-[9px] uppercase tracking-wider text-zinc-600">Patrones activos · con su medición</div>
         {!a.inScope && a.findings.length > 0 && <div className="text-[10px] text-amber-200/70 leading-snug">{SCOPE_NOTE}</div>}
         {a.findings.length === 0 ? (
-          <div className="text-[11px] text-zinc-600">Ningún patrón vigente.</div>
+          <div className="text-[11px] text-zinc-600">Ninguno formándose ni recién roto. El botón Patrones muestra también los pasados.</div>
         ) : a.findings.map((f) => (
           <FindingRow key={f.id} f={f} live={live} selected={selectedId === f.id}
             onSelect={f.pattern && onSelectFinding ? () => onSelectFinding(f) : undefined} />
