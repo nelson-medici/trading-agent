@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { analyzeMarket, closedCandles, FRESH_BARS } from "../lib/analyzer";
-import { detectChartPatterns, freshPatterns, isFreshPattern, patternLastTime } from "../lib/chartPatterns";
+import { analyzeMarket, closedCandles, trendOf, FRESH_BARS, MAX_CHART_FINDINGS, LEAN_THRESHOLD } from "../lib/analyzer";
+import { detectChartPatterns, freshPatterns, isFreshPattern, patternLastTime, listPatterns, patternOutcome, patternPhase, type ChartPattern } from "../lib/chartPatterns";
+import { zigzag, majorSwings, zigzagPath, rsiSeries, buildDrawing } from "../lib/chartAnalysis";
 import { statusOf, unitStats } from "../lib/evidence";
 import { synth } from "./helpers";
 
@@ -43,13 +44,16 @@ describe("analyzeMarket", () => {
     expect({ ...a, timestamp: "" }).toEqual({ ...b, timestamp: "" });
   });
 
-  it("solo lista patrones chartistas vigentes y como mucho 3", () => {
+  it("solo lista patrones chartistas activos (formándose o recién rotos) y respeta el tope", () => {
     for (let seed = 1; seed <= 10; seed++) {
       const cs = synth(500, seed * 7);
       const a = analyzeMarket(cs, "X/USDT", "1h");
       const charts = a.findings.filter((f) => f.kind === "chart");
-      expect(charts.length).toBeLessThanOrEqual(3);
-      for (const f of charts) expect(isFreshPattern(f.pattern!, cs, FRESH_BARS)).toBe(true);
+      expect(charts.length).toBeLessThanOrEqual(MAX_CHART_FINDINGS);
+      for (const f of charts) {
+        expect(f.phase).toBe(patternPhase(f.pattern!, cs, FRESH_BARS));
+        expect(f.phase).not.toBe("pasado");
+      }
     }
   });
 
@@ -101,5 +105,153 @@ describe("freshPatterns", () => {
     expect(every.length).toBe(kinds.size);
     expect(new Set(every.map((p) => `${p.nameEn}|${p.bias}`)).size).toBe(every.length);
     expect(freshPatterns(all, [], 30, 3)).toEqual([]);
+  });
+});
+
+describe("proyección (outlook)", () => {
+  it("la inclinación sale de la suma de motivos y nunca se declara validada", () => {
+    for (let seed = 1; seed <= 15; seed++) {
+      const a = analyzeMarket(synth(500, seed * 3), "X/USDT", "1h");
+      const o = a.outlook;
+      expect(o.validated).toBe(false);
+      if (o.lean === "alcista") expect(o.score).toBeGreaterThanOrEqual(LEAN_THRESHOLD);
+      else if (o.lean === "bajista") expect(o.score).toBeLessThanOrEqual(-LEAN_THRESHOLD);
+      else expect(Math.abs(o.score)).toBeLessThan(LEAN_THRESHOLD);
+      expect(a.verdict).toBe("SIN_SEÑAL");
+      expect(a.headline.startsWith("Proyección")).toBe(true);
+    }
+  });
+
+  it("tres escenarios: el alcista apunta arriba del precio y el bajista abajo; el base lleva la cobertura medida", () => {
+    for (let seed = 1; seed <= 15; seed++) {
+      const a = analyzeMarket(synth(500, seed * 5), "X/USDT", "1h");
+      const [base, bull, bear] = a.outlook.scenarios;
+      expect(base.key).toBe("base");
+      expect(base.measuredPct).toBeCloseTo(71.87, 1);
+      expect(bull.key).toBe("alcista");
+      expect(bear.key).toBe("bajista");
+      expect(bull.target!).toBeGreaterThan(a.price);
+      expect(bear.target!).toBeLessThan(a.price);
+      for (const sc of [bull, bear]) if (sc.measuredPct != null) expect(sc.measuredText).toContain("Medido");
+    }
+  });
+
+  it("las temporalidades mayores entran como motivos y pueden cambiar la inclinación", () => {
+    const cs = synth(500, 9);
+    const up = Array.from({ length: 260 }, (_, i) => ({ close: 100 * Math.exp(0.01 * i) }));
+    const down = Array.from({ length: 260 }, (_, i) => ({ close: 100 * Math.exp(-0.01 * i) }));
+    const a0 = analyzeMarket(cs, "X/USDT", "1h");
+    const aUp = analyzeMarket(cs, "X/USDT", "1h", [{ timeframe: "1d", candles: up }, { timeframe: "1w", candles: up }]);
+    const aDn = analyzeMarket(cs, "X/USDT", "1h", [{ timeframe: "1d", candles: down }, { timeframe: "1w", candles: down }]);
+    expect(aUp.outlook.higher.map((h) => h.trend)).toEqual(["alcista", "alcista"]);
+    expect(aUp.outlook.score).toBe(a0.outlook.score + 2);
+    expect(aDn.outlook.score).toBe(a0.outlook.score - 2);
+    // La misma temporalidad del gráfico y las series muy cortas se ignoran.
+    expect(analyzeMarket(cs, "X/USDT", "1h", [{ timeframe: "1h", candles: up }, { timeframe: "1d", candles: up.slice(0, 20) }]).outlook.higher).toEqual([]);
+  });
+
+  it("trendOf: alcista, bajista y lateral", () => {
+    expect(trendOf(Array.from({ length: 300 }, (_, i) => 100 + i))).toBe("alcista");
+    expect(trendOf(Array.from({ length: 300 }, (_, i) => 500 - i))).toBe("bajista");
+    expect(trendOf(Array.from({ length: 300 }, () => 100))).toBe("lateral");
+    expect(trendOf([1, 2, 3])).toBe("lateral");
+  });
+});
+
+describe("dibujo del análisis", () => {
+  it("zigzag: giros alternados, cada tramo supera el umbral, y no usa velas futuras", () => {
+    const cs = synth(600, 4);
+    const sw = zigzag(cs, 2);
+    expect(sw.length).toBeGreaterThan(2);
+    for (let i = 1; i < sw.length; i++) {
+      expect(sw[i].kind).not.toBe(sw[i - 1].kind);
+      expect(sw[i].idx).toBeGreaterThan(sw[i - 1].idx);
+      const hi = Math.max(sw[i].price, sw[i - 1].price), lo = Math.min(sw[i].price, sw[i - 1].price);
+      expect((hi - lo) / hi * 100).toBeGreaterThanOrEqual(1.9);
+    }
+    // Los giros confirmados con 400 velas siguen estando al agregar las siguientes.
+    const early = zigzag(cs.slice(0, 400), 2);
+    expect(sw.slice(0, early.length)).toEqual(early);
+  });
+
+  it("majorSwings deja como mucho 9 giros", () => {
+    for (let seed = 1; seed <= 8; seed++) expect(majorSwings(synth(700, seed), 0.5).swings.length).toBeLessThanOrEqual(9);
+  });
+
+  it("el camino proyectado empieza en el precio, termina en el objetivo y avanza en el tiempo", () => {
+    const p = zigzagPath(100, 110, 1000, 60, 20);
+    expect(p[0]).toEqual({ time: 1000, value: 100 });
+    expect(p[p.length - 1]).toEqual({ time: 1000 + 60 * 20, value: 110 });
+    for (let i = 1; i < p.length; i++) expect(p[i].time).toBeGreaterThan(p[i - 1].time);
+    for (const pt of p) { expect(pt.value).toBeGreaterThanOrEqual(100); expect(pt.value).toBeLessThanOrEqual(110); }
+  });
+
+  it("zonas: soportes debajo del precio, resistencias arriba; objetivos solo en el futuro; todo determinístico", () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const cs = synth(500, seed * 11);
+      const a = analyzeMarket(cs, "X/USDT", "1h");
+      const d = a.drawing;
+      const t0 = cs[cs.length - 1].time;
+      for (const b of d.boxes) {
+        expect(b.top).toBeGreaterThan(b.bottom);
+        if (b.tone === "support") expect((b.top + b.bottom) / 2).toBeLessThan(a.price);
+        if (b.tone === "resistance") expect((b.top + b.bottom) / 2).toBeGreaterThan(a.price);
+        if (b.tone === "target-up" || b.tone === "target-down") {
+          expect(b.fromTime).toBeGreaterThan(t0);
+          expect(b.note).toBeTruthy();
+        }
+      }
+      for (const s of d.swings) expect(s.time).toBeLessThanOrEqual(t0);
+      const main = d.lines.filter((l) => l.tone === "path-main");
+      expect(main.length).toBe(a.outlook.lean === "neutral" ? 0 : 1);
+      if (d.fib) for (const f of d.fib.levels) {
+        expect(f.price).toBeGreaterThanOrEqual(Math.min(d.fib.from.price, d.fib.to.price));
+        expect(f.price).toBeLessThanOrEqual(Math.max(d.fib.from.price, d.fib.to.price));
+      }
+      expect(analyzeMarket(cs, "X/USDT", "1h").drawing).toEqual(d);
+    }
+    expect(buildDrawing({ candles: synth(10, 1), price: 100, atrPct: 1, levels: [], horizon: 20, lean: "neutral", bull: null, bear: null }).boxes).toEqual([]);
+  });
+
+  it("rsiSeries coincide en el extremo: todo sube da 100", () => {
+    const r = rsiSeries(Array.from({ length: 40 }, (_, i) => 100 + i));
+    expect(r[13]).toBeNull();
+    expect(r[39]).toBe(100);
+  });
+});
+
+describe("listPatterns y patternOutcome", () => {
+  const mkP = (over: Partial<ChartPattern>): ChartPattern => ({
+    name: "Doble piso", nameEn: "Double Bottom", type: "reversal", bias: "bullish", status: "confirmed", confidence: 70,
+    entry: 105, stop: 95, target: 115, lines: [{ points: [{ time: 0, value: 100 }, { time: 10, value: 100 }], color: "#fff" }], description: "", ...over,
+  });
+  const bar = (time: number, close: number, high = close, low = close) => ({ time, open: close, high, low, close, volume: 1 });
+
+  it("resultado: objetivo, stop, abierto; el empate cuenta como stop; sin ruptura no hay resultado", () => {
+    const pre = Array.from({ length: 11 }, (_, i) => bar(i, 100));
+    expect(patternOutcome(mkP({}), [...pre, bar(11, 106), bar(12, 110), bar(13, 116, 116, 110)])).toBe("objetivo");
+    expect(patternOutcome(mkP({}), [...pre, bar(11, 106), bar(12, 94, 100, 94)])).toBe("stop");
+    expect(patternOutcome(mkP({}), [...pre, bar(11, 106), bar(12, 100, 116, 94)])).toBe("stop");
+    expect(patternOutcome(mkP({}), [...pre, bar(11, 106), bar(12, 107)])).toBe("abierto");
+    expect(patternOutcome(mkP({}), [...pre, bar(11, 104)])).toBeNull();
+    expect(patternOutcome(mkP({ target: undefined }), pre)).toBeNull();
+    const bear = mkP({ bias: "bearish", entry: 95, stop: 105, target: 85 });
+    expect(patternOutcome(bear, [...pre, bar(11, 94), bar(12, 84, 90, 84)])).toBe("objetivo");
+  });
+
+  it("no esconde ninguno: lista todos los detectados, primero los que se forman y al final los pasados", () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const cs = synth(500, seed * 13);
+      const all = detectChartPatterns(cs, 40);
+      const listed = listPatterns(all, cs, 30);
+      expect(listed.length).toBe(all.length);
+      const order = { formando: 0, vigente: 1, pasado: 2 } as const;
+      for (let i = 1; i < listed.length; i++) expect(order[listed[i].phase]).toBeGreaterThanOrEqual(order[listed[i - 1].phase]);
+      for (const x of listed) {
+        expect(x.phase).toBe(patternPhase(x.p, cs, 30));
+        if (x.phase === "formando") expect(x.outcome).toBeNull();
+      }
+    }
+    expect(detectChartPatterns(synth(500, 3)).length).toBeLessThanOrEqual(8);
   });
 });

@@ -3,14 +3,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
-import CandlestickChart, { Candle, EmaOverlay, Marker, HorizontalLine, TrendLine, type ChartHandle, type PatternZone } from "@/components/CandlestickChart";
+import CandlestickChart, { Candle, EmaOverlay, Marker, HorizontalLine, TrendLine, type ChartHandle, type PatternZone, type ChartBox, type ChartLabel } from "@/components/CandlestickChart";
 import { computeEMA, formatUsd } from "@/lib/utils";
 import { computeProjection } from "@/lib/projection";
 import { detectLevels, detectFVG, detectRejections, computeVolumeProfile, type PriceLevel, type FVGZone, type Rejection, type VolumeProfileBar } from "@/lib/patterns";
 import { detectCandlePatterns, detectMarketStructure, type CandlePattern, type StructurePoint, type MarketStructure } from "@/lib/candlePatterns";
-import { detectChartPatterns, freshPatterns, type ChartPattern } from "@/lib/chartPatterns";
-import { analyzeMarket, closedCandles, FRESH_BARS, type AnalysisResult } from "@/lib/analyzer";
-import { chartUnit, unitStats, statusOf, inMeasuredScope, STATUS_COLOR, projectionDirectionHasEdge, indexLiveStats, type LiveIndex, type LiveStat } from "@/lib/evidence";
+import { detectChartPatterns, listPatterns, type ChartPattern } from "@/lib/chartPatterns";
+import { analyzeMarket, closedCandles, FRESH_BARS, type AnalysisResult, type HigherInput } from "@/lib/analyzer";
+import { chartUnit, unitStats, statusOf, inMeasuredScope, indexLiveStats, type LiveIndex, type LiveStat } from "@/lib/evidence";
 import AnalysisPanel from "@/components/AnalysisPanel";
 import PatternCards, { type DrawnPattern } from "@/components/PatternCards";
 import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCircle, Save, ChevronDown, ChevronUp } from "lucide-react";
@@ -21,6 +21,17 @@ function patternId(p: ChartPattern): string {
   const times = p.lines.flatMap((l) => l.points.map((pt) => pt.time));
   return `pt-${p.nameEn}-${p.bias}-${times[0] ?? ""}-${times[times.length - 1] ?? ""}-${p.entry ?? ""}-${p.stop ?? ""}`;
 }
+
+/** Color del dibujo de un patrón: ámbar si se está formando, verde o rojo según hacia dónde apunta, gris si ya es historia. */
+function patternColor(d: DrawnPattern): string {
+  if (d.phase === "pasado") return "#71717a";
+  if (d.phase === "formando") return "#fbbf24";
+  return d.p.bias === "bullish" ? "#34d399" : "#f87171";
+}
+
+const BOX_COLOR: Record<string, string> = { support: "#22d3ee", resistance: "#f472b6", "target-up": "#34d399", "target-down": "#f87171" };
+const HIGHER_TFS = ["1d", "1w", "1M"];
+const TF_ORDER = ["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"];
 
 const VERDICT_TEXT: Record<string, string> = { "SEÑAL": "text-emerald-400", OBSERVAR: "text-amber-400", "SIN_SEÑAL": "text-zinc-400" };
 // Grouped and sorted alphabetically within each group
@@ -126,10 +137,11 @@ export default function ChartsPage() {
   const [patternOverlayActive, setPatternOverlayActive] = useState(false);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [patternOverlayWindow, setPatternOverlayWindow] = useState<Candle[]>([]);
-  const [includeOld, setIncludeOld] = useState(false);
+  const [hoverZoneId, setHoverZoneId] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
   // Los patrones dibujados pertenecen a un activo y una temporalidad: al cambiar, se limpian.
   useEffect(() => {
-    setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null);
+    setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null); setHoverZoneId(null);
   }, [symbol, timeframe]);
   // Medición prospectiva de los patrones avisados por el motor (vista v_pattern_shadow_stats). Si la vista no existe, queda vacío.
   const [liveStats, setLiveStats] = useState<LiveIndex>({});
@@ -179,8 +191,8 @@ export default function ChartsPage() {
   }, [assetClass]);
 
   // Fetch de velas: primero intenta Binance para crypto, fallback a DB
-  async function fetchFromBinance(tf: string, lim: number): Promise<Candle[]> {
-    const binanceSymbol = symbol.replace("/", "");
+  async function fetchFromBinance(tf: string, lim: number, sym: string = symbol): Promise<Candle[]> {
+    const binanceSymbol = sym.replace("/", "");
     const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${tf}&limit=${lim}`;
     try {
       const resp = await fetch(url);
@@ -223,6 +235,22 @@ export default function ChartsPage() {
       close: Number(r.close),
       volume: Number(r.volume),
     }));
+  }
+
+  /** Velas cerradas de las temporalidades mayores a la actual, para el contexto del análisis. Si alguna falla, se omite. */
+  async function fetchHigher(sym: string, tf: string, cls: "crypto" | "equities"): Promise<HigherInput[]> {
+    const wanted = HIGHER_TFS.filter((h) => TF_ORDER.indexOf(h) > TF_ORDER.indexOf(tf));
+    const res = await Promise.all(wanted.map(async (h): Promise<HigherInput | null> => {
+      let cs: Candle[] = [];
+      if (cls === "crypto") cs = await fetchFromBinance(h, 260, sym);
+      if (cs.length === 0 && h !== "1M") {
+        const { data } = await supabase.from("ohlcv").select("ts, close").eq("symbol", sym).eq("timeframe", h).order("ts", { ascending: false }).limit(260);
+        cs = (data ?? []).reverse().map((r: any) => ({ time: r.ts, open: Number(r.close), high: Number(r.close), low: Number(r.close), close: Number(r.close) }));
+      }
+      // La última vela de una temporalidad mayor casi siempre está abierta: se descarta.
+      return cs.length > 1 ? { timeframe: h, candles: cs.slice(0, -1) } : null;
+    }));
+    return res.filter((x): x is HigherInput => x != null);
   }
 
   useEffect(() => {
@@ -314,50 +342,57 @@ export default function ChartsPage() {
     return detectMarketStructure(candles, 5);
   }, [candles, showStructure]);
 
-  // Patrones que se dibujan: los del botón Patrones si está activo; si no, los vigentes del análisis.
-  // Por defecto solo los vigentes (último pivote en las últimas FRESH_BARS velas), como mucho 3.
-  const { drawnPatterns, hiddenOldCount } = useMemo(() => {
-    let list: ChartPattern[] = [];
-    let hidden = 0;
-    if (patternOverlayActive) {
-      const fresh = freshPatterns(patternOverlay, patternOverlayWindow, FRESH_BARS, 3);
-      hidden = patternOverlay.length - fresh.length;
-      list = includeOld ? patternOverlay : fresh;
-    } else if (analysis && analysis.symbol === symbol && analysis.timeframe === timeframe) {
-      list = analysis.findings.filter((f) => f.pattern).map((f) => f.pattern!);
-    }
-    const drawn: DrawnPattern[] = list.map((p) => {
+  // Patrones que se dibujan: con el botón Patrones, TODOS los detectados en las velas visibles
+  // (primero los que se están formando, después los vigentes, al final los pasados). Si no, los activos del análisis.
+  const drawnPatterns: DrawnPattern[] = useMemo(() => {
+    const mk = (p: ChartPattern, phase: DrawnPattern["phase"], outcome: DrawnPattern["outcome"]): DrawnPattern => {
       const stats = unitStats(chartUnit(p.nameEn, p.bias));
-      return { id: patternId(p), p, stats, status: statusOf(stats) };
-    });
-    return { drawnPatterns: drawn, hiddenOldCount: hidden };
-  }, [patternOverlayActive, patternOverlay, patternOverlayWindow, includeOld, analysis, symbol, timeframe]);
+      return { id: patternId(p), p, stats, status: statusOf(stats), phase, outcome };
+    };
+    if (patternOverlayActive) {
+      return listPatterns(patternOverlay, patternOverlayWindow, FRESH_BARS).map((x) => mk(x.p, x.phase, x.outcome));
+    }
+    if (analysis && analysis.symbol === symbol && analysis.timeframe === timeframe) {
+      return analysis.findings.filter((f) => f.pattern).map((f) => mk(f.pattern!, f.phase ?? "vigente", null));
+    }
+    return [];
+  }, [patternOverlayActive, patternOverlay, patternOverlayWindow, analysis, symbol, timeframe]);
+
+  // El dibujo del análisis y el de Patrones no se superponen: con Patrones activo se ve solo Patrones.
+  const liveAnalysis = !patternOverlayActive && analysis && analysis.symbol === symbol && analysis.timeframe === timeframe ? analysis : null;
+  const focusZoneId = selectedZoneId ?? hoverZoneId;
 
   const selectedFindingId = useMemo(() => {
     if (!analysis || !selectedZoneId) return null;
     return analysis.findings.find((f) => f.pattern && patternId(f.pattern) === selectedZoneId)?.id ?? null;
   }, [analysis, selectedZoneId]);
 
-  // Rango esperado a 20 velas (banda por volatilidad). La línea de "tendencia" solo se dibuja
-  // si la dirección de la proyección mostró ventaja medida (E23, unidades R:up / R:down).
+  // Rango esperado a 20 velas: banda por volatilidad alrededor del precio (es lo único con cobertura medida).
   const projection = useMemo(
-    () => (analysis && analysis.symbol === symbol && analysis.timeframe === timeframe && candles.length >= 20 ? computeProjection(candles) : null),
-    [analysis, candles, symbol, timeframe],
+    () => (liveAnalysis && candles.length >= 20 ? computeProjection(closedCandles(candles, timeframe)) : null),
+    [liveAnalysis, candles, timeframe],
   );
 
-  // Líneas: banda de rango esperado + estructura (toggle) + patrones dibujados
+  // Líneas: análisis (giros, tendencias, camino proyectado) + banda + estructura (toggle) + patrones
   const trendLines: TrendLine[] = useMemo(() => {
     const lines: TrendLine[] = [];
 
     if (projection) {
-      if (projectionDirectionHasEdge(projection.direction)) {
-        lines.push({ points: projection.central, color: "#fbbf24", lineWidth: 2, lineStyle: 2 as any });
-        lines.push({ points: projection.upper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
-        lines.push({ points: projection.lower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
-      } else {
-        // La dirección no mostró ventaja: banda plana alrededor del precio, sin línea de tendencia.
-        lines.push({ points: projection.flatUpper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
-        lines.push({ points: projection.flatLower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+      lines.push({ points: projection.flatUpper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+      lines.push({ points: projection.flatLower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+    }
+
+    if (liveAnalysis) {
+      const dimAll = focusZoneId != null;
+      for (const l of liveAnalysis.drawing.lines) {
+        if (l.points.length < 2) continue;
+        const [color, lineWidth, lineStyle] =
+          l.tone === "zigzag" ? ["#e4e4e7", 2, 0]
+          : l.tone === "trend-up" ? ["#fde047", 1, 0]
+          : l.tone === "trend-down" ? ["#fde047", 1, 0]
+          : l.tone === "path-main" ? ["#ffffff", 2, 0]
+          : ["#d4d4d8", 1, 2];
+        lines.push({ points: l.points, color: color + (dimAll ? "40" : ""), lineWidth: lineWidth as number, lineStyle: lineStyle as any });
       }
     }
 
@@ -383,23 +418,23 @@ export default function ChartsPage() {
       }
     }
 
-    // Patrones: un color por estado de evidencia. Lo que no tiene ventaja medida va en gris.
-    // El seleccionado se resalta; los demás se atenúan.
+    // Patrones: el color dice la fase y el sentido; la medición va en la tarjeta.
+    // El elegido (click o cursor encima) se resalta; los demás se atenúan. Los pasados van siempre tenues.
     for (const d of drawnPatterns) {
-      const dim = selectedZoneId != null && selectedZoneId !== d.id;
-      const color = STATUS_COLOR[d.status] + (dim ? "40" : "");
+      const dim = focusZoneId != null ? focusZoneId !== d.id : d.phase === "pasado";
+      const color = patternColor(d) + (dim ? "55" : "");
       for (const pl of d.p.lines) {
         lines.push({
           points: pl.points,
           color,
-          lineWidth: selectedZoneId === d.id ? 2 : 1,
+          lineWidth: focusZoneId === d.id ? 2 : 1,
           lineStyle: pl.style === "dotted" ? 1 as any : pl.style === "dashed" ? 2 as any : 0 as any,
         });
       }
     }
 
     return lines;
-  }, [projection, showStructure, marketStructure, drawnPatterns, selectedZoneId]);
+  }, [projection, showStructure, marketStructure, drawnPatterns, focusZoneId, liveAnalysis]);
 
   // Markers: trades (entry + exit) y signals
   const markers: Marker[] = useMemo(() => {
@@ -542,7 +577,7 @@ export default function ChartsPage() {
     for (const d of drawnPatterns) {
       const allTimes = d.p.lines.flatMap((l) => l.points.map((pt) => pt.time));
       if (allTimes.length < 2) continue;
-      zones.push({ id: d.id, name: d.p.name, color: STATUS_COLOR[d.status], fromTime: allTimes[0], toTime: allTimes[allTimes.length - 1] });
+      zones.push({ id: d.id, name: d.p.name, color: patternColor(d), fromTime: allTimes[0], toTime: allTimes[allTimes.length - 1] });
     }
     return zones;
   }, [drawnPatterns]);
@@ -598,8 +633,16 @@ export default function ChartsPage() {
       }
     }
 
-    // Niveles del patrón seleccionado: entrada, stop y objetivo (solo uno a la vez, para no saturar)
-    const sel = drawnPatterns.find((d) => d.id === selectedZoneId);
+    // Análisis: nivel de ruptura, retrocesos de Fibonacci del tramo principal y precio más negociado
+    if (liveAnalysis) {
+      const dr = liveAnalysis.drawing;
+      if (dr.breakout) lines.push({ price: dr.breakout.price, color: "#fde047", title: dr.breakout.up ? "ruptura alcista" : "ruptura bajista", lineStyle: 2, axisLabel: true });
+      if (dr.fib) for (const f of dr.fib.levels) lines.push({ price: f.price, color: "#f8717199", title: f.ratio.toString().replace(".", ","), lineStyle: 1, axisLabel: true });
+      if (dr.poc != null && !showVolProfile) lines.push({ price: dr.poc, color: "#fbbf2499", title: "más volumen", lineStyle: 1 });
+    }
+
+    // Niveles del patrón elegido: entrada, stop y objetivo (solo uno a la vez, para no saturar)
+    const sel = drawnPatterns.find((d) => d.id === focusZoneId);
     if (sel) {
       if (sel.p.entry != null) lines.push({ price: sel.p.entry, color: "#e4e4e7", title: "entrada", lineStyle: 2 });
       if (sel.p.stop != null) lines.push({ price: sel.p.stop, color: "#ef4444", title: "stop", lineStyle: 2 });
@@ -607,7 +650,19 @@ export default function ChartsPage() {
     }
 
     return lines;
-  }, [positions, showPositionLevels, priceLevels, fvgZones, volProfile, showVolProfile, drawnPatterns, selectedZoneId]);
+  }, [positions, showPositionLevels, priceLevels, fvgZones, volProfile, showVolProfile, drawnPatterns, focusZoneId, liveAnalysis]);
+
+  // Cajas (zonas y objetivos) y letras de los giros del análisis
+  const chartBoxes: ChartBox[] = useMemo(() => {
+    if (!liveAnalysis) return [];
+    return liveAnalysis.drawing.boxes.map((b) => ({ ...b, color: BOX_COLOR[b.tone] }));
+  }, [liveAnalysis]);
+  const chartLabels: ChartLabel[] = useMemo(() => {
+    if (!liveAnalysis) return [];
+    return liveAnalysis.drawing.swings.filter((sw) => sw.label).map((sw) => ({
+      id: `sw-${sw.time}`, time: sw.time, price: sw.price, text: sw.label!, color: "#7dd3fc", above: sw.kind === "high",
+    }));
+  }, [liveAnalysis]);
 
   if (loading) return null;
 
@@ -667,19 +722,26 @@ export default function ChartsPage() {
             </span>
           )}
 
-          <button onClick={() => {
-              if (candles.length < 20) return;
+          <button onClick={async () => {
+              if (candles.length < 20 || analyzing) return;
               // Solo velas cerradas, como en la medición (la última de Binance todavía se está formando).
-              setAnalysis(analyzeMarket(closedCandles(candles, timeframe), symbol, timeframe));
+              const sym = symbol, tf = timeframe;
+              const closed = closedCandles(candles, tf);
+              setAnalyzing(true);
+              let higher: HigherInput[] = [];
+              try { higher = await fetchHigher(sym, tf, assetClass); } catch { higher = []; }
+              setAnalyzing(false);
+              setAnalysis(analyzeMarket(closed, sym, tf, higher));
               setAnalysisOpen(true);
               setSelectedZoneId(null);
-              // Un análisis limpio: solo soporte y resistencia más cercanos. El resto queda en los toggles.
-              setShowSR(true);
+              setPatternOverlay([]); setPatternOverlayActive(false);
+              // El análisis dibuja sus propias zonas: se apagan las líneas sueltas de soporte y resistencia.
+              setShowSR(false);
             }}
-            disabled={candles.length < 20}
-            title="Qué se ve ahora en el gráfico y qué rindió cada cosa cuando se midió"
+            disabled={candles.length < 20 || analyzing}
+            title="Dibuja el análisis técnico del gráfico: giros, zonas, niveles y el camino proyectado"
             className="flex items-center gap-1.5 border border-violet-700 bg-violet-950/30 px-3 py-1 text-[10px] uppercase tracking-wider text-violet-300 hover:bg-violet-950/50 hover:border-violet-500 transition-colors disabled:opacity-30">
-            <Search className="w-3 h-3" /> Analizar
+            <Search className="w-3 h-3" /> {analyzing ? "Analizando" : "Analizar"}
           </button>
 
           <button onClick={() => {
@@ -696,14 +758,13 @@ export default function ChartsPage() {
                   visibleCandles = candles.slice(range.from, range.to + 1);
                 }
                 visibleCandles = closedCandles(visibleCandles, timeframe);
-                setPatternOverlay(detectChartPatterns(visibleCandles));
+                setPatternOverlay(detectChartPatterns(visibleCandles, 40));
                 setPatternOverlayWindow(visibleCandles);
                 setPatternOverlayActive(true);
-                setIncludeOld(false);
               }
             }}
             disabled={candles.length < 20}
-            title="Dibuja los patrones chartistas vigentes, cada uno con su estadística medida"
+            title="Dibuja todos los patrones del gráfico visible: los que se están formando, los vigentes y los pasados"
             className={`flex items-center gap-1.5 border px-3 py-1 text-[10px] uppercase tracking-wider transition-colors disabled:opacity-30 ${
               patternOverlayActive
                 ? "border-cyan-500 text-cyan-300 bg-cyan-950/40"
@@ -770,6 +831,8 @@ export default function ChartsPage() {
                 patternZones={patternZones}
                 selectedZoneId={selectedZoneId}
                 onZoneSelect={setSelectedZoneId}
+                boxes={chartBoxes}
+                labels={chartLabels}
                 height={520}
               />
             )}
@@ -789,9 +852,8 @@ export default function ChartsPage() {
         {/* Tarjetas del botón Patrones */}
         {patternOverlayActive && (
           <PatternCards patterns={drawnPatterns} selectedId={selectedZoneId} onSelect={setSelectedZoneId}
-            live={liveStats} inScope={inMeasuredScope(symbol, timeframe)} hiddenOld={hiddenOldCount} includeOld={includeOld}
-            onToggleOld={() => setIncludeOld((v) => !v)}
-            onClear={() => { setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null); }} />
+            live={liveStats} inScope={inMeasuredScope(symbol, timeframe)} onHover={setHoverZoneId}
+            onClear={() => { setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null); setHoverZoneId(null); }} />
         )}
 
         {/* Panel mobile: mismo contenido que el lateral */}
