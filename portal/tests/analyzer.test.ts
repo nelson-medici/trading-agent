@@ -160,6 +160,11 @@ describe("proyección (outlook)", () => {
     expect(trendOf(Array.from({ length: 300 }, (_, i) => 500 - i))).toBe("bajista");
     expect(trendOf(Array.from({ length: 300 }, () => 100))).toBe("lateral");
     expect(trendOf([1, 2, 3])).toBe("lateral");
+    // Menos de 200 velas (mensual, semanales cortos): sin EMA200 la tendencia igual se calcula.
+    expect(trendOf(Array.from({ length: 80 }, (_, i) => 100 + i))).toBe("alcista");
+    expect(trendOf(Array.from({ length: 80 }, (_, i) => 500 - i))).toBe("bajista");
+    expect(trendOf(Array.from({ length: 80 }, () => 100))).toBe("lateral");
+    expect(trendOf(Array.from({ length: 49 }, (_, i) => 100 + i))).toBe("lateral");
   });
 });
 

@@ -6,6 +6,7 @@
 import Link from "next/link";
 import { Save } from "lucide-react";
 import { tfName, type AnalysisResult, type Finding, type Scenario } from "@/lib/analyzer";
+import { trendlineMeasuredText } from "@/lib/evidenceE24";
 import { E23_META, LEADS, SCOPE_NOTE, STATUS_COLOR, STATUS_LABEL, formatStats, formatLive, liveKey, type EvidenceStatus, type LiveIndex } from "@/lib/evidence";
 
 const fmtPrice = (v: number) => v.toLocaleString("en", { maximumSignificantDigits: 6 });
@@ -119,7 +120,7 @@ export default function AnalysisPanel({ analysis, selectedId, onSelectFinding, o
           {a.outlook.reasons.map((r, i) => (
             <li key={i} className="flex gap-1.5">
               <span className={r.dir > 0 ? "text-emerald-400" : r.dir < 0 ? "text-red-400" : "text-zinc-600"}>{r.dir > 0 ? "▲" : r.dir < 0 ? "▼" : "•"}</span>
-              <span className="text-zinc-300">{r.text}</span>
+              <span className="text-zinc-300">{r.text}{r.measured && <span className="text-zinc-600"> · {r.measured}</span>}</span>
             </li>
           ))}
         </ul>
@@ -127,7 +128,7 @@ export default function AnalysisPanel({ analysis, selectedId, onSelectFinding, o
           <div className="text-[10px] text-zinc-600 mt-1">Sin datos de temporalidades mayores ({tfName("1d")}, {tfName("1w")}) para este activo.</div>
         )}
         <div className="text-[10px] text-zinc-600 mt-1.5 leading-snug">
-          En el gráfico: letras = giros del precio (HH y HL: máximos y mínimos más altos; LH y LL: más bajos) · línea verde = soporte dinámico, roja = resistencia dinámica, círculos = toques · cajas = zonas de soporte, resistencia y objetivo · línea blanca = camino proyectado · líneas punteadas grises = rango esperado.
+          En el gráfico: letras = giros del precio (HH y HL: máximos y mínimos más altos; LH y LL: más bajos) · línea verde = soporte dinámico, roja = resistencia dinámica, círculos = toques · cajas = zonas de soporte, resistencia y objetivo · línea blanca = camino proyectado · líneas punteadas grises = rango esperado. {trendlineMeasuredText()}
         </div>
       </div>
 

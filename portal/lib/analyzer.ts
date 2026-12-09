@@ -13,6 +13,7 @@ import { detectCandlePatterns } from "./candlePatterns";
 import { computeProjection } from "./projection";
 import { buildDrawing, analysisSwings, readIndicators, readTrendlines, trendlineReasons, type Drawing, type TrendlineRead } from "./chartAnalysis";
 import { computeEMA } from "./utils";
+import { leanMeasuredText, motiveKeyOf, motiveMeasuredText, scenarioShortNote, scenariosMeasuredText } from "./evidenceE24";
 import {
   chartUnit, candleUnit, unitStats, statusOf, verdictFrom, projectionDirectionHasEdge, inMeasuredScope, E23_META,
   type EvidenceStatus, type UnitStats, type Verdict,
@@ -49,6 +50,8 @@ export type Lean = "alcista" | "bajista" | "neutral";
 export interface LeanReason {
   text: string;
   dir: 1 | -1 | 0;
+  /** Lo que midió E24 para este tipo de motivo (null si no corresponde a ninguno medido). */
+  measured?: string | null;
 }
 
 export interface Scenario {
@@ -125,10 +128,12 @@ export function trendOf(closes: number[]): Trend {
   if (n < 50) return "lateral";
   const price = closes[n - 1];
   const at = (period: number) => computeEMA(closes, period)[n - 1];
-  const e20 = at(20), e50 = at(50), e200 = at(200) ?? price;
+  const e20 = at(20), e50 = at(50), e200 = at(200);
   if (e20 == null || e50 == null) return "lateral";
-  if (price > e50 && e20 > e50 && e50 > e200) return "alcista";
-  if (price < e50 && e20 < e50 && e50 < e200) return "bajista";
+  // Con menos de 200 velas no hay EMA200 (pasa en mensual y en semanales cortos): la tendencia sale de
+  // precio, EMA20 y EMA50. Antes se usaba el precio como EMA200 y el resultado era siempre "lateral".
+  if (price > e50 && e20 > e50 && (e200 == null || e50 > e200)) return "alcista";
+  if (price < e50 && e20 < e50 && (e200 == null || e50 < e200)) return "bajista";
   return "lateral";
 }
 
@@ -395,8 +400,8 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
         measuredText: st
           ? `Medido para ${pat!.name}: acertó el ${st.hit.toFixed(0)} % de ${st.n} casos, pero deja ${st.ev > 0 ? "+" : "−"}${Math.abs(st.ev).toFixed(2).replace(".", ",")} % por operación después de costos.`
           : outside != null
-            ? `Sin medición propia. El precio terminó fuera de la banda el ${outside.toFixed(0)} % de las veces, sumando arriba y abajo.`
-            : "Sin medición.",
+            ? `${scenariosMeasuredText()} El precio terminó fuera de la banda el ${outside.toFixed(0)} % de las veces, sumando arriba y abajo.`
+            : scenariosMeasuredText(),
       };
     };
     bullS = side(true);
@@ -407,7 +412,7 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
   // En la caja del gráfico el acierto medido nunca va solo: va con lo que dejó después de costos.
   const shortNote = (sc: Scenario, evNet: number | null) => (sc.measuredPct != null && evNet != null
     ? `medido: acierta ${sc.measuredPct.toFixed(0)} %, deja ${evNet > 0 ? "+" : "−"}${Math.abs(evNet).toFixed(2).replace(".", ",")} %`
-    : "sin validar");
+    : scenarioShortNote());
   const drawing = buildDrawing({
     candles, price, atrPct, levels, horizon: proj?.horizon ?? 20, lean, trendlines,
     bull: bullS ? { triggerPrice: bullS.triggerPrice, target: bullS.target, note: shortNote(bullS, bullEv) } : null,
@@ -416,8 +421,12 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
 
   if (verdict === "SIN_SEÑAL") {
     headline = lean === "neutral" ? "Proyección: lateral" : `Proyección: sesgo ${lean}`;
-    explanation = "Lectura del gráfico, sus temporalidades y sus patrones. Estas lecturas no mostraron ventaja medida después de costos: sirven para orientarse, no como señal para operar.";
+    explanation = `Lectura del gráfico, sus temporalidades y sus patrones, sin validar. ${lean === "neutral" ? "" : `${leanMeasuredText()} `}Ninguno de sus motivos anticipó el movimiento siguiente: sirve para orientarse, no como señal para operar.`;
   }
+
+  // Cada motivo lleva lo que midió E24 para su tipo. El motivo mensual quedó sin medir.
+  const ownTf = tfName(timeframe);
+  for (const r of reasons) r.measured = motiveMeasuredText(motiveKeyOf(r.text, ownTf));
 
   const outlook: Outlook = { lean, score, reasons, higher: higherOut, scenarios, validated: false };
 
