@@ -168,7 +168,7 @@ async def _live_exit(db, own_pos: dict, st: dict, price: float, c: dict, close_p
 
 
 async def run(db, md, cfg: dict, now: datetime | None = None, equity: float | None = None,
-              execute_new=None, execute_add=None, close_position=None) -> list[dict]:
+              execute_add=None, close_position=None) -> list[dict]:
     c = {**DEFAULTS, **(cfg or {})}
     enabled = bool(c["enabled"])
     now = now or datetime.now(timezone.utc)
@@ -272,19 +272,10 @@ async def run(db, md, cfg: dict, now: datetime | None = None, equity: float | No
                 shadow_deployed += notional
                 continue
             d = await db.insert("decisions", {**decision, "status": "pending"})
-            if own_pos is None:
-                if execute_new is None:
-                    from src.execution.executor import execute_decision as execute_new
-                order = await execute_new(d, pool)
-                if order is not None:
-                    tagged = await db.update("positions", {"strategy": STRATEGY}, {"symbol": symbol, "pool": pool})
-                    if not tagged:
-                        log.warning("core_accum_position_not_tagged", symbol=symbol,
-                                    hint="orden no llenada todavía (broker no paper): etiquetar al reconciliar")
-            else:
-                if execute_add is None:
-                    from src.execution.executor import execute_add
-                order = await execute_add(d, own_pos, pool)
+            if execute_add is None:
+                from src.execution.executor import execute_add
+            # a mercado tanto la primera compra como las siguientes; la posición nueva nace etiquetada
+            order = await execute_add({**d, "strategy_tag": STRATEGY}, own_pos, pool)
             if order is None:
                 continue
             deployed += notional

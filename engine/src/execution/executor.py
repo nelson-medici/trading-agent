@@ -120,9 +120,11 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
         return None
 
 
-async def execute_add(decision: dict, position: dict, pool_name: str, db_config: dict | None = None) -> dict | None:
-    """Suma un tramo a una posición LONG abierta (acumulación). Promedia el precio de entrada por unidades.
-    Mismo camino de broker que execute_decision; la comisión queda en orders.commission_paid. None si falló."""
+async def execute_add(decision: dict, position: dict | None, pool_name: str, db_config: dict | None = None) -> dict | None:
+    """Compra un tramo de acumulación a MERCADO: abre la posición LONG (position=None) o la suma a la abierta,
+    promediando el precio de entrada por unidades. Mercado y no límite al último precio: en un broker real/testnet
+    una orden límite puede quedar abierta y llenarse después sin registro. Una orden no llenada se intenta cancelar.
+    La comisión queda en orders.commission_paid. None si falló."""
     db = get_db()
     symbol = decision["symbol"]
     ac = asset_class_of(symbol)
@@ -143,10 +145,15 @@ async def execute_add(decision: dict, position: dict, pool_name: str, db_config:
                     "avg_fill_price": price, "commission": notional * 0.001}
         else:
             fill = await broker.place_order(client_order_id=order_id, symbol=symbol, side="BUY", size=size,
-                                            limit_price=price if ac == "crypto" else None)
+                                            limit_price=None)
             if fill.get("state") != "FILLED":
-                # una suma parcial o pendiente desalinearía el precio medio: se marca fallida y se reintenta otra semana
+                # una suma parcial o pendiente desalinearía el precio medio: se cancela, se marca fallida y se reintenta
                 log.error("add_not_filled", mode=mode, symbol=symbol, state=fill.get("state"), error=fill.get("error"))
+                if fill.get("broker_id"):
+                    try:
+                        await broker.cancel_order(fill["broker_id"])
+                    except Exception as ce:
+                        log.error("add_cancel_failed", symbol=symbol, broker_id=fill.get("broker_id"), error=str(ce))
                 await db.update("decisions", {"status": "failed", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
                 return None
         units = float(fill.get("filled_units") or size)
@@ -160,12 +167,22 @@ async def execute_add(decision: dict, position: dict, pool_name: str, db_config:
             "submitted_at": _utc_now_iso(), "filled_at": _utc_now_iso(),
         }
         await db.insert("orders", order)
-        old_units, old_px = float(position["size_units"]), float(position["entry_price"])
-        new_units = old_units + units
-        new_px = (old_units * old_px + units * px) / new_units
-        await db.update("positions", {"size_units": new_units, "entry_price": new_px,
-                                      "stop_price": decision["stop_price"], "target_price": decision["target_price"]},
-                        {"symbol": symbol, "pool": pool_name})
+        if position is None:
+            new_px = px
+            await db.insert("positions", {
+                "symbol": symbol, "side": "LONG", "size_units": units, "entry_price": px, "current_price": px,
+                "stop_price": decision["stop_price"], "target_price": decision["target_price"],
+                "unrealized_pnl_usd": 0.0, "unrealized_pnl_pct": 0.0,
+                "score_at_entry": decision.get("score", 0), "current_score": decision.get("score", 0),
+                "pool": pool_name, "strategy": decision.get("strategy_tag"),
+            })
+        else:
+            old_units, old_px = float(position["size_units"]), float(position["entry_price"])
+            new_units = old_units + units
+            new_px = (old_units * old_px + units * px) / new_units
+            await db.update("positions", {"size_units": new_units, "entry_price": new_px,
+                                          "stop_price": decision["stop_price"], "target_price": decision["target_price"]},
+                            {"symbol": symbol, "pool": pool_name})
         await db.update("decisions", {"status": "executed", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
         log.info("position_added", mode=mode, pool=pool_name, symbol=symbol, units=units, price=px, avg=new_px)
         return order
