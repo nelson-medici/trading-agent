@@ -1,10 +1,10 @@
 // E23 — ¿Tienen borde los patrones y el análisis que dibuja el portal?
 // Preregistro: engine/docs/prereg-e23-patrones-y-analizar-20261209.md
 // Usa EXACTAMENTE los detectores del portal (portal/lib). Corre en navegador (Binance público) o en node (datos inyectados).
-import { detectChartPatterns } from "../../portal/lib/chartPatterns";
-import { detectCandlePatterns } from "../../portal/lib/candlePatterns";
-import { analyzeMarket } from "../../portal/lib/analyzer";
-import { computeProjection } from "../../portal/lib/projection";
+import { detectChartPatterns } from "./frozen/chartPatterns";
+import { detectCandlePatterns } from "./frozen/candlePatterns";
+import { analyzeMarket } from "./frozen/analyzer";
+import { computeProjection } from "./frozen/projection";
 
 type C = { time: number; open: number; high: number; low: number; close: number; volume: number };
 type Trade = { u: string; tf: string; sym: string; t: number; r: number; fresh?: boolean; x?: string };
