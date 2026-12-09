@@ -1,4 +1,4 @@
-# launch-engine.ps1
+﻿# launch-engine.ps1
 # Wrapper amigable para lanzar el engine desde el acceso directo del escritorio.
 # - Muestra un banner con el estado del repo
 # - Hace git pull para traer cambios recientes
@@ -6,6 +6,11 @@
 # - Deja la ventana abierta si falla, para poder leer el error
 
 $ErrorActionPreference = "Continue"
+
+# Consola en UTF-8 (este archivo va con BOM: PowerShell 5.1 lo lee como ANSI si no lo tiene)
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONUTF8 = "1"
 
 $Host.UI.RawUI.WindowTitle = "Quant.Agent · Engine"
 
