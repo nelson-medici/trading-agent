@@ -67,6 +67,9 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_capitulation_bounce, IntervalTrigger(minutes=2), id="capitulation_bounce",
                       max_instances=1)
 
+    # Core · acumulación escalonada en piso de ciclo (E26): revisa cada hora, actúa una vez por semana cerrada
+    scheduler.add_job(jobs.run_core_accum, CronTrigger(minute=12), id="core_accum", max_instances=1, coalesce=True)
+
     # Acciones intradía: velas de 5m de Alpaca + ORB de apertura NY + Silver Bullet, 20 s después
     # de cada cierre de vela de 5m, solo con el mercado abierto (el job lo verifica).
     scheduler.add_job(jobs.run_equities_intraday, CronTrigger(minute="*/5", second=20), id="equities_intraday",
