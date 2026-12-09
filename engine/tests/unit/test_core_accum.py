@@ -106,11 +106,11 @@ async def test_shadow_by_default_records_without_capital():
         called.append(a)
         return {"ok": 1}
 
-    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"]}, now=NOW, equity=100, execute_new=ex, execute_add=ex)
+    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"]}, now=NOW, equity=100, execute_add=ex)
     assert len(out) == 1 and out[0]["status"] == "shadow" and out[0]["action"] == "BUY"
     assert called == []
     # misma semana: no repite
-    out2 = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"]}, now=NOW, equity=100, execute_new=ex, execute_add=ex)
+    out2 = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"]}, now=NOW, equity=100, execute_add=ex)
     assert out2 == []
 
 
@@ -122,23 +122,19 @@ async def test_no_entry_without_drawdown():
 
 async def test_live_new_position_then_add():
     db = DB()
-    news, adds = [], []
-
-    async def ex_new(d, pool):
-        news.append(d)
-        return {"ok": 1}
+    adds = []
 
     async def ex_add(d, pos, pool):
         adds.append((d, pos))
         return {"ok": 1}
 
     cfg = {"universe": ["BTC/USDT"], "mode": "live", "tranche_usd": 6}
-    out = await ca.run(db, MD(_bear()), cfg, now=NOW, equity=100, execute_new=ex_new, execute_add=ex_add)
-    assert len(out) == 1 and len(news) == 1 and adds == []
-    d = news[0]
+    out = await ca.run(db, MD(_bear()), cfg, now=NOW, equity=100, execute_add=ex_add)
+    assert len(out) == 1 and len(adds) == 1
+    d, pos = adds[0]
+    assert pos is None and d["strategy_tag"] == "core_accum"     # primera compra: abre la posición etiquetada
     assert d["notional_usd"] == 6 and d["size_units"] == pytest.approx(6 / 35)
     assert 0 < d["stop_price"] < d["entry_price"] < d["target_price"]    # se lee como LONG; nunca se toca
-    assert ("positions", {"strategy": "core_accum"}, {"symbol": "BTC/USDT", "pool": "core"}) in db.updated
 
     # semana siguiente con la posición propia abierta → suma tramo
     later = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
@@ -146,8 +142,8 @@ async def test_live_new_position_then_add():
     md.rows = _weeks(_bear() + [34.0], last_open="2026-12-07")
     pos = {"symbol": "BTC/USDT", "pool": "core", "strategy": "core_accum", "size_units": 6 / 35, "entry_price": 35.0}
     db.positions = [pos]
-    out = await ca.run(db, md, cfg, now=later, equity=100, execute_new=ex_new, execute_add=ex_add)
-    assert len(out) == 1 and len(adds) == 1 and len(news) == 1
+    out = await ca.run(db, md, cfg, now=later, equity=100, execute_add=ex_add)
+    assert len(out) == 1 and len(adds) == 2 and adds[1][1] is pos
 
 
 async def test_live_cap_blocks_tranche():
@@ -158,7 +154,7 @@ async def test_live_cap_blocks_tranche():
         raise AssertionError("no debe ejecutar")
 
     out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"], "mode": "live", "tranche_usd": 6},
-                       now=NOW, equity=100, execute_new=boom, execute_add=boom)
+                       now=NOW, equity=100, execute_add=boom)
     assert out == []
 
 
@@ -170,7 +166,7 @@ async def test_live_skips_position_of_other_strategy():
         raise AssertionError("no debe ejecutar")
 
     out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"], "mode": "live"},
-                       now=NOW, equity=100, execute_new=boom, execute_add=boom)
+                       now=NOW, equity=100, execute_add=boom)
     assert out == []
 
 
@@ -323,3 +319,71 @@ async def test_execute_add_averages_entry(monkeypatch):
     upd = [u for u in edb.upd if u[0] == "positions"][0]
     assert upd[1]["size_units"] == pytest.approx(2.0)
     assert upd[1]["entry_price"] == pytest.approx(35.0)
+
+
+class _EDB:
+    def __init__(self):
+        self.ins, self.upd = [], []
+
+    async def select(self, *a, **k):
+        return []
+
+    async def insert(self, t, r):
+        self.ins.append((t, r))
+        return r
+
+    async def update(self, t, d, f):
+        self.upd.append((t, d, f))
+        return []
+
+
+def _dec():
+    return {"id": "d1", "symbol": "BTC/USDT", "size_units": 1.0, "entry_price": 30.0, "notional_usd": 30.0,
+            "stop_price": 3e-5, "target_price": 3e7, "strategy_tag": "core_accum"}
+
+
+async def test_execute_add_opens_tagged_position_with_market_order(monkeypatch):
+    from src.execution import executor
+    edb, calls = _EDB(), []
+
+    class Broker:
+        async def place_order(self, **k):
+            calls.append(k)
+            return {"broker_id": "b1", "state": "FILLED", "filled_units": 1.0, "avg_fill_price": 31.0, "commission": 0.031}
+
+    async def broker(*a, **k):
+        return Broker()
+
+    monkeypatch.setattr(executor, "get_db", lambda: edb)
+    monkeypatch.setattr(executor, "get_broker", broker)
+    monkeypatch.setattr(executor, "is_paper", lambda ac: False)
+    monkeypatch.setattr(executor, "is_live", lambda ac: False)
+    order = await executor.execute_add(_dec(), None, "core", db_config={})
+    assert calls[0]["limit_price"] is None                     # a mercado
+    pos = [r for t, r in edb.ins if t == "positions"][0]
+    assert pos["strategy"] == "core_accum" and pos["entry_price"] == 31.0 and pos["size_units"] == 1.0
+    assert order["avg_fill_price"] == 31.0
+
+
+async def test_execute_add_cancels_unfilled(monkeypatch):
+    from src.execution import executor
+    edb, cancelled = _EDB(), []
+
+    class Broker:
+        async def place_order(self, **k):
+            return {"broker_id": "b9", "state": "SUBMITTED", "filled_units": 0}
+
+        async def cancel_order(self, bid):
+            cancelled.append(bid)
+
+    async def broker(*a, **k):
+        return Broker()
+
+    monkeypatch.setattr(executor, "get_db", lambda: edb)
+    monkeypatch.setattr(executor, "get_broker", broker)
+    monkeypatch.setattr(executor, "is_paper", lambda ac: False)
+    monkeypatch.setattr(executor, "is_live", lambda ac: False)
+    assert await executor.execute_add(_dec(), None, "core", db_config={}) is None
+    assert cancelled == ["b9"]
+    assert not [t for t, r in edb.ins if t in ("positions", "orders")]
+    assert ("decisions", {"status": "failed", "executed_at": edb.upd[-1][1]["executed_at"]}, {"id": "d1"}) in edb.upd
