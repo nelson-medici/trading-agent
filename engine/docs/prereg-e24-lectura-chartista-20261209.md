@@ -63,6 +63,10 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
   retorno de referencia se firma a favor de la línea (soporte: hacia arriba; resistencia: hacia abajo).
   Estadístico: IC de Spearman entre la cantidad de toques (`touches.length`) y el retorno firmado.
 
+- H4 y H5, casos con dos líneas: cada línea que cumple la condición es una observación; si en una evaluación
+  las dos líneas cumplen, entran las dos. Las evaluaciones seguidas de una misma línea o ruptura están
+  correlacionadas: de eso se ocupa el bootstrap en bloques de un día.
+
 ## Períodos
 - Desarrollo: 2021-03-01 a 2024-06-30.
 - Holdout: 2024-07-01 a 2026-12-08. Es el mismo período que E23 dejó sellado y sin abrir. Se abre una sola
@@ -79,8 +83,8 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
 - H2 y H3 se aceptan si en desarrollo pasan BH con EV neto > 0 y PF > 1, y en holdout tienen n ≥ 100,
   EV neto > 0, PF > 1 y p < 0,05.
 - H4 y H5 se aceptan si en desarrollo pasan BH con estadístico > 0 y en holdout tienen la muestra mínima,
-  estadístico > 0 y p < 0,05. Si H4 pasa, el retesteo pesa más que la ruptura sola en la suma; si H5 pasa,
-  la línea pesa según sus toques. Si no pasan, la interfaz deja de sugerir que el retesteo o los toques
+  estadístico > 0 y p < 0,05. Si H4 pasa, en la suma la ruptura con retesteo pesa 2 y la ruptura sola 1;
+  si H5 pasa, una línea rota o con ruptura falsa pesa 2 cuando tenía 3 toques o más y 1 con menos. Si no pasan, la interfaz deja de sugerir que el retesteo o los toques
   dan más fuerza y los muestra solo como descripción.
 - Consecuencia operativa, fijada de antemano: los motivos que no informan salen de la suma y se muestran
   como contexto; los que informan se ponderan por su IC medido en desarrollo; la interfaz pasa a mostrar la
