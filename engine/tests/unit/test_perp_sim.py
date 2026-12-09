@@ -257,3 +257,13 @@ async def test_perp_winner_enters_savings_40pct(monkeypatch, short):
     wd, dp = plan[0]
     assert wd["amount_usd"] == pytest.approx(row["pnl_usd"] * 0.4, abs=1e-6)
     assert dp["pool"] == "savings" and dp["event_type"] == "deposit"
+
+
+def test_lab_params_version_unchanged_in_spot():
+    """En spot, las claves del modo perp no deben cambiar la huella del laboratorio (serie continua)."""
+    from src.scalper import lab
+    p = lab.lab_params({})
+    legacy = {k: v for k, v in p.items() if k not in ("venue", "leverage", "perp_slippage_per_side")}
+    assert lab.params_version(p) == lab.params_version(legacy)
+    perp = dict(p, venue="perp", leverage=2)
+    assert lab.params_version(perp) != lab.params_version(p)

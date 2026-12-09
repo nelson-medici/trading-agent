@@ -87,9 +87,16 @@ def lab_params(cfg: dict | None) -> dict:
     return p
 
 
+_PERP_KEYS = ("venue", "leverage", "perp_slippage_per_side")
+
+
 def params_version(p: dict) -> str:
     """Huella corta de los parámetros usados (solo claves escalares; ordenada, determinista)."""
     scal = {k: v for k, v in sorted(p.items()) if isinstance(v, (int, float, str, bool)) or v is None}
+    if scal.get("venue", "spot") == "spot":
+        # Claves del modo perp: en spot no cambian nada, así que no deben cambiar la huella (serie continua).
+        for k in _PERP_KEYS:
+            scal.pop(k, None)
     return "lab1-" + hashlib.sha1(json.dumps(scal, sort_keys=True, default=str).encode()).hexdigest()[:10]
 
 
@@ -295,7 +302,8 @@ def compute_outcome(direction: int, sig_entry: float, sig_stop: float, sig_targe
         out.update(sim)
         out["net_taker"] = sim["gross_ret"] - cost_taker
         out["net_maker"] = sim["gross_ret"] - COST_MAKER
-        # Perp simulado (USDⓈ-M VIP0 + slippage). Sin funding: horizonte <= 60 min, rara vez cruza 00/08/16 UTC.
+        # Perp simulado (USDⓈ-M VIP0 + slippage). Sin funding: con horizonte <= 60 min ~1 de cada 8 señales cruza 00/08/16 UTC; el funding medio
+        # (~0,01 %/8 h) es despreciable frente al costo de ida y vuelta. El recorrido usa el breakeven spot (aprox.).
         out["net_perp_taker"] = sim["gross_ret"] - perp_sim.ROUND_TRIP_TAKER_PERP
         out["net_perp_maker"] = sim["gross_ret"] - perp_sim.ROUND_TRIP_MAKER_PERP
     else:
