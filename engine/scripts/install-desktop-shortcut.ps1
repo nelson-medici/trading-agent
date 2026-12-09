@@ -1,4 +1,4 @@
-# install-desktop-shortcut.ps1
+﻿# install-desktop-shortcut.ps1
 # Crea un acceso directo "Quant.Agent · Engine" en el escritorio del usuario.
 # Apunta a launch-engine.ps1 y usa quant-agent.ico como ícono.
 # Corré esto UNA sola vez desde: C:\development\trading-agent\engine\scripts\
