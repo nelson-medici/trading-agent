@@ -33,6 +33,10 @@ DEFAULTS = {
     "min_atr_pct": 0.0006,          # por debajo de esto el target no es alcanzable neto de comisión
     "target_rr": 2.0,
     "commission_per_side_pct": 0.001,
+    # Venue (SIMULADO): "spot" (default) | "perp" (futuros USDⓈ-M simulados; ver execution/perp_sim.py)
+    "venue": "spot",
+    "leverage": 1,                  # solo perp; máximo 3
+    "perp_slippage_per_side": 0.0002,
     # Gestión
     "breakeven_at_r": 1.5,          # was 1.0 — wait longer before moving stop to BE
     "trail_at_r": 2.0,              # was 1.5 — trail only after 2R profit

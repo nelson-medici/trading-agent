@@ -38,6 +38,7 @@ import numpy as np
 import pandas as pd
 import structlog
 
+from src.execution import perp_sim
 from src.scalper import indicators as ind
 
 log = structlog.get_logger()
@@ -294,6 +295,9 @@ def compute_outcome(direction: int, sig_entry: float, sig_stop: float, sig_targe
         out.update(sim)
         out["net_taker"] = sim["gross_ret"] - cost_taker
         out["net_maker"] = sim["gross_ret"] - COST_MAKER
+        # Perp simulado (USDⓈ-M VIP0 + slippage). Sin funding: horizonte <= 60 min, rara vez cruza 00/08/16 UTC.
+        out["net_perp_taker"] = sim["gross_ret"] - perp_sim.ROUND_TRIP_TAKER_PERP
+        out["net_perp_maker"] = sim["gross_ret"] - perp_sim.ROUND_TRIP_MAKER_PERP
     else:
         out["exit_reason"] = "bad_levels"
     out["cost_taker"], out["cost_maker"] = cost_taker, COST_MAKER

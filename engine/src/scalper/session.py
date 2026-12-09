@@ -12,6 +12,7 @@ Cortes de sesión (stop_reason):
 from datetime import datetime, timedelta, timezone
 import pandas as pd
 import structlog
+from src.execution import perp_sim
 from src.scalper.indicators import merged_params, entry_signal, scalp_score, flash_crash, prepare, is_active_window, scalper_entry
 
 log = structlog.get_logger()
@@ -36,6 +37,28 @@ def _trade_is_short(trade: dict) -> bool:
     init = trade.get("initial_stop")
     ref = float(init) if init is not None else float(trade["stop_price"])
     return ref > float(trade["entry_price"])
+
+
+def _is_perp(p: dict) -> bool:
+    return p.get("venue", "spot") == "perp"
+
+
+def _side_cost_pct(p: dict) -> float:
+    """Costo por lado como fracción del nocional: spot = commission_per_side_pct; perp = taker perp + slippage."""
+    if _is_perp(p):
+        return perp_sim.side_cost_pct(float(p.get("perp_slippage_per_side", perp_sim.DEFAULT_SLIPPAGE)))
+    return p["commission_per_side_pct"]
+
+
+async def _funding_rate_now(symbol: str) -> float:
+    """Tasa de funding vigente (endpoint público). 0.0 si no hay dato. SIMULADO: solo lectura."""
+    try:
+        from src.data.binance_derivatives import get_funding_rate
+        fr = await get_funding_rate(symbol)
+        return float(fr["funding_rate"]) if fr else 0.0
+    except Exception as e:
+        log.warning("perp_funding_rate_unavailable", error=str(e))
+        return 0.0
 
 
 def _iso(d: datetime) -> str:
@@ -90,6 +113,18 @@ async def _activate(store, sess: dict, now: datetime) -> dict | None:
         return None
 
     cfg["capital_pool"] = pool
+    _sp = sess.get("params") if isinstance(sess.get("params"), dict) else {}
+    _venue = _sp.get("venue") or cfg.get("venue", "spot")
+    _lev = _sp.get("leverage") if _sp.get("leverage") is not None else cfg.get("leverage", 1)
+    if _venue not in ("spot", "perp"):
+        await _reject(store, sess, now, "invalid_venue", f"venue inválido: {_venue!r} (spot|perp).")
+        return None
+    if _venue == "perp":
+        try:
+            perp_sim.validate_leverage(_lev)
+        except (ValueError, TypeError) as e:
+            await _reject(store, sess, now, "invalid_leverage", str(e))
+            return None
     # Merge session-specific params (like timeframe) into config
     sess_params = sess.get("params") or {}
     if isinstance(sess_params, dict):
@@ -447,6 +482,8 @@ async def _maybe_enter(store, sess, df, bid, ask, p, st, capital, now) -> str:
     notional = capital + min(st["realized_pnl_usd"], 0.0)  # las pérdidas achican el tamaño; las ganancias no lo agrandan
     if notional < MIN_NOTIONAL_USD:
         return "capital remanente por debajo del mínimo"
+    if _is_perp(p):
+        notional *= perp_sim.validate_leverage(p.get("leverage", 1))  # capital = margen; nocional = margen * leverage
     size = notional / sig.entry
     await store.insert_trade({
         "session_id": sess["id"], "symbol": sess["symbol"], "status": "open", "size_units": size,
@@ -488,11 +525,11 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
         if is_short:
             if stop >= init_stop - 1e-12:
                 return "stop"
-            return "trailing_stop" if stop < entry * (1 - 2 * p["commission_per_side_pct"]) - 1e-12 else "breakeven_stop"
+            return "trailing_stop" if stop < entry * (1 - 2 * _side_cost_pct(p)) - 1e-12 else "breakeven_stop"
         else:
             if stop <= init_stop + 1e-12:
                 return "stop"
-            return "trailing_stop" if stop > entry * (1 + 2 * p["commission_per_side_pct"]) + 1e-12 else "breakeven_stop"
+            return "trailing_stop" if stop > entry * (1 + 2 * _side_cost_pct(p)) + 1e-12 else "breakeven_stop"
 
     after = df[df["ts"] >= pd.Timestamp(opened).ceil("min")]
     # Con el stop ya movido (breakeven/trailing) no se compara contra mínimos/máximos ANTERIORES al
@@ -501,6 +538,19 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
     init_stop = float(trade["initial_stop"])
     stop_moved = abs(stop - init_stop) > 1e-12
     stop_bars = after.iloc[0:0] if stop_moved else after
+
+    if _is_perp(p):
+        # Liquidación (margen aislado), mismo lugar que el stop. Si el stop está del lado seguro de la
+        # liquidación, el stop dispara primero; si el precio ya cruzó la liquidación (gap) se liquida.
+        liq = perp_sim.liquidation_price("SHORT" if is_short else "LONG", entry, p.get("leverage", 1))
+        if is_short:
+            hit = bid >= liq or (len(after) and float(after["high"].max()) >= liq)
+            if hit and (stop >= liq or bid >= liq):
+                return await _close_trade(store, sess, trade, liq, "liquidation", st, p, now, is_short=True)
+        else:
+            hit = bid <= liq or (len(after) and float(after["low"].min()) <= liq)
+            if hit and (stop <= liq or bid <= liq):
+                return await _close_trade(store, sess, trade, liq, "liquidation", st, p, now)
 
     if is_short:
         # SHORT: lose when price goes UP (bid >= stop), win when price goes DOWN (bid <= target)
@@ -514,7 +564,7 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
         # Track low water (best price for short = lowest)
         lw = min(float(trade.get("high_water", entry)), bid, float(after["low"].min()) if len(after) else bid)
         if not be_moved and entry - lw >= p["breakeven_at_r"] * r:
-            stop = min(stop, entry * (1 - 2 * p["commission_per_side_pct"]))
+            stop = min(stop, entry * (1 - 2 * _side_cost_pct(p)))
             be_moved = True
         if entry - lw >= p["trail_at_r"] * r:
             stop = min(stop, lw + r)
@@ -539,7 +589,7 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
 
         hw = max(float(trade["high_water"]), bid, float(after["high"].max()) if len(after) else bid)
         if not be_moved and hw >= entry + p["breakeven_at_r"] * r:
-            stop = max(stop, entry * (1 + 2 * p["commission_per_side_pct"]))
+            stop = max(stop, entry * (1 + 2 * _side_cost_pct(p)))
             be_moved = True
         if hw >= entry + p["trail_at_r"] * r:
             stop = max(stop, hw - r)
@@ -557,14 +607,22 @@ async def _manage_trade(store, sess, trade, df, bid, p, st, now) -> dict | None:
 async def _close_trade(store, sess, trade, exit_price, reason, st, p, now, is_short: bool = False) -> None:
     entry = float(trade["entry_price"])
     size = float(trade["size_units"])
-    commission = p["commission_per_side_pct"] * size * (entry + exit_price)
+    commission = _side_cost_pct(p) * size * (entry + exit_price)
+    opened = _dt(trade["opened_at"])
+    funding = 0.0
+    if _is_perp(p):
+        # Funding: tasa vigente AL CIERRE aplicada a cada liquidación 00/08/16 UTC cruzada (aproximación:
+        # no se guarda el histórico de tasas; con tasas cambiantes el error es de orden |Δrate|*nocional).
+        n_ev = len(perp_sim.funding_events_between(opened, now))
+        if n_ev:
+            rate = await _funding_rate_now(trade["symbol"])
+            funding = n_ev * perp_sim.funding_payment("SHORT" if is_short else "LONG", size * exit_price, rate)
     if is_short:
-        pnl = (entry - exit_price) * size - commission  # SHORT: profit when price drops
+        pnl = (entry - exit_price) * size - commission - funding  # SHORT: profit when price drops
         pnl_pct = (entry - exit_price) / entry
     else:
-        pnl = (exit_price - entry) * size - commission  # LONG: profit when price rises
+        pnl = (exit_price - entry) * size - commission - funding  # LONG: profit when price rises
         pnl_pct = (exit_price - entry) / entry
-    opened = _dt(trade["opened_at"])
 
     await store.update_trade(trade["id"], {
         "status": "closed", "closed_at": _iso(now), "exit_price": exit_price, "exit_reason": reason,
