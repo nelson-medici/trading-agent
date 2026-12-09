@@ -6,3 +6,6 @@
 {"ts": "2026-12-04T11:47:56.505342+00:00", "experiment": "selectividad-v1", "mode": "dev", "done": true, "alarm": false}
 {"ts": "2026-12-04T11:49:13.800499+00:00", "experiment": "eventos-v1", "mode": "dev", "H": 7, "k_sigma": 1.5, "n_tests": 12}
 {"ts": "2026-12-04T11:49:14.169890+00:00", "experiment": "eventos-v1", "mode": "dev", "done": true}
+{"ts": "2026-12-09T01:00:00Z", "experiment": "E19", "mode": "dev", "n_tests": 9, "bh_q": 0.05, "passed": [], "best": {"C2-L": {"n": 303, "ev_pct": 1.425, "pf": 1.75, "p": 0.012}}, "holdout_opened": false}
+{"ts": "2026-12-09T01:06:00Z", "experiment": "E19b-1", "mode": "cross_asset_dev", "cand": "C2-L", "n": 233, "ev_pct": 1.461, "pf": 1.83, "p": 0.046, "pass": true}
+{"ts": "2026-12-09T01:08:34Z", "experiment": "E19b-2", "mode": "holdout", "cand": "C2-L", "n": 368, "ev_pct": 0.513, "pf": 1.28, "p": 0.2039, "pass": false, "holdout_consumed": "E19 family 2024-07..2026-12"}
