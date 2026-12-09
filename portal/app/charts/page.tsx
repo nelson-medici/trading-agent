@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
 import Shell from "@/components/Shell";
@@ -12,8 +12,9 @@ import { detectChartPatterns, listPatterns, type ChartPattern } from "@/lib/char
 import { analyzeMarket, closedCandles, FRESH_BARS, type AnalysisResult, type HigherInput } from "@/lib/analyzer";
 import { chartUnit, unitStats, statusOf, inMeasuredScope, indexLiveStats, type LiveIndex, type LiveStat } from "@/lib/evidence";
 import AnalysisPanel from "@/components/AnalysisPanel";
+import { CHART_HEIGHT, maximizedChartHeight } from "@/lib/layout";
 import PatternCards, { type DrawnPattern } from "@/components/PatternCards";
-import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCircle, Save, ChevronDown, ChevronUp } from "lucide-react";
+import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCircle, Save, ChevronDown, ChevronUp, Maximize2, Minimize2 } from "lucide-react";
 
 
 /** Id estable de un patrón dibujado (mismo id para la zona del gráfico y su tarjeta). */
@@ -677,6 +678,29 @@ export default function ChartsPage() {
     return out;
   }, [liveAnalysis]);
 
+  // Pantalla completa dentro del navegador: el bloque del gráfico ocupa toda la ventana. Esc o el botón para salir.
+  const [maximized, setMaximized] = useState(false);
+  const [chartHeight, setChartHeight] = useState(CHART_HEIGHT);
+  const chartRowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!maximized) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMaximized(false); };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = prevOverflow; };
+  }, [maximized]);
+  useLayoutEffect(() => {
+    if (!maximized) { setChartHeight(CHART_HEIGHT); return; }
+    const fit = () => {
+      const top = chartRowRef.current?.getBoundingClientRect().top ?? 0;
+      setChartHeight(maximizedChartHeight(window.innerHeight, top));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [maximized, loading]);
+
   if (loading) return null;
 
   const baseGroups = assetClass === "crypto" ? UNIVERSE_CRYPTO_GROUPS : UNIVERSE_EQUITIES_GROUPS;
@@ -685,6 +709,7 @@ export default function ChartsPage() {
   return (
     <Shell current="charts">
       <div className="space-y-4">
+        <div className={maximized ? "fixed inset-0 z-50 bg-zinc-950 p-3 space-y-2 overflow-y-auto" : "space-y-4"}>
         {/* Controles */}
         <div className="border border-zinc-800 bg-zinc-950 p-3 flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1">
@@ -788,6 +813,15 @@ export default function ChartsPage() {
             <Eye className="w-3 h-3" /> {patternOverlayActive ? "Limpiar" : "Patrones"}
           </button>
 
+          <button onClick={() => setMaximized((v) => !v)}
+            title={maximized ? "Volver a la vista normal (Esc)" : "Ver el gráfico ocupando toda la ventana del navegador"}
+            aria-pressed={maximized}
+            className={`flex items-center gap-1.5 border px-3 py-1 text-[10px] uppercase tracking-wider transition-colors ${
+              maximized ? "border-zinc-400 text-zinc-100 bg-zinc-800" : "border-zinc-700 text-zinc-400 hover:text-zinc-100 hover:border-zinc-500"
+            }`}>
+            {maximized ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />} {maximized ? "Salir" : "Pantalla completa"}
+          </button>
+
           <div className="ml-auto flex items-center gap-2 text-[11px] text-zinc-500">
             {lastPrice != null && (
               <span>Last: <span className="text-zinc-100 tabular-nums">${lastPrice.toFixed(2)}</span></span>
@@ -828,7 +862,7 @@ export default function ChartsPage() {
         </div>
 
         {/* Chart + Drawer lateral */}
-        <div className="flex gap-0">
+        <div className="flex gap-0" ref={chartRowRef}>
           {/* Chart */}
           <div className={`border border-zinc-800 bg-zinc-950 p-2 ${panelAnalysis && analysisOpen ? "flex-1 min-w-0" : "w-full"}`}>
             {candles.length === 0 ? (
@@ -848,14 +882,14 @@ export default function ChartsPage() {
                 onZoneSelect={setSelectedZoneId}
                 boxes={chartBoxes}
                 labels={chartLabels}
-                height={520}
+                height={chartHeight}
               />
             )}
           </div>
 
           {/* Panel de análisis (lateral derecho) */}
           {panelAnalysis && analysisOpen && (
-            <div className="w-[320px] flex-shrink-0 border border-l-0 border-zinc-800 bg-zinc-950 overflow-y-auto max-h-[556px] hidden lg:block">
+            <div className="w-[320px] flex-shrink-0 border border-l-0 border-zinc-800 bg-zinc-950 overflow-y-auto hidden lg:block" style={{ maxHeight: chartHeight + 36 }}>
               <AnalysisPanel analysis={panelAnalysis} live={liveStats} selectedId={selectedFindingId}
                 onSelectFinding={(f) => setSelectedZoneId(selectedFindingId === f.id ? null : patternId(f.pattern!))}
                 onSave={() => setSavedAnalyses((prev) => [panelAnalysis, ...prev].slice(0, 20))}
@@ -879,6 +913,8 @@ export default function ChartsPage() {
               onClose={() => setAnalysisOpen(false)} />
           </div>
         )}
+
+        </div>
 
         {/* Historial de análisis guardados */}
         {savedAnalyses.length > 0 && (
