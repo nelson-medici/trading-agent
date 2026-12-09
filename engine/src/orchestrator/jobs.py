@@ -430,6 +430,40 @@ async def _score_pool(pool_name: str, cfg) -> None:
 # DECISIONES
 # ============================================================
 
+async def _submit_entry(db, decision: dict, pool_name: str, mode: str, source: str) -> dict:
+    """Registra una decisión de entrada. En 'live' la ejecuta; en sombra queda status='shadow' sin capital.
+
+    Ver src/risk/entry_mode.py: las fuentes sin ventaja validada operan en sombra por defecto.
+    """
+    from src.risk.entry_mode import LIVE, shadow_note
+    if mode == LIVE:
+        inserted = await db.insert("decisions", {**decision, "status": "pending"})
+        from src.execution.executor import execute_decision
+        await execute_decision(inserted, pool_name)
+        return inserted
+    risks = list(decision.get("risks") or []) + [shadow_note(source)]
+    inserted = await db.insert("decisions", {**decision, "status": "shadow", "risks": risks})
+    log.info("shadow_entry_recorded", pool=pool_name, symbol=decision.get("symbol"), source=source,
+             action=decision.get("action"))
+    return inserted
+
+
+async def _recent_entry_exists(db, symbol: str, pool_name: str, tag: str, hours: float = 4.0) -> bool:
+    """¿Hay una decisión reciente (no fallida) de esta fuente para el símbolo/pool? Evita duplicar la sombra."""
+    rows = await db.select("decisions", filters={"symbol": symbol, "pool": pool_name},
+                           order_by="-created_at", limit=10)
+    now = datetime.now(timezone.utc)
+    for d in rows or []:
+        if not (d.get("justification") or "").startswith(tag):
+            continue
+        if d.get("status") in ("failed", "blocked"):
+            continue
+        age_h = (now - pd.to_datetime(d["created_at"], utc=True)).total_seconds() / 3600
+        if age_h < hours:
+            return True
+    return False
+
+
 async def evaluate_decisions() -> None:
     from src.core.db import get_db
     from src.core.config import DBConfig
@@ -552,7 +586,7 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 last = recent_decisions[0]
                 last_ts = pd.to_datetime(last["created_at"])
                 hours_since = (datetime.now(timezone.utc) - last_ts).total_seconds() / 3600
-                if hours_since < 4 and last["status"] in ("pending", "approved", "executed"):
+                if hours_since < 4 and last["status"] in ("pending", "approved", "executed", "shadow"):
                     continue
 
             if not feat:
@@ -657,15 +691,14 @@ async def _evaluate_pool(pool_name: str, cfg) -> None:
                 "size_units": sizing.size_units,
                 "notional_usd": sizing.notional_usd,
                 "entry_price": price,
-                "status": "pending",
                 "requires_confirmation": False,
             }
 
-            inserted = await db.insert("decisions", decision)
-            log.info("decision_created", pool=pool_name, symbol=symbol, score=score["score_total"], notional=sizing.notional_usd)
-
-            from src.execution.executor import execute_decision
-            await execute_decision(inserted, pool_name)
+            from src.risk.entry_mode import score_entry_mode
+            mode = score_entry_mode(pool_cfg)
+            await _submit_entry(db, decision, pool_name, mode, "entrada por score")
+            log.info("decision_created", pool=pool_name, symbol=symbol, score=score["score_total"],
+                     notional=sizing.notional_usd, mode=mode)
 
         except Exception as e:
             log.error("decision_eval_failed", pool=pool_name, symbol=symbol, error=str(e), exc_info=True)
@@ -1377,6 +1410,15 @@ async def run_recorder_health() -> None:
         log.error("recorder_health_failed", error=str(e), exc_info=True)
 
 
+async def run_shadow_decisions_job() -> None:
+    """Diario. Resuelve las decisiones en sombra (score y estrategias sin validar) y publica el resumen."""
+    try:
+        from src.research.shadow_decisions import run_shadow_decisions_report
+        await run_shadow_decisions_report()
+    except Exception as e:
+        log.error("shadow_decisions_report_failed", error=str(e), exc_info=True)
+
+
 async def update_attention_levels() -> None:
     """Cada 15 min. Evalúa qué nivel de atención merece cada símbolo."""
     try:
@@ -1594,6 +1636,11 @@ async def evaluate_strategies() -> None:
                     if open_count >= risk_limits.get("max_open_positions", 2):
                         continue
 
+                    from src.risk.entry_mode import SHADOW, strategy_entry_mode
+                    mode = strategy_entry_mode(strat_cfg)
+                    if mode == SHADOW and await _recent_entry_exists(db, symbol, pool_name, f"[{strat_name}]"):
+                        continue
+
                     decision = {
                         "symbol": symbol,
                         "action": "BUY",
@@ -1606,14 +1653,12 @@ async def evaluate_strategies() -> None:
                         "size_units": sizing.size_units,
                         "notional_usd": sizing.notional_usd,
                         "entry_price": signal.entry_price,
-                        "status": "pending",
                         "requires_confirmation": False,
                     }
 
-                    inserted = await db.insert("decisions", decision)
-                    log.info("strategy_decision", strategy=strat_name, pool=pool_name, symbol=symbol, conf=signal.confidence)
-                    from src.execution.executor import execute_decision
-                    await execute_decision(inserted, pool_name)
+                    await _submit_entry(db, decision, pool_name, mode, f"estrategia {strat_name}")
+                    log.info("strategy_decision", strategy=strat_name, pool=pool_name, symbol=symbol,
+                             conf=signal.confidence, mode=mode)
 
                 except Exception as e:
                     log.error("strategy_eval_failed", strategy=strat_name, symbol=symbol, error=str(e), exc_info=True)

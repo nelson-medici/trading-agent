@@ -139,6 +139,9 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_e13_dev, DateTrigger(run_date=datetime.now(timezone.utc) + timedelta(seconds=150)),
                       id="e13_dev_boot", max_instances=1)
     # Postmortem automático de todo trade cerrado (todas las verticales), idempotente
+    # Sombra de entradas sin ventaja validada (score, estrategias): resolución diaria 00:50 UTC
+    scheduler.add_job(jobs.run_shadow_decisions_job, CronTrigger(hour=0, minute=50), id="shadow_decisions",
+                      max_instances=1, coalesce=True)
     scheduler.add_job(jobs.run_postmortem_sweep_job, IntervalTrigger(minutes=30), id="postmortem_sweep",
                       max_instances=1, coalesce=True, misfire_grace_time=600)
     scheduler.add_job(jobs.run_postmortem_backfill_job,
