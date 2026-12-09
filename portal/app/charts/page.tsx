@@ -195,7 +195,7 @@ export default function ChartsPage() {
     const binanceSymbol = sym.replace("/", "");
     const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${tf}&limit=${lim}`;
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
       if (!resp.ok) return [];
       const data = await resp.json();
       return (data as any[]).map((k: any) => ({
@@ -247,8 +247,9 @@ export default function ChartsPage() {
         const { data } = await supabase.from("ohlcv").select("ts, close").eq("symbol", sym).eq("timeframe", h).order("ts", { ascending: false }).limit(260);
         cs = (data ?? []).reverse().map((r: any) => ({ time: r.ts, open: Number(r.close), high: Number(r.close), low: Number(r.close), close: Number(r.close) }));
       }
-      // La última vela de una temporalidad mayor casi siempre está abierta: se descarta.
-      return cs.length > 1 ? { timeframe: h, candles: cs.slice(0, -1) } : null;
+      // Solo velas cerradas. La mensual no tiene duración fija: su última vela se descarta siempre.
+      const closed = h === "1M" ? cs.slice(0, -1) : closedCandles(cs, h);
+      return closed.length > 1 ? { timeframe: h, candles: closed } : null;
     }));
     return res.filter((x): x is HigherInput => x != null);
   }
@@ -361,6 +362,10 @@ export default function ChartsPage() {
   // El dibujo del análisis y el de Patrones no se superponen: con Patrones activo se ve solo Patrones.
   const liveAnalysis = !patternOverlayActive && analysis && analysis.symbol === symbol && analysis.timeframe === timeframe ? analysis : null;
   const focusZoneId = selectedZoneId ?? hoverZoneId;
+  const viewKey = useRef("");
+  viewKey.current = `${symbol}|${timeframe}`;
+  // El panel muestra precios: solo se ve si corresponde al activo y la temporalidad en pantalla.
+  const panelAnalysis = analysis && analysis.symbol === symbol && analysis.timeframe === timeframe ? analysis : null;
 
   const selectedFindingId = useMemo(() => {
     if (!analysis || !selectedZoneId) return null;
@@ -731,6 +736,8 @@ export default function ChartsPage() {
               let higher: HigherInput[] = [];
               try { higher = await fetchHigher(sym, tf, assetClass); } catch { higher = []; }
               setAnalyzing(false);
+              // Si mientras tanto cambió el activo o la temporalidad, este análisis ya no corresponde.
+              if (viewKey.current !== `${sym}|${tf}`) return;
               setAnalysis(analyzeMarket(closed, sym, tf, higher));
               setAnalysisOpen(true);
               setSelectedZoneId(null);
@@ -815,7 +822,7 @@ export default function ChartsPage() {
         {/* Chart + Drawer lateral */}
         <div className="flex gap-0">
           {/* Chart */}
-          <div className={`border border-zinc-800 bg-zinc-950 p-2 ${analysis && analysisOpen ? "flex-1 min-w-0" : "w-full"}`}>
+          <div className={`border border-zinc-800 bg-zinc-950 p-2 ${panelAnalysis && analysisOpen ? "flex-1 min-w-0" : "w-full"}`}>
             {candles.length === 0 ? (
               <div className="h-[480px] flex items-center justify-center text-zinc-600 text-xs">
                 Sin datos OHLCV para {symbol} {timeframe}. Corré backfill o esperá al próximo tick del engine.
@@ -839,11 +846,11 @@ export default function ChartsPage() {
           </div>
 
           {/* Panel de análisis (lateral derecho) */}
-          {analysis && analysisOpen && (
+          {panelAnalysis && analysisOpen && (
             <div className="w-[320px] flex-shrink-0 border border-l-0 border-zinc-800 bg-zinc-950 overflow-y-auto max-h-[556px] hidden lg:block">
-              <AnalysisPanel analysis={analysis} live={liveStats} selectedId={selectedFindingId}
+              <AnalysisPanel analysis={panelAnalysis} live={liveStats} selectedId={selectedFindingId}
                 onSelectFinding={(f) => setSelectedZoneId(selectedFindingId === f.id ? null : patternId(f.pattern!))}
-                onSave={() => setSavedAnalyses((prev) => [analysis, ...prev].slice(0, 20))}
+                onSave={() => setSavedAnalyses((prev) => [panelAnalysis, ...prev].slice(0, 20))}
                 onClose={() => setAnalysisOpen(false)} />
             </div>
           )}
@@ -857,9 +864,9 @@ export default function ChartsPage() {
         )}
 
         {/* Panel mobile: mismo contenido que el lateral */}
-        {analysis && analysisOpen && (
+        {panelAnalysis && analysisOpen && (
           <div className="lg:hidden border border-zinc-800 bg-zinc-950 overflow-hidden">
-            <AnalysisPanel analysis={analysis} live={liveStats} selectedId={selectedFindingId}
+            <AnalysisPanel analysis={panelAnalysis} live={liveStats} selectedId={selectedFindingId}
               onSelectFinding={(f) => setSelectedZoneId(selectedFindingId === f.id ? null : patternId(f.pattern!))}
               onClose={() => setAnalysisOpen(false)} />
           </div>

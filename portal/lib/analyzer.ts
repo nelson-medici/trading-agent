@@ -328,6 +328,7 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
 
   const scenarios: Scenario[] = [];
   let bullS: Scenario | null = null, bearS: Scenario | null = null;
+  let bullEv: number | null = null, bearEv: number | null = null;
   if (proj && price > 0) {
     const flatLo = proj.endFlatLower, flatHi = proj.endFlatUpper;
     const cov = E23_META.coverageFlat?.pct ?? null;
@@ -355,12 +356,17 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
         .sort((a, b) => Math.abs(a.pattern!.target! - price) - Math.abs(b.pattern!.target! - price))[0];
       const lvl = up ? resAbove : supBelow;
       const band = up ? flatHi : flatLo;
-      const entry = pat?.pattern?.entry ?? null;
-      // Patrón que ya rompió: el escenario sigue en juego mientras el precio no vuelva a cruzar la entrada.
-      const held = entry != null && (up ? entry <= price : entry >= price);
-      const triggerPrice = entry != null ? entry : lvl[0]?.price ?? band;
+      // Patrón que ya rompió (confirmado): el escenario sigue en juego mientras el precio no vuelva a cruzar la entrada.
+      const pEntry = pat?.pattern?.entry ?? null;
+      const held = pat != null && pat.pattern!.status === "confirmed" && pEntry != null && (up ? pEntry <= price : pEntry >= price);
+      // Patrón formándose: la ruptura es su entrada, si queda entre el precio y el objetivo.
+      const pending = pat != null && !held && pEntry != null && (up ? pEntry > price && pEntry < pat.pattern!.target! : pEntry < price && pEntry > pat.pattern!.target!);
+      const levelTrigger = lvl[0]?.price ?? band;
+      const triggerPrice = held || pending ? pEntry! : levelTrigger;
+      // El objetivo del patrón solo se usa si queda más allá del nivel de ruptura.
+      const usePat = pat != null && (held || pending || (up ? pat.pattern!.target! > triggerPrice : pat.pattern!.target! < triggerPrice));
       let target: number, targetSource: string;
-      if (pat) {
+      if (pat && usePat) {
         target = pat.pattern!.target!;
         targetSource = `Objetivo del patrón ${pat.name}.`;
       } else if (lvl[1]) {
@@ -371,7 +377,8 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
         target = beyond === triggerPrice ? triggerPrice * (up ? 1 + atrPct / 100 * 3 : 1 - atrPct / 100 * 3) : beyond;
         targetSource = beyond === triggerPrice ? "Tres veces el movimiento típico de una vela más allá del nivel." : "Borde del rango esperado.";
       }
-      const st = pat?.stats && pat.stats.n >= 100 ? pat.stats : null;
+      const st = pat && usePat && pat.stats && pat.stats.n >= 100 ? pat.stats : null;
+      if (up) bullEv = st ? st.ev : null; else bearEv = st ? st.ev : null;
       return {
         key: up ? "alcista" : "bajista",
         title: up ? "Alcista: rompe hacia arriba" : "Bajista: rompe hacia abajo",
@@ -392,11 +399,14 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
     scenarios.push(bullS, bearS);
   }
 
-  const shortNote = (sc: Scenario) => (sc.measuredPct != null ? `acertó ${sc.measuredPct.toFixed(0)} % medido` : "sin validar");
+  // En la caja del gráfico el acierto medido nunca va solo: va con lo que dejó después de costos.
+  const shortNote = (sc: Scenario, evNet: number | null) => (sc.measuredPct != null && evNet != null
+    ? `medido: acierta ${sc.measuredPct.toFixed(0)} %, deja ${evNet > 0 ? "+" : "−"}${Math.abs(evNet).toFixed(2).replace(".", ",")} %`
+    : "sin validar");
   const drawing = buildDrawing({
     candles, price, atrPct, levels, horizon: proj?.horizon ?? 20, lean,
-    bull: bullS ? { triggerPrice: bullS.triggerPrice, target: bullS.target, note: shortNote(bullS) } : null,
-    bear: bearS ? { triggerPrice: bearS.triggerPrice, target: bearS.target, note: shortNote(bearS) } : null,
+    bull: bullS ? { triggerPrice: bullS.triggerPrice, target: bullS.target, note: shortNote(bullS, bullEv) } : null,
+    bear: bearS ? { triggerPrice: bearS.triggerPrice, target: bearS.target, note: shortNote(bearS, bearEv) } : null,
   });
 
   if (verdict === "SIN_SEÑAL") {

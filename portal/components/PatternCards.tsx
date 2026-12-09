@@ -41,16 +41,11 @@ interface Props {
 }
 
 export default function PatternCards({ patterns, selectedId, onSelect, onHover, onClear, live, inScope = true }: Props) {
-  const resolved = patterns.filter((d) => d.outcome === "objetivo" || d.outcome === "stop");
-  const reached = resolved.filter((d) => d.outcome === "objetivo").length;
   return (
     <div className="border border-zinc-800 bg-zinc-950 p-3">
       <div className="flex items-center justify-between mb-2 gap-3">
         <span className="text-[10px] uppercase tracking-wider text-zinc-400">
           Patrones en el gráfico visible · {patterns.length}
-          {resolved.length > 0 && (
-            <span className="text-zinc-600 normal-case tracking-normal"> · en este gráfico, {reached} de {resolved.length} ya resueltos llegaron al objetivo</span>
-          )}
         </span>
         <button onClick={onClear} className="text-[9px] uppercase tracking-wider text-zinc-600 hover:text-zinc-300">limpiar</button>
       </div>

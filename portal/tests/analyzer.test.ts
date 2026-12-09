@@ -133,6 +133,11 @@ describe("proyección (outlook)", () => {
       expect(bull.target!).toBeGreaterThan(a.price);
       expect(bear.target!).toBeLessThan(a.price);
       for (const sc of [bull, bear]) if (sc.measuredPct != null) expect(sc.measuredText).toContain("Medido");
+      // El nivel de ruptura queda entre el precio y el objetivo, salvo patrón ya roto (el precio ya lo pasó).
+      if (!bull.trigger.includes("se mantiene")) expect(bull.triggerPrice!).toBeLessThan(bull.target!);
+      if (!bear.trigger.includes("se mantiene")) expect(bear.triggerPrice!).toBeGreaterThan(bear.target!);
+      // En el gráfico, un acierto medido siempre va acompañado de lo que dejó después de costos.
+      for (const b of a.drawing.boxes) if (b.note && b.note.includes("acierta")) expect(b.note).toContain("deja");
     }
   });
 

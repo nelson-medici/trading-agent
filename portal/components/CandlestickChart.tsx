@@ -107,8 +107,11 @@ export interface ChartHandle {
   getVisibleRange: () => { from: number; to: number } | null;
 }
 
+const NO_BOXES: ChartBox[] = [];
+const NO_LABELS: ChartLabel[] = [];
+
 const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function CandlestickChartInner(
-  { candles, emas = [], markers = [], horizontalLines = [], trendLines = [], patternZones = [], selectedZoneId = null, onZoneSelect, height = 480, boxes = [], labels = [] },
+  { candles, emas = [], markers = [], horizontalLines = [], trendLines = [], patternZones = [], selectedZoneId = null, onZoneSelect, height = 480, boxes = NO_BOXES, labels = NO_LABELS },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -385,8 +388,8 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
         const x1 = b.toTime == null ? plotW : ts.timeToCoordinate(toTime(b.toTime));
         const y0 = candleSeriesRef.current.priceToCoordinate(b.top);
         const y1 = candleSeriesRef.current.priceToCoordinate(b.bottom);
-        if (x1 == null || y0 == null || y1 == null) continue;
-        const left = Math.max(0, x0 ?? 0);
+        if (x0 == null || x1 == null || y0 == null || y1 == null) continue;
+        const left = Math.max(0, x0);
         const right = Math.min(plotW, x1);
         if (right - left < 12) continue;
         // Fuera del área visible de precios: no se dibuja.

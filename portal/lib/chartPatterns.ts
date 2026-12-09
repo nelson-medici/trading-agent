@@ -1493,6 +1493,7 @@ export function patternOutcome(p: ChartPattern, candles: Candle[]): PatternOutco
     if (up ? candles[i].close > p.entry : candles[i].close < p.entry) break;
   }
   if (i >= candles.length) return null;
+  // La vela de ruptura es la de entrada (a su cierre): el resultado se cuenta desde la siguiente.
   for (let j = i + 1; j < candles.length; j++) {
     const c = candles[j];
     const hitStop = up ? c.low <= p.stop : c.high >= p.stop;
