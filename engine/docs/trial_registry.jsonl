@@ -10,3 +10,6 @@
 {"ts": "2026-12-09T01:06:00Z", "experiment": "E19b-1", "mode": "cross_asset_dev", "cand": "C2-L", "n": 233, "ev_pct": 1.461, "pf": 1.83, "p": 0.046, "pass": true}
 {"ts": "2026-12-09T01:08:34Z", "experiment": "E19b-2", "mode": "holdout", "cand": "C2-L", "n": 368, "ev_pct": 0.513, "pf": 1.28, "p": 0.2039, "pass": false, "holdout_consumed": "E19 family 2024-07..2026-12"}
 {"ts": "2026-12-09T01:20:00Z", "experiment": "E20", "mode": "dev", "n_tests": 4, "bh_q": 0.05, "passed": [], "best": {"M28": {"weeks": 174, "mu_pct": 1.17, "p": 0.1149}}, "holdout_opened": false}
+{"ts": "2026-12-09T10:35:00Z", "experiment": "E21-A", "mode": "dev", "n_tests": 4, "bh_q": 0.05, "passed": [], "best": {"A8": {"dAUC": -0.002, "p": 0.986}, "A8-T": {"n": 1546, "ev_pct": 0.087, "pf": 1.06, "p": 0.3333}}, "holdout_opened": false}
+{"ts": "2026-12-09T10:30:00Z", "experiment": "E21-C", "mode": "dev", "n_tests": 4, "bh_q": 0.05, "passed": [], "best": {"C4": {"n": 319, "ev_pct": 7.853, "pf": 2.05, "p": 0.032, "dd_pct": 61.1}}, "note": "v2 tras corregir pnl diario a rebalanceo diario (v1 p 0.06)", "holdout_opened": false}
+{"ts": "2026-12-09T10:40:00Z", "experiment": "E21-B", "mode": "exploratory_30d", "n_tests": 8, "bh_q": 0.05, "passed": ["lsr_global", "lsr_top"], "ic": {"lsr_global": -0.1054, "lsr_top": -0.0758}, "status": "preliminar"}
