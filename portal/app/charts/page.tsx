@@ -9,8 +9,8 @@ import { computeProjection } from "@/lib/projection";
 import { detectLevels, detectFVG, detectRejections, computeVolumeProfile, type PriceLevel, type FVGZone, type Rejection, type VolumeProfileBar } from "@/lib/patterns";
 import { detectCandlePatterns, detectMarketStructure, type CandlePattern, type StructurePoint, type MarketStructure } from "@/lib/candlePatterns";
 import { detectChartPatterns, freshPatterns, type ChartPattern } from "@/lib/chartPatterns";
-import { analyzeMarket, FRESH_BARS, type AnalysisResult } from "@/lib/analyzer";
-import { chartUnit, unitStats, statusOf, STATUS_COLOR, projectionDirectionHasEdge, indexLiveStats, type LiveIndex, type LiveStat } from "@/lib/evidence";
+import { analyzeMarket, closedCandles, FRESH_BARS, type AnalysisResult } from "@/lib/analyzer";
+import { chartUnit, unitStats, statusOf, inMeasuredScope, STATUS_COLOR, projectionDirectionHasEdge, indexLiveStats, type LiveIndex, type LiveStat } from "@/lib/evidence";
 import AnalysisPanel from "@/components/AnalysisPanel";
 import PatternCards, { type DrawnPattern } from "@/components/PatternCards";
 import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCircle, Save, ChevronDown, ChevronUp } from "lucide-react";
@@ -18,7 +18,8 @@ import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCir
 
 /** Id estable de un patrón dibujado (mismo id para la zona del gráfico y su tarjeta). */
 function patternId(p: ChartPattern): string {
-  return `pt-${p.nameEn}-${p.bias}-${p.lines[0]?.points[0]?.time ?? p.description}`;
+  const times = p.lines.flatMap((l) => l.points.map((pt) => pt.time));
+  return `pt-${p.nameEn}-${p.bias}-${times[0] ?? ""}-${times[times.length - 1] ?? ""}-${p.entry ?? ""}-${p.stop ?? ""}`;
 }
 
 const VERDICT_TEXT: Record<string, string> = { "SEÑAL": "text-emerald-400", OBSERVAR: "text-amber-400", "SIN_SEÑAL": "text-zinc-400" };
@@ -126,6 +127,10 @@ export default function ChartsPage() {
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [patternOverlayWindow, setPatternOverlayWindow] = useState<Candle[]>([]);
   const [includeOld, setIncludeOld] = useState(false);
+  // Los patrones dibujados pertenecen a un activo y una temporalidad: al cambiar, se limpian.
+  useEffect(() => {
+    setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null);
+  }, [symbol, timeframe]);
   // Medición prospectiva de los patrones avisados por el motor (vista v_pattern_shadow_stats). Si la vista no existe, queda vacío.
   const [liveStats, setLiveStats] = useState<LiveIndex>({});
   useEffect(() => {
@@ -469,7 +474,7 @@ export default function ChartsPage() {
     }
 
     // Análisis actual: marcador solo si hay algo para mirar. "Sin señal" no ensucia el gráfico.
-    if (analysis && analysis.verdict !== "SIN_SEÑAL" && analysis.symbol === symbol && candles.length > 0) {
+    if (analysis && analysis.verdict !== "SIN_SEÑAL" && analysis.symbol === symbol && analysis.timeframe === timeframe && candles.length > 0) {
       const lastCandle = candles[candles.length - 1];
       m.push({
         time: lastCandle.time,
@@ -664,7 +669,8 @@ export default function ChartsPage() {
 
           <button onClick={() => {
               if (candles.length < 20) return;
-              setAnalysis(analyzeMarket(candles, symbol, timeframe));
+              // Solo velas cerradas, como en la medición (la última de Binance todavía se está formando).
+              setAnalysis(analyzeMarket(closedCandles(candles, timeframe), symbol, timeframe));
               setAnalysisOpen(true);
               setSelectedZoneId(null);
               // Un análisis limpio: solo soporte y resistencia más cercanos. El resto queda en los toggles.
@@ -689,6 +695,7 @@ export default function ChartsPage() {
                 if (range && range.to - range.from >= 15) {
                   visibleCandles = candles.slice(range.from, range.to + 1);
                 }
+                visibleCandles = closedCandles(visibleCandles, timeframe);
                 setPatternOverlay(detectChartPatterns(visibleCandles));
                 setPatternOverlayWindow(visibleCandles);
                 setPatternOverlayActive(true);
@@ -782,7 +789,7 @@ export default function ChartsPage() {
         {/* Tarjetas del botón Patrones */}
         {patternOverlayActive && (
           <PatternCards patterns={drawnPatterns} selectedId={selectedZoneId} onSelect={setSelectedZoneId}
-            live={liveStats} hiddenOld={hiddenOldCount} includeOld={includeOld}
+            live={liveStats} inScope={inMeasuredScope(symbol, timeframe)} hiddenOld={hiddenOldCount} includeOld={includeOld}
             onToggleOld={() => setIncludeOld((v) => !v)}
             onClear={() => { setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null); }} />
         )}

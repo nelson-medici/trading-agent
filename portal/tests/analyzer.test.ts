@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { analyzeMarket, FRESH_BARS } from "../lib/analyzer";
+import { analyzeMarket, closedCandles, FRESH_BARS } from "../lib/analyzer";
 import { detectChartPatterns, freshPatterns, isFreshPattern, patternLastTime } from "../lib/chartPatterns";
 import { statusOf, unitStats } from "../lib/evidence";
 import { synth } from "./helpers";
@@ -66,6 +66,24 @@ describe("analyzeMarket", () => {
     const a = analyzeMarket(synth(8, 1), "X/USDT", "1h");
     expect(a.verdict).toBe("SIN_SEÑAL");
     expect(a.findings).toEqual([]);
+  });
+});
+
+describe("closedCandles", () => {
+  const cs = synth(10, 1, 0.004, 1_700_000_000, 3600);
+  const lastOpenMs = cs[9].time * 1000;
+  it("saca la última vela si todavía no cerró", () => {
+    expect(closedCandles(cs, "1h", lastOpenMs + 10 * 60_000).length).toBe(9);
+    expect(closedCandles(cs, "1h", lastOpenMs + 3600_000 - 1).length).toBe(9);
+  });
+  it("la deja si ya cerró o si no conoce la temporalidad", () => {
+    expect(closedCandles(cs, "1h", lastOpenMs + 3600_000).length).toBe(10);
+    expect(closedCandles(cs, "??", lastOpenMs).length).toBe(10);
+    expect(closedCandles([], "1h", 0)).toEqual([]);
+  });
+  it("acepta tiempos ISO", () => {
+    const iso = cs.map((c) => ({ ...c, time: new Date(c.time * 1000).toISOString() }));
+    expect(closedCandles(iso, "1h", lastOpenMs + 1000).length).toBe(9);
   });
 });
 

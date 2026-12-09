@@ -6,7 +6,7 @@
 import Link from "next/link";
 import { Save } from "lucide-react";
 import type { AnalysisResult, Finding } from "@/lib/analyzer";
-import { E23_META, LEADS, STATUS_COLOR, STATUS_LABEL, formatStats, formatLive, liveKey, type EvidenceStatus, type LiveIndex } from "@/lib/evidence";
+import { E23_META, LEADS, SCOPE_NOTE, STATUS_COLOR, STATUS_LABEL, formatStats, formatLive, liveKey, type EvidenceStatus, type LiveIndex } from "@/lib/evidence";
 
 const fmtPrice = (v: number) => v.toLocaleString("en", { maximumSignificantDigits: 6 });
 const pctFrom = (v: number, ref: number) => `${v >= ref ? "+" : "−"}${Math.abs((v / ref - 1) * 100).toFixed(1)} %`;
@@ -97,7 +97,7 @@ export default function AnalysisPanel({ analysis, selectedId, onSelectFinding, o
                 ${fmtPrice(c.range.lower)} – ${fmtPrice(c.range.upper)}
                 <div className="text-[10px] text-zinc-600 leading-snug">
                   {c.range.measuredCoveragePct != null
-                    ? `Medido: el precio terminó dentro de esta banda el ${c.range.measuredCoveragePct.toFixed(0)} % de las veces.`
+                    ? `Medido${a.inScope ? "" : " en cripto 1h y 4h"}: el precio terminó dentro de una banda así el ${c.range.measuredCoveragePct.toFixed(0)} % de las veces.`
                     : "Banda por volatilidad reciente (sin medir)."}
                 </div>
               </dd>
@@ -108,7 +108,8 @@ export default function AnalysisPanel({ analysis, selectedId, onSelectFinding, o
 
       {/* 3. Lo que se ve ahora, con su medición */}
       <div className="px-3 py-2 border-b border-zinc-800 space-y-1.5">
-        <div className="text-[9px] uppercase tracking-wider text-zinc-600">En el gráfico ahora</div>
+        <div className="text-[9px] uppercase tracking-wider text-zinc-600">En el gráfico ahora · velas cerradas</div>
+        {!a.inScope && a.findings.length > 0 && <div className="text-[10px] text-amber-200/70 leading-snug">{SCOPE_NOTE}</div>}
         {a.findings.length === 0 ? (
           <div className="text-[11px] text-zinc-600">Ningún patrón vigente.</div>
         ) : a.findings.map((f) => (

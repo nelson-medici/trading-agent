@@ -62,6 +62,13 @@ export function projectionDirectionHasEdge(direction: "up" | "down" | "flat"): b
   return st === "validada" || st === "preliminar";
 }
 
+/** E23 midió cripto contra USDT en velas de 1h y 4h. Fuera de eso los números son solo orientativos. */
+export function inMeasuredScope(symbol: string, timeframe: string): boolean {
+  return /\/USDT$/.test(symbol) && (timeframe === "1h" || timeframe === "4h");
+}
+
+export const SCOPE_NOTE = "Estos números se midieron en cripto con velas de 1h y 4h. En este activo o temporalidad son solo orientativos.";
+
 export const chartUnit = (nameEn: string, bias: string) => `P:${nameEn}:${bias}`;
 export const candleUnit = (nameEn: string, bias: string) => `V:${nameEn}:${bias}`;
 
@@ -85,8 +92,12 @@ export const STATUS_COLOR: Record<EvidenceStatus, string> = {
 const num = (x: number, d: number) => x.toFixed(d).replace(".", ",");
 const signed = (x: number, d: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${num(Math.abs(x), d)}`;
 
-/** "412 casos · acierta 38 % (34–43) · deja −0,21 % por operación · PF 0,83" */
+/**
+ * "412 casos · acierta 38 % (34–43) · deja −0,21 % por operación · PF 0,83".
+ * Con menos de MIN_N casos no se muestran porcentajes: un "acierta 100 %" sobre 1 caso engaña.
+ */
 export function formatStats(s: UnitStats): string {
+  if (!(s.n >= MIN_N)) return `${s.n} caso${s.n === 1 ? "" : "s"} medido${s.n === 1 ? "" : "s"}: muy pocos para sacar una conclusión.`;
   return `${s.n} casos · acierta ${num(s.hit, 0)} % (${num(s.lo, 0)}–${num(s.hi, 0)}) · deja ${signed(s.ev, 2)} % por operación · PF ${isFinite(s.pf) ? num(s.pf, 2) : "∞"}`;
 }
 
@@ -102,7 +113,10 @@ export interface Lead {
   href: string;
 }
 
-/** Pistas que hoy se están midiendo. Ninguna autoriza operar. Fuente: resultados E21 y LAB-1M (2026-12-09). */
+/**
+ * Pistas que hoy se están midiendo. Ninguna autoriza operar.
+ * Fuente: engine/docs/resultados-e19-e19b-20261209.md (sección LAB-1M) y resultados E21, parte B (2026-12-09).
+ */
 export const LEADS: Lead[] = [
   {
     id: "orb-short-maker",

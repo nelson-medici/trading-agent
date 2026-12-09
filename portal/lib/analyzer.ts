@@ -13,7 +13,7 @@ import { detectCandlePatterns } from "./candlePatterns";
 import { computeProjection } from "./projection";
 import { computeEMA } from "./utils";
 import {
-  chartUnit, candleUnit, unitStats, statusOf, verdictFrom, projectionDirectionHasEdge, E23_META,
+  chartUnit, candleUnit, unitStats, statusOf, verdictFrom, projectionDirectionHasEdge, inMeasuredScope, E23_META,
   type EvidenceStatus, type UnitStats, type Verdict,
 } from "./evidence";
 
@@ -50,6 +50,8 @@ export interface AnalysisResult {
   side: "long" | "short" | null;
   headline: string;
   explanation: string;
+  /** false = el activo o la temporalidad no son los que se midieron (cripto, 1h y 4h). */
+  inScope: boolean;
 
   context: {
     trend: Trend;
@@ -95,8 +97,22 @@ export function atr(candles: Candle[], period = 14): number {
 
 /** Cuántas velas hacia atrás se considera "vigente" un patrón chartista. */
 export const FRESH_BARS = 30;
-/** Cuántas velas hacia atrás se listan patrones de velas (la última cerrada y las dos anteriores). */
-export const CANDLE_BARS = 3;
+/** Patrones de velas: solo la última vela cerrada, igual que en la medición. */
+export const CANDLE_BARS = 1;
+
+const TF_SECONDS: Record<string, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800 };
+
+/**
+ * Saca la última vela si todavía no cerró. La medición usó solo velas cerradas; una vela a medio
+ * formar puede mostrar un patrón que desaparece antes del cierre.
+ */
+export function closedCandles<T extends { time: number | string }>(candles: T[], timeframe: string, nowMs: number = Date.now()): T[] {
+  const sec = TF_SECONDS[timeframe];
+  if (!sec || candles.length === 0) return candles;
+  const t = candles[candles.length - 1].time;
+  const openMs = typeof t === "number" ? t * 1000 : new Date(t).getTime();
+  return openMs + sec * 1000 > nowMs ? candles.slice(0, -1) : candles;
+}
 
 export function analyzeMarket(candles: Candle[], symbol: string, timeframe: string): AnalysisResult {
   const n = candles.length;
@@ -181,14 +197,14 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
   } else {
     headline = "Sin señal";
     explanation = findings.length > 0
-      ? "Lo que se ve en el gráfico no le ganó a los costos cuando se midió. No hay motivo medido para operar."
+      ? "Nada de lo que se ve en el gráfico tiene ventaja medida después de costos. No hay motivo medido para operar."
       : "No hay ningún patrón vigente. No hay motivo medido para operar.";
   }
 
   return {
     timestamp: new Date().toISOString(),
     symbol, timeframe, price,
-    verdict, side, headline, explanation,
+    verdict, side, headline, explanation, inScope: inMeasuredScope(symbol, timeframe),
     context: { trend, trendText, rsi: rsiVal, atrPct, volumeRatio, support, resistance, range },
     findings,
   };

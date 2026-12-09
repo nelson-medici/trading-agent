@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import e23 from "../lib/evidence-e23.json";
 import {
-  statusOf, verdictFrom, unitStats, formatStats, indexLiveStats, formatLive, liveKey, MIN_N, E23_META,
+  statusOf, verdictFrom, unitStats, formatStats, indexLiveStats, formatLive, liveKey, inMeasuredScope, MIN_N, E23_META,
   type UnitStats,
 } from "../lib/evidence";
 
@@ -80,6 +80,16 @@ describe("formato", () => {
   it("formatStats muestra n, acierto con IC, EV con signo y PF", () =>
     expect(formatStats({ ...base, ev: -0.214, pf: 0.83, hit: 38.2, lo: 34.1, hi: 42.6, n: 412 }))
       .toBe("412 casos · acierta 38 % (34–43) · deja −0,21 % por operación · PF 0,83"));
+  it("con pocos casos no muestra porcentajes", () => {
+    expect(formatStats({ ...base, n: 1, hit: 100, pf: 99 })).toBe("1 caso medido: muy pocos para sacar una conclusión.");
+    expect(formatStats({ ...base, n: 66 })).toBe("66 casos medidos: muy pocos para sacar una conclusión.");
+  });
+  it("inMeasuredScope: solo cripto en 1h y 4h", () => {
+    expect(inMeasuredScope("BTC/USDT", "1h")).toBe(true);
+    expect(inMeasuredScope("ETH/USDT", "4h")).toBe(true);
+    expect(inMeasuredScope("BTC/USDT", "5m")).toBe(false);
+    expect(inMeasuredScope("AAPL", "1h")).toBe(false);
+  });
   it("indexLiveStats pondera por n al juntar fuentes e ignora filas vacías", () => {
     const idx = indexLiveStats([
       { source: "a", pattern_name: "Doble Techo", bias: "bearish", n: 30, wins: 9, ev_net_pct: -3, profit_factor: 0.1, days: 7 },

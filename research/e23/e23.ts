@@ -204,6 +204,29 @@ E.icCS = function (rows: number[][]) {
   const bucket = (lo: number, hi: number) => { const s = rows.filter((r) => r[1] >= lo && r[1] < hi); return { n: s.length, ev: s.length ? s.reduce((a, r) => a + r[2], 0) / s.length - E.COST : 0 }; };
   return { n: rows.length, ic, p: (le + 1) / (B + 1), b: { "<40": bucket(0, 40), "40-60": bucket(40, 60), "60-75": bucket(60, 75), ">=75": bucket(75, 101) } };
 };
+// Extensión descriptiva posterior al preregistro (NO está en el bundle que corrió; se ejecutó este mismo cálculo
+// a mano en el navegador sobre los datos ya bajados): cobertura de la banda PLANA (centrada en el último cierre,
+// ±σ·√20, σ = desvío muestral de los 59 retornos log de las últimas 60 velas), mismo muestreo que la sección D.
+E.flatCoverage = function (part = "dev") {
+  const tFrom = part === "dev" ? E.DEV_FROM : E.DEV_END, tTo = part === "dev" ? E.DEV_END : E.END;
+  if (part !== "dev") E.holdoutAccess.push(new Date().toISOString());
+  let k = 0, n = 0;
+  for (const sym of E.SYMS) for (const tf of ["1h", "4h"]) {
+    const h1: C[] = E.data[sym]; if (!h1) continue;
+    const cs = tf === "1h" ? h1 : E.agg4h(h1);
+    for (let i = E.W; i < cs.length - 21; i++) {
+      if (i % 5 !== 0) continue;
+      const te = cs[i + 1].time * 1000; if (te < tFrom || te >= tTo) continue;
+      const y: number[] = []; for (let j = i - 59; j <= i; j++) y.push(Math.log(cs[j].close));
+      const r: number[] = []; for (let j = 1; j < 60; j++) r.push(y[j] - y[j - 1]);
+      const m = r.reduce((a, b) => a + b, 0) / r.length;
+      const sg = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
+      const band = sg * Math.sqrt(E.HPROJ), c = cs[i].close, end = cs[i + E.HPROJ].close;
+      n++; if (end >= c * Math.exp(-band) && end <= c * Math.exp(band)) k++;
+    }
+  }
+  return { n, k, cov: n ? k / n : 0 };
+};
 const f = (x: number, d = 2) => (x * 100).toFixed(d);
 E.line = function (r: any) { return r.n ? `${r.u || ""} n${r.n} hit${f(r.hit, 1)}(${f(r.lo, 0)}-${f(r.hi, 0)}) W${f(r.avgW)} L${f(r.avgL)} EV${f(r.ev, 3)} PF${r.pf.toFixed(2)} p${r.p.toFixed(3)}${r.bh ? " BH" : ""}` : "n0"; };
 E.report = function (a = 0, b = 99) { const s = E._sum || (E._sum = E.summary()); return s.rows.slice(a, b).map(E.line).join("\n"); };

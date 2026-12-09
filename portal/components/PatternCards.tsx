@@ -1,7 +1,7 @@
 "use client";
 /** Tarjetas del botón "Patrones": cada dibujo con sus niveles y lo que rindió cuando se midió. */
 import type { ChartPattern } from "@/lib/chartPatterns";
-import { STATUS_COLOR, formatStats, formatLive, liveKey, type EvidenceStatus, type UnitStats, type LiveIndex } from "@/lib/evidence";
+import { STATUS_COLOR, SCOPE_NOTE, formatStats, formatLive, liveKey, type EvidenceStatus, type UnitStats, type LiveIndex } from "@/lib/evidence";
 import { StatusBadge } from "@/components/AnalysisPanel";
 
 export interface DrawnPattern {
@@ -22,9 +22,10 @@ interface Props {
   onToggleOld: () => void;
   onClear: () => void;
   live?: LiveIndex;
+  inScope?: boolean;
 }
 
-export default function PatternCards({ patterns, selectedId, onSelect, hiddenOld, includeOld, onToggleOld, onClear, live }: Props) {
+export default function PatternCards({ patterns, selectedId, onSelect, hiddenOld, includeOld, onToggleOld, onClear, live, inScope = true }: Props) {
   return (
     <div className="border border-zinc-800 bg-zinc-950 p-3">
       <div className="flex items-center justify-between mb-2 gap-3">
@@ -40,6 +41,7 @@ export default function PatternCards({ patterns, selectedId, onSelect, hiddenOld
           <button onClick={onClear} className="text-zinc-600 hover:text-zinc-300">limpiar</button>
         </div>
       </div>
+      {!inScope && patterns.length > 0 && <div className="text-[10px] text-amber-200/70 leading-snug mb-2">{SCOPE_NOTE}</div>}
       {patterns.length === 0 ? (
         <div className="text-[11px] text-zinc-600 py-1">
           No hay patrones chartistas vigentes en las últimas velas.

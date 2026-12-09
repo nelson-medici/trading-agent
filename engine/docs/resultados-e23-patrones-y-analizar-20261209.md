@@ -65,6 +65,20 @@ candle_watcher (velas/BOS/FVG): n 213 en 9 días, 51,2 %, EV +0,30 %, PF 1,27 (c
 Un solo régimen y eventos agrupados: no concluye nada, pero no contradice lo histórico. Queda como vista
 `v_pattern_shadow_stats` (migración 022) y el portal la muestra al lado de cada patrón.
 
+## Limitaciones declaradas (observadas por el validador independiente)
+- Hora del preregistro: el texto dice "~10:45 UTC"; la hora real es la del commit 228e894 (10:25:57 UTC según el reloj
+  del contenedor), anterior a la corrida (terminó 10:44:15 UTC según el reloj del navegador).
+- Las entradas de los últimos días de desarrollo (hasta 48 velas antes de 2024-07-01) se resuelven con precios que ya
+  caen en el período de holdout. Es un solape mínimo de resultados, no de señales; no se usó para decidir nada.
+- Las muestras se solapan (resultados a 20 velas cada 5 velas; los mismos movimientos en 1h y 4h): los IC de la
+  cobertura son más angostos de lo real y los p de proyección/Analizar son optimistas. Como nada pasa y la cobertura
+  está lejos de los bordes (60–73 %), las conclusiones no cambian.
+- La cobertura de la banda plana se calculó a mano en el navegador sobre los mismos datos; el cálculo quedó después
+  en `research/e23/e23.ts` (`E.flatCoverage`), no en el bundle que corrió.
+- La medición usó ventanas de 500 velas cerradas, cripto, 1h y 4h. El portal analiza la cantidad de velas elegida
+  (200–1000) y otros activos y temporalidades: ahí la estadística se muestra con un aviso de que es orientativa.
+  Los patrones "en formación" muestran la estadística de cuando se confirman.
+
 ## Decisiones (las del preregistro)
 - Analizar deja de emitir BUY/SELL, "confianza %", fases y score. Muestra contexto, lo que hay en el gráfico con su
   estadística medida, y "Sin señal" salvo que algo activo tenga ventaja validada.
