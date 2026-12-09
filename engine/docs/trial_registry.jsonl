@@ -9,3 +9,4 @@
 {"ts": "2026-12-09T01:00:00Z", "experiment": "E19", "mode": "dev", "n_tests": 9, "bh_q": 0.05, "passed": [], "best": {"C2-L": {"n": 303, "ev_pct": 1.425, "pf": 1.75, "p": 0.012}}, "holdout_opened": false}
 {"ts": "2026-12-09T01:06:00Z", "experiment": "E19b-1", "mode": "cross_asset_dev", "cand": "C2-L", "n": 233, "ev_pct": 1.461, "pf": 1.83, "p": 0.046, "pass": true}
 {"ts": "2026-12-09T01:08:34Z", "experiment": "E19b-2", "mode": "holdout", "cand": "C2-L", "n": 368, "ev_pct": 0.513, "pf": 1.28, "p": 0.2039, "pass": false, "holdout_consumed": "E19 family 2024-07..2026-12"}
+{"ts": "2026-12-09T01:20:00Z", "experiment": "E20", "mode": "dev", "n_tests": 4, "bh_q": 0.05, "passed": [], "best": {"M28": {"weeks": 174, "mu_pct": 1.17, "p": 0.1149}}, "holdout_opened": false}

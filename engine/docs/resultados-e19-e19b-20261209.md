@@ -34,3 +34,18 @@ BH q=0,05 (9 pruebas): el menor p (0,012) supera su umbral (0,0056). Holdout E19
   3–4× la pérdida media), pero en el holdout el borde se achicó a +0,5 %/trade y no es distinguible del azar; 2026
   (régimen actual) ≈ 0. No se integra como estrategia operativa.
 - Siguiente paso legítimo: sombra prospectiva de C2-L con los mismos parámetros (datos nuevos, sin capital).
+
+## E20 · momentum transversal semanal (prereg `prereg-e20-momentum-transversal-20261209.md`, commit 98d7396) · REFUTADO en desarrollo
+20 monedas, top 3 por retorno de L días, rebalanceo semanal, costo 0,125 %/lado sobre lo rotado. Desarrollo 2021-03 → 2024-06
+(174 semanas). Benchmark canasta igual ponderada: +73 % compuesto.
+| candidato | media semanal | % semanas + | Sharpe | máx DD | compuesto | exceso medio vs canasta | p |
+|---|---|---|---|---|---|---|---|
+| M7 | +0,56 % | 49,4 | 0,30 | 93,5 % | −40 % | −0,34 %/sem | 0,30 |
+| M28 | +1,17 % | 49,4 | 0,62 | 73,5 % | +70 % | +0,27 %/sem | 0,11 |
+| M7F (BTC > SMA200) | +0,46 % | 24,7 | 0,43 | 62,3 % | +37 % | −0,44 %/sem | 0,24 |
+| M28F | +0,37 % | 24,7 | 0,38 | 57,4 % | +25 % | −0,53 %/sem | 0,28 |
+Ninguno sobrevive BH (q 0,05, 4 pruebas) ni le gana a comprar y mantener la canasta. Holdout de E20 no abierto.
+
+## Nota de horario
+Las horas "~" escritas en los preregistros eran estimadas; la hora real es la del commit (E19 133c3f2, E19b 4867e7c,
+E20 98d7396) y todos son anteriores a la corrida que evalúan (holdout E19 abierto 2026-12-09T01:08:34Z).
