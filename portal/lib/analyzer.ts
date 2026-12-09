@@ -11,7 +11,7 @@ import { detectLevels, type Candle, type PriceLevel } from "./patterns";
 import { detectChartPatterns, listPatterns, type ChartPattern, type PatternPhase } from "./chartPatterns";
 import { detectCandlePatterns } from "./candlePatterns";
 import { computeProjection } from "./projection";
-import { buildDrawing, analysisSwings, readIndicators, type Drawing } from "./chartAnalysis";
+import { buildDrawing, analysisSwings, readIndicators, readTrendlines, trendlineReasons, type Drawing, type TrendlineRead } from "./chartAnalysis";
 import { computeEMA } from "./utils";
 import {
   chartUnit, candleUnit, unitStats, statusOf, verdictFrom, projectionDirectionHasEdge, inMeasuredScope, E23_META,
@@ -289,6 +289,7 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
 
   // ---------------- Proyección: lectura del gráfico por el gráfico ----------------
   const reasons: LeanReason[] = [];
+  let trendlines: TrendlineRead[] = [];
   const dirOf = (t: Trend): 1 | -1 | 0 => (t === "alcista" ? 1 : t === "bajista" ? -1 : 0);
   reasons.push({ text: `Tendencia en ${tfName(timeframe)}: ${trend}`, dir: dirOf(trend) });
   const higherOut: HigherTimeframe[] = [];
@@ -307,7 +308,11 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
   }
   // Indicadores de comportamiento: estructura de giros, ruptura, divergencia de RSI, volumen.
   if (n >= 30) {
-    for (const r of readIndicators(candles, analysisSwings(candles, atrPct).swings, atrPct, proj?.volumeUpShare ?? null)) reasons.push({ text: r.text, dir: r.dir });
+    const sw = analysisSwings(candles, atrPct).swings;
+    for (const r of readIndicators(candles, sw, atrPct, proj?.volumeUpShare ?? null)) reasons.push({ text: r.text, dir: r.dir });
+    // Líneas de tendencia: toques, ruptura, retesteo y ruptura falsa.
+    trendlines = readTrendlines(candles, sw, atrPct, proj?.horizon ?? 20);
+    for (const r of trendlineReasons(trendlines)) reasons.push(r);
   }
   // Patrones: cada uno empuja hacia su lado; entre todos, como mucho 2 puntos, para que no tapen a la tendencia.
   const chartFindings = findings.filter((f) => f.kind === "chart");
@@ -404,7 +409,7 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
     ? `medido: acierta ${sc.measuredPct.toFixed(0)} %, deja ${evNet > 0 ? "+" : "−"}${Math.abs(evNet).toFixed(2).replace(".", ",")} %`
     : "sin validar");
   const drawing = buildDrawing({
-    candles, price, atrPct, levels, horizon: proj?.horizon ?? 20, lean,
+    candles, price, atrPct, levels, horizon: proj?.horizon ?? 20, lean, trendlines,
     bull: bullS ? { triggerPrice: bullS.triggerPrice, target: bullS.target, note: shortNote(bullS, bullEv) } : null,
     bear: bearS ? { triggerPrice: bearS.triggerPrice, target: bearS.target, note: shortNote(bearS, bearEv) } : null,
   });

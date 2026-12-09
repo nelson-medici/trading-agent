@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { analyzeMarket, closedCandles, trendOf, FRESH_BARS, MAX_CHART_FINDINGS, LEAN_THRESHOLD } from "../lib/analyzer";
 import { detectChartPatterns, freshPatterns, isFreshPattern, patternLastTime, listPatterns, patternOutcome, patternPhase, type ChartPattern } from "../lib/chartPatterns";
-import { zigzag, majorSwings, zigzagPath, rsiSeries, buildDrawing } from "../lib/chartAnalysis";
+import { zigzag, majorSwings, zigzagPath, rsiSeries, buildDrawing, readTrendline, readTrendlines, trendlineReasons, analysisSwings, BREAK_MAX_BARS, type Swing } from "../lib/chartAnalysis";
 import { statusOf, unitStats } from "../lib/evidence";
 import { synth } from "./helpers";
 
@@ -258,5 +258,84 @@ describe("listPatterns y patternOutcome", () => {
       }
     }
     expect(detectChartPatterns(synth(500, 3)).length).toBeLessThanOrEqual(8);
+  });
+});
+
+describe("líneas de tendencia", () => {
+  // Soporte horizontal en 100 definido por dos mínimos (velas 5 y 15). ATR 1, tolerancia 0,3.
+  const bar = (i: number, close: number, low = close, high = close) => ({ time: 1000 + i * 60, open: close, high, low, close, volume: 1 });
+  const A: Swing = { idx: 5, time: 1000 + 5 * 60, price: 100, kind: "low" };
+  const B: Swing = { idx: 15, time: 1000 + 15 * 60, price: 100, kind: "low" };
+  const base = () => Array.from({ length: 20 }, (_, i) => (i === 5 || i === 15 ? bar(i, 101, 100, 102) : bar(i, 103, 102, 104)));
+
+  it("vigente: cuenta los toques (los dos giros y cada visita separada) y no marca ruptura", () => {
+    const cs = [...base(), bar(20, 103, 102, 104), bar(21, 101, 100.1, 102), bar(22, 101, 100.2, 102), bar(23, 103, 102, 104)];
+    const tl = readTrendline(cs, A, B, "soporte", 1, 20)!;
+    expect(tl.state).toBe("vigente");
+    expect(tl.touches.length).toBe(3); // velas 5, 15 y la visita 21-22 (una sola)
+    expect(tl.breakPoint).toBeNull();
+    expect(tl.barsSinceBreak).toBeNull();
+    expect(tl.points[tl.points.length - 1].time).toBe(1000 + 23 * 60 + 60 * 20);
+  });
+
+  it("ruptura: un cierre del otro lado, más allá de la tolerancia; dentro de la tolerancia no cuenta", () => {
+    const within = readTrendline([...base(), bar(20, 99.8, 99.5, 101)], A, B, "soporte", 1, 20)!;
+    expect(within.state).toBe("vigente");
+    const tl = readTrendline([...base(), bar(20, 99, 98.5, 101), bar(21, 98, 97.5, 98.8)], A, B, "soporte", 1, 20)!;
+    expect(tl.state).toBe("ruptura");
+    expect(tl.breakPoint).toEqual({ time: 1000 + 20 * 60, value: 100 });
+    expect(tl.barsSinceBreak).toBe(1);
+    expect(tl.touches.length).toBe(2);
+  });
+
+  it("retesteo: tras romper, vuelve a tocar la línea desde abajo y no la recupera", () => {
+    const cs = [...base(), bar(20, 99, 98.5, 101), bar(21, 98, 97.5, 98.8), bar(22, 99.2, 98, 99.9), bar(23, 98, 97, 99)];
+    const tl = readTrendline(cs, A, B, "soporte", 1, 20)!;
+    expect(tl.state).toBe("retesteo");
+    expect(tl.retestPoint!.time).toBe(1000 + 22 * 60);
+  });
+
+  it("ruptura falsa: cerró del otro lado pero hoy está otra vez del lado original", () => {
+    const cs = [...base(), bar(20, 99, 98.5, 101), bar(21, 101, 99, 101.5)];
+    const tl = readTrendline(cs, A, B, "soporte", 1, 20)!;
+    expect(tl.state).toBe("ruptura falsa");
+    expect(tl.retestPoint).toBeNull();
+  });
+
+  it("resistencia: espejo del soporte", () => {
+    const hi = (i: number) => (i === 5 || i === 15 ? bar(i, 99, 98, 100) : bar(i, 97, 96, 98));
+    const cs = [...Array.from({ length: 20 }, (_, i) => hi(i)), bar(20, 101, 99, 101.5), bar(21, 102, 101.2, 102.5)];
+    const tl = readTrendline(cs, { ...A, kind: "high" }, { ...B, kind: "high" }, "resistencia", 1, 20)!;
+    expect(tl.state).toBe("ruptura");
+    expect(trendlineReasons([tl])[0].dir).toBe(1);
+  });
+
+  it("motivos: respetar no inclina; romper soporte empuja abajo; ruptura falsa de soporte empuja arriba", () => {
+    const mk = (state: any, role: any) => ({ role, rising: true, state, touches: [{ time: 1, value: 1 }, { time: 2, value: 1 }], valueNow: 1, points: [], breakPoint: null, retestPoint: null, barsSinceBreak: null });
+    expect(trendlineReasons([mk("vigente", "soporte")])[0].dir).toBe(0);
+    expect(trendlineReasons([mk("ruptura", "soporte")])[0].dir).toBe(-1);
+    expect(trendlineReasons([mk("retesteo", "soporte")])[0].dir).toBe(-1);
+    expect(trendlineReasons([mk("ruptura falsa", "soporte")])[0].dir).toBe(1);
+    expect(trendlineReasons([mk("ruptura falsa", "resistencia")])[0].dir).toBe(-1);
+    expect(trendlineReasons([mk("vigente", "soporte")])[0].text).toContain("2 toques");
+  });
+
+  it("en series al azar: líneas cerca del precio, rupturas recientes, toques >= 2 antes de la ruptura, marcas en velas ya cerradas, sin velas futuras", () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      const cs = synth(500, seed * 17);
+      const a = analyzeMarket(cs, "X/USDT", "1h");
+      const t0 = cs[cs.length - 1].time;
+      for (const tl of a.drawing.trendlines) {
+        expect(Math.abs(tl.valueNow - a.price)).toBeLessThanOrEqual(6 * (a.context.atrPct / 100) * a.price + 1e-9);
+        if (tl.barsSinceBreak != null) expect(tl.barsSinceBreak).toBeLessThanOrEqual(BREAK_MAX_BARS);
+        expect(tl.touches.length).toBeGreaterThanOrEqual(2);
+        expect((tl.state === "vigente") === (tl.breakPoint == null)).toBe(true);
+      }
+      for (const m of a.drawing.marks) expect(m.time).toBeLessThanOrEqual(t0);
+      for (const s of a.drawing.swings) if (s.struct) expect(["HH", "LH", "HL", "LL"]).toContain(s.struct);
+      // Mismas velas, misma lectura; y lo que pasa después no cambia la lectura de la ventana.
+      const sw = analysisSwings(cs, a.context.atrPct).swings;
+      expect(readTrendlines(cs, sw, a.context.atrPct, 20)).toEqual(a.drawing.trendlines);
+    }
   });
 });
