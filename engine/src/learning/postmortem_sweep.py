@@ -1,6 +1,6 @@
 """
 Barrido de postmortems: genera el postmortem de TODA operación cerrada (todas las verticales,
-incluido el scalper) que todavía no lo tenga. El scalper además genera el suyo inline al cerrar (con trade_id); el barrido cubre lo que falte.
+incluido el scalper y Equities, con velas de la tabla ohlcv) que todavía no lo tenga. El scalper además genera el suyo inline al cerrar (con trade_id); el barrido cubre lo que falte.
 
 Idempotente: deduplica por trade_id (columna única en trade_postmortems, migración 020).
 Fallos persistentes: un trade que falla MAX_ATTEMPTS veces se omite hasta reiniciar el proceso.
@@ -16,6 +16,8 @@ from src.learning import postmortem as _pm
 log = structlog.get_logger()
 
 _TIMEFRAMES = [("1m", 1), ("5m", 5), ("15m", 15), ("1h", 60), ("4h", 240), ("1d", 1440)]
+# Acciones/ETFs: el postmortem lee la tabla ohlcv, donde el motor solo ingesta 15m y 1h (pools.equities)
+_EQUITY_TIMEFRAMES = [("15m", 15), ("1h", 60)]
 _MAX_CANDLES = 480
 _PRE, _POST = 30, 10
 PAGE_SIZE = 1000  # PostgREST corta en 1000 filas
@@ -29,13 +31,20 @@ _FAILED: dict[str, int] = {}
 _SWEEP_LOCK = asyncio.Lock()
 
 
-def pick_timeframe(opened_at, closed_at) -> str:
+def pick_timeframe(opened_at, closed_at, timeframes=None) -> str:
     """Menor timeframe tal que 30 velas + duración + 10 velas entren en <= 480 velas."""
+    tfs = timeframes or _TIMEFRAMES
     dur_min = max((pd.to_datetime(closed_at, utc=True) - pd.to_datetime(opened_at, utc=True)).total_seconds() / 60, 0)
-    for tf, mins in _TIMEFRAMES:
+    for tf, mins in tfs:
         if _PRE + dur_min / mins + _POST <= _MAX_CANDLES:
             return tf
-    return "1d"
+    return tfs[-1][0]
+
+
+def _is_equity(symbol) -> bool:
+    """Acciones y ETFs se escriben sin barra ('AAPL', 'SPY'); cripto lleva barra ('BTC/USDT')."""
+    s = str(symbol or "").strip()
+    return bool(s) and "/" not in s
 
 
 async def _fetch_all(db, table: str, columns: str, *, order: str = "id",
@@ -70,7 +79,8 @@ def _to_pm_trade(t: dict) -> dict:
         "opened_at": t["entry_at"],
         "closed_at": t["exit_at"],
         "entry_reason": f"{t.get('side') or ''} {t.get('strategy_name') or ''}".lower(),
-        "params": {"timeframe": pick_timeframe(t["entry_at"], t["exit_at"])},
+        "params": {"timeframe": pick_timeframe(
+            t["entry_at"], t["exit_at"], _EQUITY_TIMEFRAMES if _is_equity(t["symbol"]) else None)},
     }
 
 
@@ -145,7 +155,7 @@ async def _run_sweep(db, lookback_days, max_per_run) -> dict:
         if tid in seen:
             counts["already_done"] += 1
             continue
-        if not str(t.get("symbol", "")).endswith("/USDT"):
+        if not (str(t.get("symbol", "")).endswith("/USDT") or _is_equity(t.get("symbol"))):
             counts["skipped_no_data_source"] += 1
             continue
         if _FAILED.get(tid, 0) >= MAX_ATTEMPTS:

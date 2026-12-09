@@ -164,9 +164,23 @@ async def test_persistent_failure_gives_up_after_3(monkeypatch):
     assert len(n) == 3 and r["failed"] == 0 and r["skipped_persistent_fail"] == 1 and r["candidates"] == 0
 
 
-async def test_skip_non_usdt(calls):
-    r = await sw.run_postmortem_sweep(FakeDB([trade(1, symbol="AAPL"), trade(2)]))
+async def test_skip_non_usdt_crypto(calls):
+    r = await sw.run_postmortem_sweep(FakeDB([trade(1, symbol="ETH/BTC"), trade(2)]))
     assert r["skipped_no_data_source"] == 1 and r["created"] == 1
+
+
+async def test_equities_included_with_ingested_timeframe(calls):
+    # PM-EQ: META/AMZN 08→09/12 quedaron sin postmortem porque el barrido salteaba todo lo que no era /USDT
+    r = await sw.run_postmortem_sweep(FakeDB([trade(1, symbol="AMZN", dur_min=22 * 60), trade(2, symbol="SPY", dur_min=20)]))
+    assert r["skipped_no_data_source"] == 0 and r["created"] == 2
+    tfs = {c["symbol"]: c["params"]["timeframe"] for c in calls}
+    assert tfs == {"AMZN": "15m", "SPY": "15m"}  # nunca 1m/5m: el motor no ingesta esos marcos para acciones
+
+
+@pytest.mark.parametrize("dur_min,tf", [(20, "15m"), (4 * 24 * 60, "15m"), (15 * 24 * 60, "1h"), (60 * 24 * 60, "1h")])
+def test_equity_timeframe(dur_min, tf):
+    o = NOW - timedelta(minutes=dur_min)
+    assert sw.pick_timeframe(o, NOW, sw._EQUITY_TIMEFRAMES) == tf
 
 
 @pytest.mark.parametrize("dur_min,tf", [(20, "1m"), (4 * 24 * 60, "15m"), (15 * 24 * 60, "1h"), (60 * 24, "5m"), (3 * 60, "1m")])
