@@ -1415,3 +1415,45 @@ export function dedupePatterns(patterns: ChartPattern[]): ChartPattern[] {
   }
   return out;
 }
+
+// ------------------------------------------------------------------
+// VIGENCIA
+// ------------------------------------------------------------------
+
+/** Último instante (como número) que tocan las líneas del patrón. */
+export function patternLastTime(p: ChartPattern): number {
+  let last = -Infinity;
+  for (const l of p.lines) for (const pt of l.points) last = Math.max(last, timeToNum(pt.time));
+  return last;
+}
+
+/**
+ * Un patrón está vigente si su último pivote cae dentro de las últimas `maxBars` velas.
+ * Los más viejos son historia: "confirmado" en ellos solo dice que el precio hoy está
+ * del otro lado de una línea trazada hace mucho.
+ */
+export function isFreshPattern(p: ChartPattern, candles: Candle[], maxBars = 30): boolean {
+  if (candles.length === 0) return false;
+  const cutoff = timeToNum(candles[Math.max(0, candles.length - 1 - maxBars)].time);
+  return patternLastTime(p) >= cutoff;
+}
+
+/**
+ * Patrones vigentes, del más reciente al más viejo, como mucho `max`.
+ * Uno solo por tipo y sesgo (el más reciente): dos "triple piso" superpuestos son el mismo dibujo.
+ */
+export function freshPatterns(patterns: ChartPattern[], candles: Candle[], maxBars = 30, max = 3): ChartPattern[] {
+  const seen = new Set<string>();
+  const out: ChartPattern[] = [];
+  const sorted = patterns
+    .filter((p) => isFreshPattern(p, candles, maxBars))
+    .sort((a, b) => patternLastTime(b) - patternLastTime(a));
+  for (const p of sorted) {
+    const k = `${p.nameEn}|${p.bias}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(p);
+    if (out.length >= max) break;
+  }
+  return out;
+}

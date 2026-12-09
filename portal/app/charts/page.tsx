@@ -7,11 +7,22 @@ import CandlestickChart, { Candle, EmaOverlay, Marker, HorizontalLine, TrendLine
 import { computeEMA, formatUsd } from "@/lib/utils";
 import { computeProjection } from "@/lib/projection";
 import { detectLevels, detectFVG, detectRejections, computeVolumeProfile, type PriceLevel, type FVGZone, type Rejection, type VolumeProfileBar } from "@/lib/patterns";
-import { analyzeMarket, type AnalysisResult } from "@/lib/analyzer";
 import { detectCandlePatterns, detectMarketStructure, type CandlePattern, type StructurePoint, type MarketStructure } from "@/lib/candlePatterns";
-import { detectChartPatterns, type ChartPattern } from "@/lib/chartPatterns";
+import { detectChartPatterns, freshPatterns, type ChartPattern } from "@/lib/chartPatterns";
+import { analyzeMarket, closedCandles, FRESH_BARS, type AnalysisResult } from "@/lib/analyzer";
+import { chartUnit, unitStats, statusOf, inMeasuredScope, STATUS_COLOR, projectionDirectionHasEdge, indexLiveStats, type LiveIndex, type LiveStat } from "@/lib/evidence";
+import AnalysisPanel from "@/components/AnalysisPanel";
+import PatternCards, { type DrawnPattern } from "@/components/PatternCards";
 import { Search, TrendingUp, TrendingDown, Minus, Clock, Eye, ShoppingCart, XCircle, Save, ChevronDown, ChevronUp } from "lucide-react";
 
+
+/** Id estable de un patrón dibujado (mismo id para la zona del gráfico y su tarjeta). */
+function patternId(p: ChartPattern): string {
+  const times = p.lines.flatMap((l) => l.points.map((pt) => pt.time));
+  return `pt-${p.nameEn}-${p.bias}-${times[0] ?? ""}-${times[times.length - 1] ?? ""}-${p.entry ?? ""}-${p.stop ?? ""}`;
+}
+
+const VERDICT_TEXT: Record<string, string> = { "SEÑAL": "text-emerald-400", OBSERVAR: "text-amber-400", "SIN_SEÑAL": "text-zinc-400" };
 // Grouped and sorted alphabetically within each group
 const UNIVERSE_CRYPTO_GROUPS: { label: string; symbols: string[] }[] = [
   { label: "Major", symbols: ["BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT", "XRP/USDT"] },
@@ -114,6 +125,19 @@ export default function ChartsPage() {
   const [patternOverlay, setPatternOverlay] = useState<ChartPattern[]>([]);
   const [patternOverlayActive, setPatternOverlayActive] = useState(false);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [patternOverlayWindow, setPatternOverlayWindow] = useState<Candle[]>([]);
+  const [includeOld, setIncludeOld] = useState(false);
+  // Los patrones dibujados pertenecen a un activo y una temporalidad: al cambiar, se limpian.
+  useEffect(() => {
+    setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null);
+  }, [symbol, timeframe]);
+  // Medición prospectiva de los patrones avisados por el motor (vista v_pattern_shadow_stats). Si la vista no existe, queda vacío.
+  const [liveStats, setLiveStats] = useState<LiveIndex>({});
+  useEffect(() => {
+    if (loading) return;
+    supabase.from("v_pattern_shadow_stats").select("source,pattern_name,bias,n,wins,ev_net_pct,profit_factor,days")
+      .then(({ data, error }) => { if (!error && data) setLiveStats(indexLiveStats(data as LiveStat[])); });
+  }, [loading, supabase]);
 
   // Velas a mostrar por timeframe. Crypto viene directo de Binance (máx 1000 por pedido).
   const limitOptions: Record<string, number[]> = {
@@ -290,52 +314,51 @@ export default function ChartsPage() {
     return detectMarketStructure(candles, 5);
   }, [candles, showStructure]);
 
-  // Chart patterns (Flag, Double Top/Bottom, Wedge, H&S, Rectangle)
-  const chartPatternsDetected: ChartPattern[] = useMemo(() => {
-    if (candles.length < 25) return [];
-    // Run detection when analysis is active or structure is on
-    if (!analysis && !showStructure) return [];
-    return detectChartPatterns(candles);
-  }, [candles, analysis, showStructure]);
+  // Patrones que se dibujan: los del botón Patrones si está activo; si no, los vigentes del análisis.
+  // Por defecto solo los vigentes (último pivote en las últimas FRESH_BARS velas), como mucho 3.
+  const { drawnPatterns, hiddenOldCount } = useMemo(() => {
+    let list: ChartPattern[] = [];
+    let hidden = 0;
+    if (patternOverlayActive) {
+      const fresh = freshPatterns(patternOverlay, patternOverlayWindow, FRESH_BARS, 3);
+      hidden = patternOverlay.length - fresh.length;
+      list = includeOld ? patternOverlay : fresh;
+    } else if (analysis && analysis.symbol === symbol && analysis.timeframe === timeframe) {
+      list = analysis.findings.filter((f) => f.pattern).map((f) => f.pattern!);
+    }
+    const drawn: DrawnPattern[] = list.map((p) => {
+      const stats = unitStats(chartUnit(p.nameEn, p.bias));
+      return { id: patternId(p), p, stats, status: statusOf(stats) };
+    });
+    return { drawnPatterns: drawn, hiddenOldCount: hidden };
+  }, [patternOverlayActive, patternOverlay, patternOverlayWindow, includeOld, analysis, symbol, timeframe]);
 
-  // Proyección: continuación de la tendencia (ponderada por volumen) + rango esperado
+  const selectedFindingId = useMemo(() => {
+    if (!analysis || !selectedZoneId) return null;
+    return analysis.findings.find((f) => f.pattern && patternId(f.pattern) === selectedZoneId)?.id ?? null;
+  }, [analysis, selectedZoneId]);
+
+  // Rango esperado a 20 velas (banda por volatilidad). La línea de "tendencia" solo se dibuja
+  // si la dirección de la proyección mostró ventaja medida (E23, unidades R:up / R:down).
   const projection = useMemo(
-    () => (analysis && candles.length >= 20 ? computeProjection(candles) : null),
-    [analysis, candles],
+    () => (analysis && analysis.symbol === symbol && analysis.timeframe === timeframe && candles.length >= 20 ? computeProjection(candles) : null),
+    [analysis, candles, symbol, timeframe],
   );
 
-  // Trend lines: triangle boundaries + structure channels + chart patterns
+  // Líneas: banda de rango esperado + estructura (toggle) + patrones dibujados
   const trendLines: TrendLine[] = useMemo(() => {
     const lines: TrendLine[] = [];
 
-    // Triangle lines from analysis pivots
-    if (analysis && analysis.pivotHighs.length >= 2 && analysis.pivotLows.length >= 2) {
-      const ph = analysis.pivotHighs.slice(-3);
-      const pl = analysis.pivotLows.slice(-3);
-      // Upper trendline (connecting highs)
-      if (ph.length >= 2) {
-        lines.push({
-          points: ph.map((p) => ({ time: p.time, value: p.price })),
-          color: "#f472b680", // pink = resistance
-          lineWidth: 2,
-        });
-      }
-      // Lower trendline (connecting lows)
-      if (pl.length >= 2) {
-        lines.push({
-          points: pl.map((p) => ({ time: p.time, value: p.price })),
-          color: "#22d3ee80", // cyan = support
-          lineWidth: 2,
-        });
-      }
-    }
-
-    // Proyección: línea central = si la tendencia reciente continúa; banda = rango esperado (±1σ)
     if (projection) {
-      const midColor = projection.direction === "up" ? "#34d399" : projection.direction === "down" ? "#f87171" : "#a1a1aa";
-      lines.push({ points: projection.central, color: midColor, lineWidth: 2, lineStyle: 2 as any });
-      lines.push({ points: projection.upper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
-      lines.push({ points: projection.lower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+      if (projectionDirectionHasEdge(projection.direction)) {
+        lines.push({ points: projection.central, color: "#fbbf24", lineWidth: 2, lineStyle: 2 as any });
+        lines.push({ points: projection.upper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+        lines.push({ points: projection.lower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+      } else {
+        // La dirección no mostró ventaja: banda plana alrededor del precio, sin línea de tendencia.
+        lines.push({ points: projection.flatUpper, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+        lines.push({ points: projection.flatLower, color: "#71717a", lineWidth: 1, lineStyle: 1 as any });
+      }
     }
 
     // Structure channels from market structure pivots
@@ -360,82 +383,23 @@ export default function ChartsPage() {
       }
     }
 
-    // Chart pattern lines from analysis (Flag, Double Top, Wedge, H&S, Rectangle)
-    for (const cp of patternOverlayActive ? [] : chartPatternsDetected) {
-      for (const pl of cp.lines) {
+    // Patrones: un color por estado de evidencia. Lo que no tiene ventaja medida va en gris.
+    // El seleccionado se resalta; los demás se atenúan.
+    for (const d of drawnPatterns) {
+      const dim = selectedZoneId != null && selectedZoneId !== d.id;
+      const color = STATUS_COLOR[d.status] + (dim ? "40" : "");
+      for (const pl of d.p.lines) {
         lines.push({
           points: pl.points,
-          color: pl.color,
-          lineWidth: pl.lineWidth ?? 1,
+          color,
+          lineWidth: selectedZoneId === d.id ? 2 : 1,
           lineStyle: pl.style === "dotted" ? 1 as any : pl.style === "dashed" ? 2 as any : 0 as any,
         });
-      }
-      if (cp.projectionLine) {
-        lines.push({
-          points: cp.projectionLine.points,
-          color: cp.projectionLine.color,
-          lineWidth: cp.projectionLine.lineWidth ?? 2,
-          lineStyle: 1 as any,
-        });
-      }
-    }
-
-    // Pattern overlay (from "Patrones" button) — high contrast lines
-    if (patternOverlayActive) {
-      // Colores de alto contraste por tipo de patrón
-      const overlayColors: Record<string, string> = {
-        "Bull Flag": "#00e676",
-        "Bear Flag": "#ff1744",
-        "Double Top": "#ff5252",
-        "Double Bottom": "#69f0ae",
-        "Head & Shoulders": "#ff6e40",
-        "Inverse Head & Shoulders": "#00e5ff",
-        "Rising Wedge": "#ff9100",
-        "Falling Wedge": "#00bfa5",
-        "Rectangle Breakout Up": "#76ff03",
-        "Rectangle Breakout Down": "#f50057",
-        "Rectangle": "#7c4dff",
-      };
-
-      for (const cp of patternOverlay) {
-        const baseColor = overlayColors[cp.nameEn] ?? (cp.bias === "bullish" ? "#00e676" : "#ff1744");
-        // Pattern trendlines — NO titles on axis
-        for (const pl of cp.lines) {
-          lines.push({
-            points: pl.points,
-            color: baseColor,
-            lineWidth: (pl.lineWidth ?? 1) + 1,
-            lineStyle: pl.style === "dotted" ? 1 as any : pl.style === "dashed" ? 2 as any : 0 as any,
-          });
-        }
-        // Projection line
-        if (cp.projectionLine) {
-          lines.push({
-            points: cp.projectionLine.points,
-            color: baseColor + "80",
-            lineWidth: 2,
-            lineStyle: 1 as any,
-          });
-        }
-        // Neckline — extend only within the pattern's time range
-        if (cp.neckline && cp.lines.length > 0) {
-          const firstPt = cp.lines[0].points[0];
-          const lastPt = cp.lines[cp.lines.length - 1].points[cp.lines[cp.lines.length - 1].points.length - 1];
-          lines.push({
-            points: [
-              { time: firstPt.time, value: cp.neckline },
-              { time: lastPt.time, value: cp.neckline },
-            ],
-            color: "#ffd740",
-            lineWidth: 1,
-            lineStyle: 2 as any,
-          });
-        }
       }
     }
 
     return lines;
-  }, [analysis, projection, showStructure, marketStructure, chartPatternsDetected, patternOverlayActive, patternOverlay, candles]);
+  }, [projection, showStructure, marketStructure, drawnPatterns, selectedZoneId]);
 
   // Markers: trades (entry + exit) y signals
   const markers: Marker[] = useMemo(() => {
@@ -509,44 +473,16 @@ export default function ChartsPage() {
       }
     }
 
-    // Análisis actual — solo marcador de acción, sin listar cada patrón
-    if (analysis && candles.length > 0) {
+    // Análisis actual: marcador solo si hay algo para mirar. "Sin señal" no ensucia el gráfico.
+    if (analysis && analysis.verdict !== "SIN_SEÑAL" && analysis.symbol === symbol && analysis.timeframe === timeframe && candles.length > 0) {
       const lastCandle = candles[candles.length - 1];
-      const actionColors: Record<string, string> = { BUY: "#10b981", SELL: "#ef4444", WATCH: "#f59e0b", WAIT: "#71717a" };
-      const actionShapes: Record<string, "arrowUp" | "arrowDown" | "circle" | "square"> = {
-        BUY: "arrowUp", SELL: "arrowDown", WATCH: "circle", WAIT: "square",
-      };
       m.push({
         time: lastCandle.time,
-        position: analysis.action === "SELL" ? "aboveBar" : "belowBar",
-        color: actionColors[analysis.action] || "#71717a",
-        shape: actionShapes[analysis.action] || "square",
-        text: `${analysis.action} ${analysis.biasStrength}%`,
+        position: analysis.side === "short" ? "aboveBar" : "belowBar",
+        color: analysis.verdict === "SEÑAL" ? (analysis.side === "long" ? "#10b981" : "#ef4444") : "#f59e0b",
+        shape: analysis.verdict === "SEÑAL" ? (analysis.side === "long" ? "arrowUp" : "arrowDown") : "circle",
+        text: analysis.headline,
       });
-    }
-
-    // Análisis guardados — marcar sobre el gráfico en sus timestamps
-    for (const sa of savedAnalyses) {
-      if (sa.symbol !== symbol) continue;
-      // Buscar la vela más cercana al timestamp del análisis
-      const aTime = new Date(sa.timestamp).getTime();
-      let closestCandle = candles[candles.length - 1];
-      let closestDist = Infinity;
-      for (const c of candles) {
-        const cTime = typeof c.time === "string" ? new Date(c.time).getTime() : c.time * 1000;
-        const dist = Math.abs(cTime - aTime);
-        if (dist < closestDist) { closestDist = dist; closestCandle = c; }
-      }
-      if (closestCandle && closestDist < 86400000) { // dentro de 24h
-        const actionColors: Record<string, string> = { BUY: "#10b981", SELL: "#ef4444", WATCH: "#f59e0b", WAIT: "#52525b" };
-        m.push({
-          time: closestCandle.time,
-          position: "inBar",
-          color: actionColors[sa.action] || "#52525b",
-          shape: "square",
-          text: `${sa.action} ${new Date(sa.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
-        });
-      }
     }
 
     // Candlestick pattern markers — compactos, solo nombre corto
@@ -598,70 +534,18 @@ export default function ChartsPage() {
       return ta - tb;
     });
     return m;
-  }, [trades, signals, scalperTrades, showTrades, showSignals, showRejections, rejectionCandles, analysis, savedAnalyses, symbol, candles, showCandlePatterns, candlePatterns, showStructure, marketStructure, patternOverlayActive, patternOverlay]);
+  }, [trades, signals, scalperTrades, showTrades, showSignals, showRejections, rejectionCandles, analysis, symbol, candles, showCandlePatterns, candlePatterns, showStructure, marketStructure]);
 
-  // Pattern zones for the top bar of the chart
+  // Zonas de patrón en la barra superior del gráfico. Color por evidencia, no por tipo de patrón.
   const patternZones: PatternZone[] = useMemo(() => {
     const zones: PatternZone[] = [];
-
-    // Colors per pattern type
-    const zoneColors: Record<string, string> = {
-      "Double Top": "#ef4444",
-      "Double Bottom": "#10b981",
-      "Triple Top": "#ef4444",
-      "Triple Bottom": "#10b981",
-      "Head & Shoulders": "#f97316",
-      "Inverse Head & Shoulders": "#06b6d4",
-      "Bull Flag": "#22c55e",
-      "Bear Flag": "#ef4444",
-      "Pennant": "#a855f7",
-      "Rising Wedge": "#f59e0b",
-      "Falling Wedge": "#14b8a6",
-      "Descending Channel": "#ec4899",
-      "Ascending Channel": "#8b5cf6",
-      "Rectangle": "#6366f1",
-      "Rounding Bottom": "#2dd4bf",
-      "Diamond": "#f472b6",
-      "ABCD": "#fbbf24",
-      "Gartley": "#38bdf8",
-      "Butterfly": "#c084fc",
-    };
-
-    // From pattern overlay (Patrones button)
-    if (patternOverlayActive) {
-      for (const cp of patternOverlay) {
-        if (cp.lines.length === 0) continue;
-        // Get time range from the pattern's lines
-        const allTimes = cp.lines.flatMap((l) => l.points.map((p) => p.time));
-        if (allTimes.length < 2) continue;
-        const fromTime = allTimes[0];
-        const toTime = allTimes[allTimes.length - 1];
-        zones.push({
-          id: `po-${cp.nameEn}-${fromTime}`,
-          name: cp.name,
-          color: zoneColors[cp.nameEn] ?? (cp.bias === "bullish" ? "#10b981" : "#ef4444"),
-          fromTime,
-          toTime,
-        });
-      }
-    }
-
-    // From analysis chart patterns (solo si el overlay no esta activo: ambos detectan lo mismo)
-    for (const cp of patternOverlayActive ? [] : chartPatternsDetected) {
-      if (cp.lines.length === 0) continue;
-      const allTimes = cp.lines.flatMap((l) => l.points.map((p) => p.time));
+    for (const d of drawnPatterns) {
+      const allTimes = d.p.lines.flatMap((l) => l.points.map((pt) => pt.time));
       if (allTimes.length < 2) continue;
-      zones.push({
-        id: `an-${cp.nameEn}-${allTimes[0]}`,
-        name: cp.name,
-        color: zoneColors[cp.nameEn] ?? (cp.bias === "bullish" ? "#10b981" : "#ef4444"),
-        fromTime: allTimes[0],
-        toTime: allTimes[allTimes.length - 1],
-      });
+      zones.push({ id: d.id, name: d.p.name, color: STATUS_COLOR[d.status], fromTime: allTimes[0], toTime: allTimes[allTimes.length - 1] });
     }
-
     return zones;
-  }, [patternOverlayActive, patternOverlay, chartPatternsDetected]);
+  }, [drawnPatterns]);
 
   // Horizontal lines: posiciones + soportes/resistencias + FVGs + Volume Profile POC
   const horizontalLines: HorizontalLine[] = useMemo(() => {
@@ -714,23 +598,16 @@ export default function ChartsPage() {
       }
     }
 
-    // Líneas del análisis: solo trigger price (sin EMA200 duplicada ni S/R duplicados)
-    if (analysis) {
-      for (const p of analysis.patterns) {
-        if (!p.confirmed && p.confirmationRule) {
-          const priceMatch = p.confirmationRule.match(/(\d+[.,]?\d*)/);
-          if (priceMatch) {
-            const triggerPrice = parseFloat(priceMatch[1].replace(",", ""));
-            if (triggerPrice > 0 && Math.abs(triggerPrice - analysis.price) / analysis.price < 0.1) {
-              lines.push({ price: triggerPrice, color: "#f59e0b", title: `⚡ trigger`, lineStyle: 1 });
-            }
-          }
-        }
-      }
+    // Niveles del patrón seleccionado: entrada, stop y objetivo (solo uno a la vez, para no saturar)
+    const sel = drawnPatterns.find((d) => d.id === selectedZoneId);
+    if (sel) {
+      if (sel.p.entry != null) lines.push({ price: sel.p.entry, color: "#e4e4e7", title: "entrada", lineStyle: 2 });
+      if (sel.p.stop != null) lines.push({ price: sel.p.stop, color: "#ef4444", title: "stop", lineStyle: 2 });
+      if (sel.p.target != null) lines.push({ price: sel.p.target, color: "#10b981", title: "objetivo", lineStyle: 2 });
     }
 
     return lines;
-  }, [positions, showPositionLevels, priceLevels, fvgZones, volProfile, showVolProfile, analysis, showStructure, marketStructure]);
+  }, [positions, showPositionLevels, priceLevels, fvgZones, volProfile, showVolProfile, drawnPatterns, selectedZoneId]);
 
   if (loading) return null;
 
@@ -792,17 +669,15 @@ export default function ChartsPage() {
 
           <button onClick={() => {
               if (candles.length < 20) return;
-              const result = analyzeMarket(candles, symbol, timeframe);
-              setAnalysis(result);
+              // Solo velas cerradas, como en la medición (la última de Binance todavía se está formando).
+              setAnalysis(analyzeMarket(closedCandles(candles, timeframe), symbol, timeframe));
               setAnalysisOpen(true);
-              // Prender overlays
+              setSelectedZoneId(null);
+              // Un análisis limpio: solo soporte y resistencia más cercanos. El resto queda en los toggles.
               setShowSR(true);
-              setShowFVG(true);
-              setShowRejections(true);
-              setShowCandlePatterns(true);
-              setShowStructure(true);
             }}
             disabled={candles.length < 20}
+            title="Qué se ve ahora en el gráfico y qué rindió cada cosa cuando se midió"
             className="flex items-center gap-1.5 border border-violet-700 bg-violet-950/30 px-3 py-1 text-[10px] uppercase tracking-wider text-violet-300 hover:bg-violet-950/50 hover:border-violet-500 transition-colors disabled:opacity-30">
             <Search className="w-3 h-3" /> Analizar
           </button>
@@ -812,8 +687,6 @@ export default function ChartsPage() {
               if (patternOverlayActive) {
                 setPatternOverlay([]);
                 setPatternOverlayActive(false);
-                setShowCandlePatterns(false);
-                setShowStructure(false);
                 setSelectedZoneId(null);
               } else {
                 // Detectar patrones solo en las velas VISIBLES en pantalla
@@ -822,14 +695,15 @@ export default function ChartsPage() {
                 if (range && range.to - range.from >= 15) {
                   visibleCandles = candles.slice(range.from, range.to + 1);
                 }
-                const cp = detectChartPatterns(visibleCandles);
-                setPatternOverlay(cp);
+                visibleCandles = closedCandles(visibleCandles, timeframe);
+                setPatternOverlay(detectChartPatterns(visibleCandles));
+                setPatternOverlayWindow(visibleCandles);
                 setPatternOverlayActive(true);
-                setShowCandlePatterns(true);
-                setShowStructure(true);
+                setIncludeOld(false);
               }
             }}
             disabled={candles.length < 20}
+            title="Dibuja los patrones chartistas vigentes, cada uno con su estadística medida"
             className={`flex items-center gap-1.5 border px-3 py-1 text-[10px] uppercase tracking-wider transition-colors disabled:opacity-30 ${
               patternOverlayActive
                 ? "border-cyan-500 text-cyan-300 bg-cyan-950/40"
@@ -901,335 +775,31 @@ export default function ChartsPage() {
             )}
           </div>
 
-          {/* Drawer de análisis (lateral derecho) — diseño visual compacto */}
+          {/* Panel de análisis (lateral derecho) */}
           {analysis && analysisOpen && (
-            <div className="w-[300px] flex-shrink-0 border border-l-0 border-violet-800/50 bg-zinc-950 overflow-y-auto max-h-[556px] hidden lg:block">
-              {/* Header: acción + bias + controles */}
-              <div className="px-3 py-2 border-b border-violet-900/30 flex items-center justify-between bg-violet-950/20 sticky top-0 z-10 backdrop-blur">
-                <div className="flex items-center gap-2">
-                  <span className={`text-base font-bold tracking-tight ${
-                    analysis.action === "BUY" ? "text-emerald-400" :
-                    analysis.action === "SELL" ? "text-red-400" :
-                    analysis.action === "WATCH" ? "text-amber-400" : "text-zinc-500"
-                  }`}>{analysis.action}</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 ${
-                    analysis.bias === "bullish" ? "bg-emerald-950 text-emerald-400" :
-                    analysis.bias === "bearish" ? "bg-red-950 text-red-400" : "bg-zinc-900 text-zinc-500"
-                  }`}>{analysis.bias === "bullish" ? "▲" : analysis.bias === "bearish" ? "▼" : "—"} {analysis.biasStrength}%</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button onClick={() => setSavedAnalyses((prev) => [analysis, ...prev].slice(0, 20))}
-                    className="p-1 text-zinc-600 hover:text-violet-300" title="Guardar">
-                    <Save className="w-3.5 h-3.5" />
-                  </button>
-                  <button onClick={() => setAnalysisOpen(false)}
-                    className="text-zinc-600 hover:text-zinc-300 text-lg leading-none">×</button>
-                </div>
-              </div>
-
-              {/* Contextual Score — 6 barras dimensionales */}
-              <div className="px-3 py-2 border-b border-zinc-800 space-y-1">
-                {/* Score total + label */}
-                <div className="flex items-center justify-between mb-1">
-                  <div className="flex items-center gap-2">
-                    <span className={`text-[9px] uppercase tracking-wider px-2 py-0.5 font-medium ${
-                      analysis.marketPhase === "advance" ? "bg-emerald-950 text-emerald-300" :
-                      analysis.marketPhase === "decline" ? "bg-red-950 text-red-300" :
-                      analysis.marketPhase === "distribution" ? "bg-amber-950 text-amber-300" :
-                      "bg-sky-950 text-sky-300"
-                    }`}>{analysis.marketPhase === "advance" ? "▲" :
-                      analysis.marketPhase === "decline" ? "▼" :
-                      analysis.marketPhase === "distribution" ? "◆" : "◇"} {analysis.marketPhase}</span>
-                  </div>
-                  <span className={`text-[10px] font-medium ${
-                    analysis.contextScore.total >= 75 ? "text-emerald-400" :
-                    analysis.contextScore.total >= 60 ? "text-amber-400" :
-                    analysis.contextScore.total >= 40 ? "text-zinc-400" : "text-zinc-600"
-                  }`}>{analysis.contextScore.label}</span>
-                </div>
-
-                {/* 6 mini-barras */}
-                {([
-                  ["PAT", analysis.contextScore.pattern],
-                  ["FASE", analysis.contextScore.phase],
-                  ["MTF", analysis.contextScore.mtf],
-                  ["VOL", analysis.contextScore.volume],
-                  ["ESTR", analysis.contextScore.structure],
-                  ["MOM", analysis.contextScore.momentum],
-                ] as [string, number][]).map(([label, val]) => (
-                  <div key={label} className="flex items-center gap-1.5">
-                    <span className="text-[8px] uppercase tracking-wider text-zinc-600 w-7">{label}</span>
-                    <div className="flex-1 h-1.5 bg-zinc-900 overflow-hidden">
-                      <div className={`h-full ${val >= 70 ? "bg-emerald-500" : val >= 50 ? "bg-amber-500" : val >= 30 ? "bg-orange-500" : "bg-red-500"}`}
-                        style={{ width: `${val}%` }} />
-                    </div>
-                    <span className="text-[8px] tabular-nums text-zinc-500 w-5 text-right">{val}</span>
-                  </div>
-                ))}
-
-                {/* Reasons */}
-                {analysis.contextScore.reasons.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-1">
-                    {analysis.contextScore.reasons.map((r, i) => (
-                      <span key={i} className="text-[8px] text-zinc-500 bg-zinc-900 px-1.5 py-0.5">{r}</span>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Forecast — conciso */}
-              <div className="px-3 py-2 border-b border-zinc-800">
-                <div className={`text-[11px] leading-relaxed ${
-                  analysis.action === "BUY" ? "text-emerald-300" :
-                  analysis.action === "SELL" ? "text-red-300" :
-                  analysis.action === "WATCH" ? "text-amber-200" : "text-zinc-500"
-                }`}>{analysis.forecast}</div>
-              </div>
-
-              {/* Proyección — qué significan las líneas punteadas a la derecha del gráfico */}
-              {projection && (() => {
-                const fmt = (v: number) => v.toLocaleString("en", { maximumSignificantDigits: 5 });
-                const pct = (v: number) => `${v >= analysis.price ? "+" : ""}${((v / analysis.price - 1) * 100).toFixed(1)}%`;
-                const dirLabel = projection.direction === "up" ? "▲ alcista" : projection.direction === "down" ? "▼ bajista" : "— lateral";
-                const dirColor = projection.direction === "up" ? "text-emerald-400" : projection.direction === "down" ? "text-red-400" : "text-zinc-400";
-                const volUp = Math.round(projection.volumeUpShare * 100);
-                const volAgrees = (projection.direction === "up" && volUp >= 55) || (projection.direction === "down" && volUp <= 45);
-                const volAgainst = (projection.direction === "up" && volUp <= 45) || (projection.direction === "down" && volUp >= 55);
-                return (
-                  <div className="px-3 py-2 border-b border-zinc-800 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[9px] uppercase tracking-wider text-zinc-500">Proyección · próximas {projection.horizon} velas</span>
-                      <span className={`text-[10px] font-medium ${dirColor}`}>{dirLabel} · tendencia {projection.strength}</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-[10px] tabular-nums">
-                      <div><div className="text-zinc-600">Piso del rango</div><div className="text-zinc-300">${fmt(projection.endLower)} <span className="text-zinc-600">{pct(projection.endLower)}</span></div></div>
-                      <div><div className="text-zinc-600">Si la tendencia sigue</div><div className={dirColor}>${fmt(projection.endCentral)} <span className="text-zinc-600">{pct(projection.endCentral)}</span></div></div>
-                      <div><div className="text-zinc-600">Techo del rango</div><div className="text-zinc-300">${fmt(projection.endUpper)} <span className="text-zinc-600">{pct(projection.endUpper)}</span></div></div>
-                    </div>
-                    <div className="text-[10px] text-zinc-500 leading-snug">
-                      Línea de rayas: continuación de la tendencia de las últimas {projection.lookback} velas (pesan más las de mayor volumen).
-                      Líneas de puntos: rango donde el precio termina unas 2 de cada 3 veces según la volatilidad reciente.
-                      {" "}Volumen: {volUp}% en velas alcistas{volAgrees ? ", acompaña la tendencia." : volAgainst ? ", va en contra de la tendencia." : ", sin sesgo claro."}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Indicadores como barras visuales */}
-              <div className="px-3 py-2 space-y-1.5">
-                {/* RSI gauge */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[9px] uppercase tracking-wider text-zinc-600 w-8">RSI</span>
-                  <div className="flex-1 h-2 bg-zinc-900 relative overflow-hidden">
-                    <div className="absolute inset-y-0 left-0 bg-gradient-to-r from-emerald-600 via-zinc-600 to-red-600 w-full opacity-30" />
-                    <div className="absolute top-0 bottom-0 w-1 bg-white" style={{ left: `${Math.min(100, analysis.rsi)}%` }} />
-                    {/* Zonas extremas */}
-                    <div className="absolute inset-y-0 left-0 w-[30%] border-r border-emerald-500/30" />
-                    <div className="absolute inset-y-0 right-0 w-[30%] border-l border-red-500/30" />
-                  </div>
-                  <span className={`text-[11px] tabular-nums font-medium w-8 text-right ${
-                    analysis.rsi < 30 ? "text-emerald-400" : analysis.rsi > 70 ? "text-red-400" : "text-zinc-400"
-                  }`}>{analysis.rsi.toFixed(0)}</span>
-                </div>
-
-                {/* Volume bar */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[9px] uppercase tracking-wider text-zinc-600 w-8">VOL</span>
-                  <div className="flex-1 h-2 bg-zinc-900 overflow-hidden">
-                    <div className={`h-full transition-all ${
-                      analysis.volumeRatio > 1.5 ? "bg-emerald-500" : analysis.volumeRatio < 0.5 ? "bg-red-500" : "bg-zinc-600"
-                    }`} style={{ width: `${Math.min(100, analysis.volumeRatio * 40)}%` }} />
-                  </div>
-                  <span className={`text-[11px] tabular-nums font-medium w-8 text-right ${
-                    analysis.volumeRatio > 1.5 ? "text-emerald-400" : analysis.volumeRatio < 0.5 ? "text-red-400" : "text-zinc-400"
-                  }`}>{analysis.volumeRatio.toFixed(1)}×</span>
-                </div>
-
-                {/* ATR bar */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[9px] uppercase tracking-wider text-zinc-600 w-8">ATR</span>
-                  <div className="flex-1 h-2 bg-zinc-900 overflow-hidden">
-                    <div className="h-full bg-violet-600/60" style={{ width: `${Math.min(100, analysis.atrPct * 20)}%` }} />
-                  </div>
-                  <span className="text-[11px] tabular-nums font-medium w-8 text-right text-zinc-400">{analysis.atrPct.toFixed(2)}%</span>
-                </div>
-
-                {/* Trend: EMAs como semáforo */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[9px] uppercase tracking-wider text-zinc-600 w-8">EMA</span>
-                  <div className="flex gap-1 flex-1">
-                    {/* 9>21 */}
-                    <div className={`h-2 flex-1 ${analysis.ema9 > analysis.ema21 ? "bg-emerald-500" : "bg-red-500"}`} title={`9/21 ${analysis.ema9 > analysis.ema21 ? "↑" : "↓"}`} />
-                    {/* Price vs EMA200 */}
-                    <div className={`h-2 flex-1 ${analysis.price > analysis.ema200 ? "bg-emerald-500" : "bg-red-500"}`} title={`vs EMA200 ${analysis.price > analysis.ema200 ? "↑" : "↓"}`} />
-                  </div>
-                  <span className={`text-[11px] font-medium w-8 text-right ${
-                    analysis.ema9 > analysis.ema21 && analysis.price > analysis.ema200 ? "text-emerald-400" :
-                    analysis.ema9 < analysis.ema21 && analysis.price < analysis.ema200 ? "text-red-400" : "text-amber-400"
-                  }`}>{analysis.ema9 > analysis.ema21 ? "↑" : "↓"}</span>
-                </div>
-              </div>
-
-              {/* Patrones como chips compactos */}
-              {analysis.patterns.length > 0 && (
-                <div className="px-3 py-2 border-t border-zinc-900">
-                  <div className="flex flex-wrap gap-1">
-                    {analysis.patterns.map((p, i) => (
-                      <span key={i} className={`inline-flex items-center gap-1 text-[10px] px-2 py-1 ${
-                        p.confirmed
-                          ? p.bias === "bullish" ? "bg-emerald-950/40 text-emerald-300 border border-emerald-800/50"
-                          : p.bias === "bearish" ? "bg-red-950/40 text-red-300 border border-red-800/50"
-                          : "bg-zinc-900 text-zinc-400 border border-zinc-800"
-                          : "bg-zinc-900/50 text-zinc-500 border border-zinc-800/50 border-dashed"
-                      }`} title={p.description}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${p.confirmed ? "bg-current" : "bg-zinc-600"}`} />
-                        {p.name}
-                        <span className="text-[8px] opacity-60">{p.strength}%</span>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Chart patterns (Flag, H&S, etc.) con niveles */}
-              {chartPatternsDetected.length > 0 && (
-                <div className="px-3 py-2 border-t border-indigo-900/30">
-                  {chartPatternsDetected.slice(0, 2).map((cp, i) => (
-                    <div key={i} className={`mb-1.5 last:mb-0 border px-2 py-1.5 ${
-                      cp.bias === "bullish" ? "border-emerald-900/50 bg-emerald-950/10" : "border-red-900/50 bg-red-950/10"
-                    }`}>
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-[11px] font-medium text-zinc-200">{cp.name}</span>
-                        <span className={`text-[9px] px-1.5 py-0.5 ${
-                          cp.status === "confirmed" ? "bg-lime-900/40 text-lime-300" :
-                          cp.status === "projected" ? "bg-violet-900/40 text-violet-300" :
-                          "bg-zinc-800 text-zinc-500"
-                        }`}>{cp.status === "confirmed" ? "✓" : "○"} {cp.confidence}%</span>
-                      </div>
-                      {/* Niveles inline */}
-                      <div className="flex gap-3 text-[10px] tabular-nums">
-                        {cp.entry != null && <span className="text-zinc-400">Entry <span className="text-zinc-200">${cp.entry.toFixed(0)}</span></span>}
-                        {cp.stop != null && <span className="text-zinc-400">Stop <span className="text-red-400">${cp.stop.toFixed(0)}</span></span>}
-                        {cp.target != null && <span className="text-zinc-400">Target <span className="text-emerald-400">${cp.target.toFixed(0)}</span></span>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Trigger — automático */}
-              {analysis.triggerCondition && (
-                <div className="px-3 py-1.5 border-t border-amber-900/30 bg-amber-950/5 flex items-center gap-2">
-                  <Eye className="w-3 h-3 text-amber-400 flex-shrink-0" />
-                  <span className="text-[10px] text-amber-200/80 flex-1">{analysis.triggerCondition}</span>
-                  <span className="text-[8px] uppercase tracking-wider text-zinc-600 flex-shrink-0">auto</span>
-                </div>
-              )}
-
-              {/* Footer */}
-              <div className="px-3 py-1.5 border-t border-zinc-900 flex items-center justify-between text-[9px] text-zinc-600 tabular-nums">
-                <span>{analysis.reading}</span>
-                <span>{new Date(analysis.timestamp).toLocaleTimeString()}</span>
-              </div>
+            <div className="w-[320px] flex-shrink-0 border border-l-0 border-zinc-800 bg-zinc-950 overflow-y-auto max-h-[556px] hidden lg:block">
+              <AnalysisPanel analysis={analysis} live={liveStats} selectedId={selectedFindingId}
+                onSelectFinding={(f) => setSelectedZoneId(selectedFindingId === f.id ? null : patternId(f.pattern!))}
+                onSave={() => setSavedAnalyses((prev) => [analysis, ...prev].slice(0, 20))}
+                onClose={() => setAnalysisOpen(false)} />
             </div>
           )}
         </div>
 
-        {/* Pattern overlay summary */}
-        {patternOverlayActive && patternOverlay.length > 0 && (
-          <div className="border border-cyan-800/50 bg-cyan-950/10 p-3">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] uppercase tracking-wider text-cyan-400">
-                Patrones detectados · {patternOverlay.length}
-              </span>
-              <button onClick={() => { setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null); }}
-                className="text-[9px] text-zinc-600 hover:text-zinc-300 uppercase">limpiar</button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {patternOverlay.map((cp, i) => {
-                // Mismo id que la zona del gráfico → la tarjeta y la zona se resaltan juntas
-                const times = cp.lines.flatMap((l) => l.points.map((pt) => pt.time));
-                const zoneId = times.length >= 2 ? `po-${cp.nameEn}-${times[0]}` : null;
-                const isSelected = zoneId != null && selectedZoneId === zoneId;
-                const isOther = selectedZoneId != null && !isSelected;
-                return (
-                <div key={i}
-                  onClick={zoneId ? () => setSelectedZoneId(isSelected ? null : zoneId) : undefined}
-                  title={zoneId ? "Click para resaltar este patrón en el gráfico" : undefined}
-                  className={`border px-3 py-2 transition-opacity ${zoneId ? "cursor-pointer" : ""} ${
-                  isSelected ? "ring-1 ring-cyan-400 " : ""}${isOther ? "opacity-40 " : ""}${
-                  cp.bias === "bullish" ? "border-emerald-900/50 bg-emerald-950/10" : "border-red-900/50 bg-red-950/10"
-                }`}>
-                  <div className="flex items-center justify-between mb-1">
-                    <div className="flex items-center gap-2">
-                      <span className={`text-[12px] font-medium ${cp.bias === "bullish" ? "text-emerald-300" : "text-red-300"}`}>
-                        {cp.bias === "bullish" ? "▲" : "▼"} {cp.name}
-                      </span>
-                    </div>
-                    <span className={`text-[9px] px-1.5 py-0.5 ${
-                      cp.status === "confirmed" ? "bg-lime-900/50 text-lime-300" :
-                      "bg-zinc-800 text-zinc-500"
-                    }`}>{cp.status === "confirmed" ? "✓ Confirmado" : "En formación"} · {cp.confidence}%</span>
-                  </div>
-                  <div className="text-[10px] text-zinc-400 mb-1.5">{cp.description}</div>
-                  <div className="flex gap-4 text-[10px] tabular-nums">
-                    {cp.entry != null && (
-                      <span className="text-zinc-500">Entry <span className="text-white">${cp.entry.toFixed(2)}</span></span>
-                    )}
-                    {cp.stop != null && (
-                      <span className="text-zinc-500">Stop <span className="text-red-400">${cp.stop.toFixed(2)}</span></span>
-                    )}
-                    {cp.target != null && (
-                      <span className="text-zinc-500">Target <span className="text-emerald-400">${cp.target.toFixed(2)}</span></span>
-                    )}
-                  </div>
-                </div>
-                );
-              })}
-            </div>
-            {patternOverlay.length === 0 && (
-              <div className="text-[11px] text-zinc-600 text-center py-2">
-                No se detectaron patrones chartistas en las últimas {candles.length} velas.
-              </div>
-            )}
-          </div>
+        {/* Tarjetas del botón Patrones */}
+        {patternOverlayActive && (
+          <PatternCards patterns={drawnPatterns} selectedId={selectedZoneId} onSelect={setSelectedZoneId}
+            live={liveStats} inScope={inMeasuredScope(symbol, timeframe)} hiddenOld={hiddenOldCount} includeOld={includeOld}
+            onToggleOld={() => setIncludeOld((v) => !v)}
+            onClear={() => { setPatternOverlay([]); setPatternOverlayActive(false); setSelectedZoneId(null); }} />
         )}
 
-        {patternOverlayActive && patternOverlay.length === 0 && (
-          <div className="border border-zinc-800 bg-zinc-950 p-4 text-center text-[11px] text-zinc-500">
-            No se detectaron patrones chartistas (doble techo/piso, H&S, banderas, cuñas, rectángulo) en las últimas {candles.length} velas.
-          </div>
-        )}
-
-        {/* Panel mobile: compacto visual */}
+        {/* Panel mobile: mismo contenido que el lateral */}
         {analysis && analysisOpen && (
-          <div className="lg:hidden border border-violet-800/50 bg-zinc-950 overflow-hidden">
-            <div className="px-3 py-2 flex items-center justify-between bg-violet-950/20">
-              <div className="flex items-center gap-2">
-                <span className={`text-sm font-bold ${
-                  analysis.action === "BUY" ? "text-emerald-400" : analysis.action === "SELL" ? "text-red-400" :
-                  analysis.action === "WATCH" ? "text-amber-400" : "text-zinc-500"
-                }`}>{analysis.action}</span>
-                <span className={`text-[10px] px-1.5 py-0.5 ${
-                  analysis.bias === "bullish" ? "bg-emerald-950 text-emerald-400" :
-                  analysis.bias === "bearish" ? "bg-red-950 text-red-400" : "bg-zinc-900 text-zinc-500"
-                }`}>{analysis.biasStrength}%</span>
-                <span className={`text-[10px] tabular-nums ${analysis.rsi < 30 ? "text-emerald-400" : analysis.rsi > 70 ? "text-red-400" : "text-zinc-500"}`}>RSI {analysis.rsi.toFixed(0)}</span>
-                <span className={`text-[10px] tabular-nums ${analysis.volumeRatio > 1.5 ? "text-emerald-400" : "text-zinc-500"}`}>Vol {analysis.volumeRatio.toFixed(1)}×</span>
-              </div>
-              <button onClick={() => setAnalysisOpen(false)} className="text-zinc-600 text-lg leading-none">×</button>
-            </div>
-            {analysis.patterns.length > 0 && (
-              <div className="px-3 py-1.5 flex flex-wrap gap-1 border-t border-zinc-900">
-                {analysis.patterns.map((p, i) => (
-                  <span key={i} className={`text-[9px] px-1.5 py-0.5 ${p.confirmed
-                    ? p.bias === "bullish" ? "bg-emerald-950/40 text-emerald-300" : "bg-red-950/40 text-red-300"
-                    : "bg-zinc-900 text-zinc-500 border border-dashed border-zinc-800"}`}>
-                    {p.name}
-                  </span>
-                ))}
-              </div>
-            )}
+          <div className="lg:hidden border border-zinc-800 bg-zinc-950 overflow-hidden">
+            <AnalysisPanel analysis={analysis} live={liveStats} selectedId={selectedFindingId}
+              onSelectFinding={(f) => setSelectedZoneId(selectedFindingId === f.id ? null : patternId(f.pattern!))}
+              onClose={() => setAnalysisOpen(false)} />
           </div>
         )}
 
@@ -1244,13 +814,10 @@ export default function ChartsPage() {
                 <div key={i} className="px-3 py-2 flex items-center justify-between text-[11px] hover:bg-zinc-900/50 cursor-pointer"
                   onClick={() => { setAnalysis(a); setAnalysisOpen(true); setSymbol(a.symbol); setTimeframe(a.timeframe); }}>
                   <div className="flex items-center gap-3">
-                    <span className={`font-medium ${
-                      a.action === "BUY" ? "text-emerald-400" : a.action === "SELL" ? "text-red-400" :
-                      a.action === "WATCH" ? "text-amber-400" : "text-zinc-400"
-                    }`}>{a.action}</span>
+                    <span className={`font-medium ${VERDICT_TEXT[a.verdict]}`}>{a.headline}</span>
                     <span className="text-zinc-300">{a.symbol}</span>
                     <span className="text-zinc-600">{a.timeframe}</span>
-                    <span className="text-zinc-500">{a.patterns.length} patrones</span>
+                    <span className="text-zinc-500">{a.findings.length} en el gráfico</span>
                   </div>
                   <span className="text-zinc-600 tabular-nums">{new Date(a.timestamp).toLocaleTimeString()}</span>
                 </div>

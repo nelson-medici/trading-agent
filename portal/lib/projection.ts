@@ -31,6 +31,11 @@ export interface Projection {
   endCentral: number;
   endUpper: number;
   endLower: number;
+  /** Banda sin tendencia: centrada en el último cierre (±σ·√velas). Es la que se dibuja cuando la dirección no tiene ventaja medida. */
+  flatUpper: { time: number; value: number }[];
+  flatLower: { time: number; value: number }[];
+  endFlatUpper: number;
+  endFlatLower: number;
 }
 
 function toSec(t: number | string): number {
@@ -84,6 +89,8 @@ export function computeProjection(
   const central = [{ time: t0, value: last.close }];
   const upper = [{ time: t0, value: last.close }];
   const lower = [{ time: t0, value: last.close }];
+  const flatUpper = [{ time: t0, value: last.close }];
+  const flatLower = [{ time: t0, value: last.close }];
   for (let h = 1; h <= horizon; h++) {
     const mid = last.close * Math.exp(effSlope * h);
     const band = sigma * Math.sqrt(h);
@@ -91,6 +98,8 @@ export function computeProjection(
     central.push({ time, value: mid });
     upper.push({ time, value: mid * Math.exp(band) });
     lower.push({ time, value: mid * Math.exp(-band) });
+    flatUpper.push({ time, value: last.close * Math.exp(band) });
+    flatLower.push({ time, value: last.close * Math.exp(-band) });
   }
 
   // "Plano" si el movimiento proyectado es menor que un cuarto del rango esperado
@@ -104,5 +113,6 @@ export function computeProjection(
     trendPctPerBar: (Math.exp(effSlope) - 1) * 100,
     r2, sigmaPctPerBar: sigma * 100, volumeUpShare, direction, strength,
     endCentral: central[horizon].value, endUpper: upper[horizon].value, endLower: lower[horizon].value,
+    flatUpper, flatLower, endFlatUpper: flatUpper[horizon].value, endFlatLower: flatLower[horizon].value,
   };
 }
