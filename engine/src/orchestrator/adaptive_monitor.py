@@ -24,6 +24,7 @@ Tabla en DB: `symbol_attention`
   Tracks el modo de atención actual de cada símbolo.
 """
 import structlog
+from src.patterns.alert_policy import should_alert
 from datetime import datetime, timezone
 
 log = structlog.get_logger()
@@ -296,14 +297,16 @@ async def run_adaptive_scan() -> None:
                                 "created_by": "adaptive_scan",
                             })
 
-                            await db.insert("alerts", {
-                                "level": "info",
-                                "category": "pattern",
-                                "title": f"[{timeframe}] {signal.pattern} · {symbol}",
-                                "message": signal.details,
-                                "metadata": {"symbol": symbol, "pattern": signal.pattern,
-                                             "href": f"/charts?symbol={symbol}"},
-                            })
+                            # Registrado arriba (sombra). Aviso solo con ventaja validada (alert_policy).
+                            if should_alert(signal.pattern, signal.bias):
+                                await db.insert("alerts", {
+                                    "level": "info",
+                                    "category": "pattern",
+                                    "title": f"[{timeframe}] {signal.pattern} · {symbol}",
+                                    "message": signal.details,
+                                    "metadata": {"symbol": symbol, "pattern": signal.pattern,
+                                                 "href": f"/charts?symbol={symbol}"},
+                                })
 
                             log.info("adaptive_signal", symbol=symbol, tf=timeframe,
                                      pattern=signal.pattern, confidence=signal.confidence)
