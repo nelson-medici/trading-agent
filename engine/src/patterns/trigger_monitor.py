@@ -20,6 +20,8 @@ import numpy as np
 import pandas as pd
 import structlog
 
+from src.patterns.alert_policy import should_alert
+
 log = structlog.get_logger()
 
 
@@ -181,13 +183,15 @@ async def _check_trigger(db, trigger: dict, now: datetime) -> None:
     await db.update("pattern_triggers",
         {"status": "triggered", "triggered_at": _utc_now_iso(), "trigger_detail": detail},
         {"id": trigger_id})
-    await db.insert("alerts", {
-        "level": "info",
-        "category": "pattern",
-        "title": f"[patrón] {trigger['pattern_name']} confirmado · {symbol}",
-        "message": detail,
-        "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
-    })
+    # El trigger queda registrado (medición en sombra). El aviso solo sale si el patrón tiene ventaja validada.
+    if should_alert(trigger.get("pattern_name"), trigger.get("bias")):
+        await db.insert("alerts", {
+            "level": "info",
+            "category": "pattern",
+            "title": f"[patrón] {trigger['pattern_name']} confirmado · {symbol}",
+            "message": detail,
+            "metadata": {"trigger_id": trigger_id, "symbol": symbol, "href": f"/charts?symbol={symbol}"},
+        })
     log.info("trigger_alert_only", symbol=symbol, pattern=trigger["pattern_name"],
              original_action=action, detail=detail)
     return  # NEVER auto-execute — scoring system handles execution

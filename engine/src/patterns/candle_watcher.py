@@ -28,6 +28,7 @@ Corre cada cierre de vela (sincronizado con timeframe):
 import structlog
 import numpy as np
 import pandas as pd
+from src.patterns.alert_policy import should_alert
 from datetime import datetime, timezone
 from dataclasses import dataclass, asdict
 
@@ -685,7 +686,8 @@ async def run_candle_watcher() -> None:
 
                     # Only create alert for very high-confidence signals (≥90)
                     # Lower signals are in the patterns table but don't clutter the bell
-                    if signal.confidence >= 90:
+                    # ...y solo si el patrón tiene ventaja validada (alert_policy): la "confianza" no está medida.
+                    if signal.confidence >= 90 and should_alert(signal.pattern, signal.bias):
                         emoji = "🟢" if signal.bias == "bullish" else "🔴"
                         await db.insert("alerts", {
                             "level": "info",
