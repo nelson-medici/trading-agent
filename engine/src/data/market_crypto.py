@@ -1,5 +1,6 @@
 """Ingesta de OHLCV desde Binance via CCXT."""
 import ccxt.async_support as ccxt
+import asyncio
 import time as _time
 from datetime import datetime
 import structlog
@@ -17,7 +18,12 @@ class CryptoMarketData:
         self._sync_failures = 0
         opts: dict = {
             "enableRateLimit": True,
+            "timeout": 20000,  # ms; ccxt default 10s was too tight through some ISPs
             "options": {
+                # Solo spot: por defecto ccxt también pide exchangeInfo de COIN-M (dapi) y USD-M
+                # en load_markets; si dapi se cuelga, ningún fetch_ohlcv spot funciona (2026-12-09).
+                # Los datos de perpetuos usan HTTP directo a fapi (binance_derivatives.py).
+                "fetchMarkets": {"types": ["spot"]},
                 "adjustForTimeDifference": True,
                 "recvWindow": 60000,  # 60s tolerance — generous to avoid timestamp rejections
             },
@@ -64,10 +70,7 @@ class CryptoMarketData:
         """`since` (opcional, ms epoch UTC): primera vela a pedir. Sin él, el comportamiento es el de siempre."""
         try:
             await self._ensure_time_sync()
-            if since is None:
-                ohlcv = await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
-            else:
-                ohlcv = await self.exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
+            ohlcv = await self._fetch_with_retry(symbol, timeframe, limit, since)
             return [
                 {
                     "symbol": symbol,
@@ -89,6 +92,20 @@ class CryptoMarketData:
             if "-2015" in error_str or "Invalid API-key" in error_str:
                 await self._alert_ip_change(error_str)
             return []
+
+    async def _fetch_with_retry(self, symbol, timeframe, limit, since, attempts: int = 3):
+        """Reintenta solo fallos transitorios de red (timeout / network) con backoff corto."""
+        for i in range(attempts):
+            try:
+                if since is None:
+                    return await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+                return await self.exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
+            except (ccxt.RequestTimeout, ccxt.NetworkError) as e:
+                if i == attempts - 1:
+                    raise
+                log.warning("fetch_ohlcv_retry", symbol=symbol, timeframe=timeframe,
+                            attempt=i + 1, kind=type(e).__name__)
+                await asyncio.sleep(0.5 * (i + 1))
 
     async def _alert_ip_change(self, error: str) -> None:
         """Send alert when Binance rejects API key (usually IP change)."""
