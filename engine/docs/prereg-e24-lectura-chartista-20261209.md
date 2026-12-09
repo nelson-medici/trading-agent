@@ -2,6 +2,10 @@
 
 Fecha de registro: 2026-12-09 (antes de medir). Autor: Claude (hilo de rediseño de Analizar y Patrones).
 
+Versión 2, mismo día, también antes de medir (E24 no se ejecutó ni se bajó ningún dato): el portal sumó la
+lectura de líneas de tendencia (toques, ruptura, retesteo, ruptura falsa). Se agregan el motivo 12 y las
+hipótesis H4 y H5, pasan a ser 16 pruebas y se actualizan los sha256. Nada más cambia.
+
 ## Por qué
 Nelson pidió que Analizar proyecte el comportamiento del gráfico como lo hace un analista técnico: giros,
 zonas, niveles, patrones, temporalidades mayores, y que se elija "el indicador más indicado" por evidencia.
@@ -12,8 +16,8 @@ tienen información y si la lectura completa anticipa algo.
 ## Código medido (fijado por contenido)
 `analyzeMarket(velas, símbolo, temporalidad, mayores)` sin cambios. sha256 de los archivos:
 
-    8cb7f6ab0a1ac8473f6fbe7923814a99eb17d3a8297fd5bf82d8b42225875a49  portal/lib/analyzer.ts
-    8f4f9ec59b487e71ed5affe0c0daf44a23361dbb6abd8cb0b76609469559c572  portal/lib/chartAnalysis.ts
+    fd9a511348fb3abbd8a94a43a633e1224ce1065294b44a65fb79ad297176903c  portal/lib/analyzer.ts
+    2f9a97d4d8aa91b6973844a9a2c574a709b1741ff53231b8633b460eade5d411  portal/lib/chartAnalysis.ts
     6516d8e0bf6612b16882a817e18c026329d93aa6937d5b131caf96d250d1bf1d  portal/lib/chartPatterns.ts
     cf49cb776e0740964364982f4fabdd2059ce055ac2615a2d80323d5b4aacfb5a  portal/lib/projection.ts
     15df7b5c037b640e9d453ee679601295ad28c280606c8489992ac65de5842e57  portal/lib/patterns.ts
@@ -35,11 +39,12 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
 - Todas las monedas y las dos temporalidades se juntan en una sola prueba por unidad. El desglose por moneda
   o temporalidad es solo descriptivo y no cambia ninguna decisión.
 
-## Hipótesis y unidades (13 pruebas)
-- H1, once motivos, una prueba cada uno: (1) tendencia de la temporalidad, (2) tendencia diaria, (3) tendencia
+## Hipótesis y unidades (16 pruebas)
+- H1, doce motivos, una prueba cada uno: (1) tendencia de la temporalidad, (2) tendencia diaria, (3) tendencia
   semanal, (4) tendencia mensual, (5) pendiente de las últimas 60 velas, (6) estructura de giros, (7) ruptura
   del último giro, (8) divergencia de RSI, (9) reparto de volumen, (10) posición contra el precio más
-  negociado, (11) empuje de patrones. El motivo se identifica por el prefijo de su texto en `outlook.reasons`.
+  negociado, (11) empuje de patrones, (12) líneas de tendencia (los motivos cuyo texto empieza con "Línea de"; si en una
+  evaluación hay dos con signos opuestos, esa evaluación no cuenta para esta unidad). El motivo se identifica por el prefijo de su texto en `outlook.reasons`.
   Predicción: el signo del motivo (los neutros no cuentan). Estadístico: IC de Spearman entre el signo y el
   retorno de referencia. Se informa además el EV neto de operar el signo (costo 0,25 %), sin usarlo para decidir.
 - H2, una prueba: lado de `outlook.lean` (neutral no opera). Estadístico: EV neto por operación con costo
@@ -50,6 +55,14 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
   el bajista) 1 ATR de 14 velas medido en la vela evaluada, o a las 20 velas de la entrada; si una vela toca
   los dos, cuenta la salida en contra. Estadístico: EV neto por operación con costo 0,25 %.
 
+- H4, una prueba: ¿la ruptura con retesteo anticipa mejor que la ruptura sola? Sobre las evaluaciones donde
+  `drawing.trendlines` tiene una línea en estado "ruptura" o "retesteo", el retorno de referencia se firma
+  según el sentido de la ruptura (soporte roto: hacia abajo; resistencia rota: hacia arriba). Estadístico:
+  media del retorno firmado de las de "retesteo" menos la de las de "ruptura". Mínimo 100 casos en cada grupo.
+- H5, una prueba: ¿más toques hacen más fuerte la línea? Sobre las evaluaciones con una línea "vigente", el
+  retorno de referencia se firma a favor de la línea (soporte: hacia arriba; resistencia: hacia abajo).
+  Estadístico: IC de Spearman entre la cantidad de toques (`touches.length`) y el retorno firmado.
+
 ## Períodos
 - Desarrollo: 2021-03-01 a 2024-06-30.
 - Holdout: 2024-07-01 a 2026-12-08. Es el mismo período que E23 dejó sellado y sin abrir. Se abre una sola
@@ -57,7 +70,7 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
 
 ## Criterio estadístico
 - p unilateral (estadístico ≤ 0) por bootstrap en bloques de un día, 2000 repeticiones.
-- Benjamini-Hochberg q = 0,05 sobre las 13 pruebas. Muestra mínima n ≥ 100 por unidad; con menos, la unidad
+- Benjamini-Hochberg q = 0,05 sobre las 16 pruebas. Muestra mínima n ≥ 100 por unidad; con menos, la unidad
   se informa como "insuficiente" y no pasa.
 - Línea de base: E23 (score contextual IC −0,017; dirección de la proyección sin ventaja) y azar.
 
@@ -65,6 +78,10 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
 - Un motivo "informa" si pasa BH en desarrollo con IC > 0 y en holdout tiene n ≥ 100, IC > 0 y p < 0,05.
 - H2 y H3 se aceptan si en desarrollo pasan BH con EV neto > 0 y PF > 1, y en holdout tienen n ≥ 100,
   EV neto > 0, PF > 1 y p < 0,05.
+- H4 y H5 se aceptan si en desarrollo pasan BH con estadístico > 0 y en holdout tienen la muestra mínima,
+  estadístico > 0 y p < 0,05. Si H4 pasa, el retesteo pesa más que la ruptura sola en la suma; si H5 pasa,
+  la línea pesa según sus toques. Si no pasan, la interfaz deja de sugerir que el retesteo o los toques
+  dan más fuerza y los muestra solo como descripción.
 - Consecuencia operativa, fijada de antemano: los motivos que no informan salen de la suma y se muestran
   como contexto; los que informan se ponderan por su IC medido en desarrollo; la interfaz pasa a mostrar la
   frecuencia medida de la lectura. Si nada pasa, la lectura queda como dibujo descriptivo, rotulada

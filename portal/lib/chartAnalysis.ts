@@ -16,6 +16,8 @@ export interface Swing {
   kind: "high" | "low";
   /** Letra del giro (A, B, C…), solo en los últimos. */
   label?: string;
+  /** Contra el giro anterior del mismo tipo: HH/LH en máximos, HL/LL en mínimos. */
+  struct?: "HH" | "LH" | "HL" | "LL";
 }
 
 export interface DrawBox {
@@ -35,7 +37,41 @@ export interface DrawBox {
 export interface DrawLine {
   id: string;
   points: Pt[];
-  tone: "zigzag" | "trend-up" | "trend-down" | "path-main" | "path-alt";
+  tone: "zigzag" | "line-support" | "line-resistance" | "path-main" | "path-alt";
+  dashed?: boolean;
+}
+
+/** Marca sobre el gráfico: círculo de un toque de la línea, o el punto de una ruptura o un retesteo. */
+export interface DrawMark {
+  id: string;
+  time: number;
+  price: number;
+  text: string;
+  tone: "soporte" | "resistencia";
+  kind: "touch" | "event";
+}
+
+/**
+ * vigente       = el precio nunca cerró del otro lado de la línea.
+ * ruptura       = cerró del otro lado y sigue ahí, sin haber vuelto a tocarla.
+ * retesteo      = después de la ruptura volvió a tocar la línea desde el otro lado y no la recuperó.
+ * ruptura falsa = cerró del otro lado pero volvió: hoy está otra vez del lado original.
+ */
+export type LineState = "vigente" | "ruptura" | "retesteo" | "ruptura falsa";
+
+export interface TrendlineRead {
+  /** soporte = une mínimos (el precio va por encima); resistencia = une máximos. */
+  role: "soporte" | "resistencia";
+  rising: boolean;
+  state: LineState;
+  /** Toques distintos de la línea antes de la ruptura, contando los dos giros que la definen. */
+  touches: Pt[];
+  valueNow: number;
+  points: Pt[];
+  breakPoint: Pt | null;
+  retestPoint: Pt | null;
+  /** Velas desde la ruptura (null si sigue vigente). */
+  barsSinceBreak: number | null;
 }
 
 export interface FibLevel { ratio: number; price: number }
@@ -51,6 +87,8 @@ export interface Drawing {
   poc: number | null;
   /** Movimiento mínimo (en %) que se tomó como giro. */
   swingPct: number;
+  trendlines: TrendlineRead[];
+  marks: DrawMark[];
 }
 
 export const toSec = (t: number | string): number => (typeof t === "number" ? t : Math.floor(new Date(t).getTime() / 1000));
@@ -122,6 +160,97 @@ export function zigzagPath(price: number, target: number, t0: number, step: numb
   return pts;
 }
 
+/** Una ruptura más vieja que esto ya no se dibuja: la línea dejó de importar. */
+export const BREAK_MAX_BARS = 40;
+
+/**
+ * Lee una línea de tendencia definida por dos giros: cuántas veces la tocó el precio y en qué estado está.
+ * Tolerancia: 0,3 veces el movimiento típico de una vela (ATR). Solo usa las velas dadas.
+ */
+export function readTrendline(candles: Candle[], a: Swing, b: Swing, role: "soporte" | "resistencia", atrAbs: number, horizon: number): TrendlineRead | null {
+  const n = candles.length;
+  if (b.idx <= a.idx || !(atrAbs > 0)) return null;
+  const sup = role === "soporte";
+  const slope = (b.price - a.price) / (b.idx - a.idx);
+  const at = (i: number) => b.price + slope * (i - b.idx);
+  const tol = 0.3 * atrAbs;
+  // side > 0: el cierre está del lado que respeta la línea; < 0: del otro lado, más allá de la tolerancia.
+  const beyond = (i: number) => (sup ? candles[i].close < at(i) - tol : candles[i].close > at(i) + tol);
+  const back = (i: number) => (sup ? candles[i].close > at(i) + tol : candles[i].close < at(i) - tol);
+  const reach = (i: number) => (sup ? candles[i].low <= at(i) + tol : candles[i].high >= at(i) - tol);
+
+  let brk = -1;
+  for (let i = b.idx + 1; i < n; i++) if (beyond(i)) { brk = i; break; }
+
+  // Toques: velas que llegan a la línea sin cerrar del otro lado, agrupadas si están a menos de 3 velas.
+  const touches: Pt[] = [];
+  let lastTouch = -10;
+  const lastForTouches = brk >= 0 ? brk - 1 : n - 1;
+  for (let i = a.idx; i <= lastForTouches; i++) {
+    if (!reach(i) || beyond(i)) continue;
+    if (i - lastTouch >= 3) touches.push({ time: toSec(candles[i].time), value: at(i) });
+    lastTouch = i;
+  }
+
+  let state: LineState = "vigente";
+  let retest = -1;
+  if (brk >= 0) {
+    if (back(n - 1) && n - 1 > brk) state = "ruptura falsa";
+    else {
+      // Retesteo: después de la ruptura, una vela vuelve a llegar a la línea desde el otro lado y cierra sin recuperarla.
+      for (let i = brk + 2; i < n; i++) {
+        const touchesBack = sup ? candles[i].high >= at(i) - tol : candles[i].low <= at(i) + tol;
+        if (touchesBack && !back(i)) { retest = i; break; }
+      }
+      state = retest >= 0 ? "retesteo" : "ruptura";
+    }
+  }
+  const endVal = at(n - 1 + horizon);
+  if (!(endVal > 0)) return null;
+  const tEnd = toSec(candles[n - 1].time) + Math.max(1, toSec(candles[n - 1].time) - toSec(candles[n - 2].time)) * horizon;
+  return {
+    role, rising: slope > 0, state, touches, valueNow: at(n - 1),
+    points: [{ time: a.time, value: a.price }, { time: b.time, value: b.price }, { time: tEnd, value: endVal }],
+    breakPoint: brk >= 0 ? { time: toSec(candles[brk].time), value: at(brk) } : null,
+    retestPoint: retest >= 0 ? { time: toSec(candles[retest].time), value: at(retest) } : null,
+    barsSinceBreak: brk >= 0 ? n - 1 - brk : null,
+  };
+}
+
+/**
+ * Las dos líneas del gráfico: la que une los dos últimos mínimos y la que une los dos últimos máximos.
+ * Se descartan las que quedaron lejos del precio (más de 6 ATR) y las rotas hace más de BREAK_MAX_BARS velas.
+ */
+export function readTrendlines(candles: Candle[], swings: Swing[], atrPct: number, horizon: number): TrendlineRead[] {
+  const n = candles.length;
+  if (n < 30) return [];
+  const price = candles[n - 1].close;
+  const atrAbs = (atrPct / 100) * price;
+  const out: TrendlineRead[] = [];
+  for (const role of ["soporte", "resistencia"] as const) {
+    const two = swings.filter((s) => s.kind === (role === "soporte" ? "low" : "high")).slice(-2);
+    if (two.length < 2) continue;
+    const tl = readTrendline(candles, two[0], two[1], role, atrAbs, horizon);
+    if (!tl) continue;
+    if (Math.abs(tl.valueNow - price) > 6 * atrAbs) continue;
+    if (tl.barsSinceBreak != null && tl.barsSinceBreak > BREAK_MAX_BARS) continue;
+    out.push(tl);
+  }
+  return out;
+}
+
+/** Qué dice cada línea sobre la dirección: respetarla no inclina; romperla o fallar la ruptura sí. */
+export function trendlineReasons(lines: TrendlineRead[]): { text: string; dir: 1 | -1 | 0 }[] {
+  return lines.map((tl) => {
+    const sup = tl.role === "soporte";
+    const name = `Línea de ${tl.role} (${tl.touches.length} toque${tl.touches.length === 1 ? "" : "s"})`;
+    if (tl.state === "vigente") return { text: `${name}: el precio la respeta`, dir: 0 as const };
+    if (tl.state === "ruptura falsa") return { text: `${name}: ruptura falsa, el precio volvió`, dir: (sup ? 1 : -1) as 1 | -1 };
+    const what = tl.state === "retesteo" ? "rota y retesteada" : "rota";
+    return { text: `${name}: ${what} hacia ${sup ? "abajo" : "arriba"}`, dir: (sup ? -1 : 1) as 1 | -1 };
+  });
+}
+
 export interface DrawingInput {
   candles: Candle[];
   price: number;
@@ -131,12 +260,14 @@ export interface DrawingInput {
   lean: "alcista" | "bajista" | "neutral";
   bull: { triggerPrice: number | null; target: number | null; note: string } | null;
   bear: { triggerPrice: number | null; target: number | null; note: string } | null;
+  /** Líneas ya leídas (si no se pasan, se calculan acá). */
+  trendlines?: TrendlineRead[];
 }
 
 export function buildDrawing(inp: DrawingInput): Drawing {
   const { candles, price, atrPct, levels, horizon, lean, bull, bear } = inp;
   const n = candles.length;
-  const empty: Drawing = { swings: [], lines: [], boxes: [], fib: null, breakout: null, poc: null, swingPct: 0 };
+  const empty: Drawing = { swings: [], lines: [], boxes: [], fib: null, breakout: null, poc: null, swingPct: 0, trendlines: [], marks: [] };
   if (n < 30 || !(price > 0)) return empty;
 
   const t0 = toSec(candles[n - 1].time);
@@ -146,7 +277,12 @@ export function buildDrawing(inp: DrawingInput): Drawing {
 
   // --- Giros con letras ---
   const { swings: all, pct } = analysisSwings(candles, atrPct);
-  const swings = all.slice(-6).map((s, i) => ({ ...s, label: String.fromCharCode(65 + i) }));
+  const structOf = (s: Swing): Swing["struct"] => {
+    const prev = all.filter((x) => x.kind === s.kind && x.idx < s.idx).pop();
+    if (!prev) return undefined;
+    return s.kind === "high" ? (s.price > prev.price ? "HH" : "LH") : (s.price > prev.price ? "HL" : "LL");
+  };
+  const swings = all.slice(-6).map((s, i) => ({ ...s, label: String.fromCharCode(65 + i), struct: structOf(s) }));
   const lines: DrawLine[] = [];
   if (swings.length >= 1) {
     const pts = swings.map((s) => ({ time: s.time, value: s.price }));
@@ -160,26 +296,15 @@ export function buildDrawing(inp: DrawingInput): Drawing {
     if (pts.length >= 2) lines.push({ id: "zigzag", tone: "zigzag", points: pts });
   }
 
-  // --- Líneas de tendencia: por los dos últimos mínimos y por los dos últimos máximos, extendidas al futuro ---
-  // Solo se dibuja la línea que el precio todavía respeta: la de mínimos si está por encima, la de máximos si está por debajo.
-  const ext = (a: Swing, b: Swing, asSupport: boolean): Pt[] => {
-    const slope = (b.price - a.price) / (b.idx - a.idx);
-    const nowVal = b.price + slope * (n - 1 - b.idx);
-    if (asSupport ? price < nowVal : price > nowVal) return [];
-    // Una línea lejos del precio no dice nada de las próximas velas y aplasta la escala.
-    if (Math.abs(nowVal - price) > 6 * atrAbs) return [];
-    const endVal = b.price + slope * (n - 1 - b.idx + horizon);
-    return endVal > 0 ? [{ time: a.time, value: a.price }, { time: b.time, value: b.price }, { time: tEnd, value: endVal }] : [];
-  };
-  const lows = all.filter((s) => s.kind === "low").slice(-2);
-  const highs = all.filter((s) => s.kind === "high").slice(-2);
-  if (lows.length === 2) {
-    const pts = ext(lows[0], lows[1], true);
-    if (pts.length) lines.push({ id: "trend-lows", tone: lows[1].price >= lows[0].price ? "trend-up" : "trend-down", points: pts });
-  }
-  if (highs.length === 2) {
-    const pts = ext(highs[0], highs[1], false);
-    if (pts.length) lines.push({ id: "trend-highs", tone: highs[1].price >= highs[0].price ? "trend-up" : "trend-down", points: pts });
+  // --- Líneas de tendencia con sus toques y su estado ---
+  const trendlines = inp.trendlines ?? readTrendlines(candles, all, atrPct, horizon);
+  const marks: DrawMark[] = [];
+  for (const tl of trendlines) {
+    lines.push({ id: `line-${tl.role}`, tone: tl.role === "soporte" ? "line-support" : "line-resistance", points: tl.points, dashed: tl.state !== "vigente" });
+    for (const t of tl.touches) marks.push({ id: `touch-${tl.role}-${t.time}`, time: t.time, price: t.value, text: "○", tone: tl.role, kind: "touch" });
+    if (tl.breakPoint) marks.push({ id: `break-${tl.role}`, time: tl.breakPoint.time, price: tl.breakPoint.value, text: tl.state === "ruptura falsa" ? "ruptura falsa" : "ruptura", tone: tl.role, kind: "event" });
+    marks.push({ id: `name-${tl.role}`, time: t0, price: tl.valueNow, text: `${tl.role} · ${tl.touches.length} toques`, tone: tl.role, kind: "event" });
+    if (tl.retestPoint) marks.push({ id: `retest-${tl.role}`, time: tl.retestPoint.time, price: tl.retestPoint.value, text: "retesteo", tone: tl.role, kind: "event" });
   }
 
   // --- Fibonacci sobre el tramo más grande entre giros ---
@@ -227,7 +352,7 @@ export function buildDrawing(inp: DrawingInput): Drawing {
   const toward = lean === "alcista" ? bull : lean === "bajista" ? bear : null;
   const breakout = toward?.triggerPrice != null ? { price: toward.triggerPrice, up: lean === "alcista" } : null;
 
-  return { swings, lines, boxes, fib, breakout, poc: pointOfControl(candles), swingPct: pct };
+  return { swings, lines, boxes, fib, breakout, poc: pointOfControl(candles), swingPct: pct, trendlines, marks };
 }
 
 // ------------------------------------------------------------------

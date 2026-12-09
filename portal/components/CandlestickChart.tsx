@@ -80,6 +80,10 @@ export interface ChartLabel {
   text: string;
   color: string;
   above: boolean;
+  /** Centrado justo sobre el punto (círculo de un toque). */
+  center?: boolean;
+  /** Texto chico (eventos de la línea). */
+  small?: boolean;
 }
 
 interface Props {
@@ -367,7 +371,7 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
 
   // Cajas y letras: se ubican con las coordenadas del gráfico y se recalculan al mover o escalar.
   interface BoxPos { id: string; left: number; width: number; top: number; height: number; color: string; label: string; note?: string; dim?: boolean }
-  interface LabelPos { id: string; left: number; top: number; text: string; color: string }
+  interface LabelPos { id: string; left: number; top: number; text: string; color: string; center?: boolean; small?: boolean }
   const [boxPos, setBoxPos] = useState<BoxPos[]>([]);
   const [labelPos, setLabelPos] = useState<LabelPos[]>([]);
   useEffect(() => {
@@ -401,7 +405,7 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
         const x = ts.timeToCoordinate(toTime(l.time));
         const y = candleSeriesRef.current.priceToCoordinate(l.price);
         if (x == null || y == null || x < 0 || x > plotW || y < 0 || y > paneH) continue;
-        lp.push({ id: l.id, left: x, top: l.above ? y - 20 : y + 6, text: l.text, color: l.color });
+        lp.push({ id: l.id, left: x, top: l.center ? y : l.above ? y - 20 : y + 6, text: l.text, color: l.color, center: l.center, small: l.small });
       }
       const key = JSON.stringify([bp, lp]);
       if (key === lastKey) return;
@@ -495,9 +499,9 @@ const CandlestickChartComponent = forwardRef<ChartHandle, Props>(function Candle
       {/* Letras de los giros */}
       {labelPos.map((l) => (
         <div key={`lbl-${l.id}`} style={{
-          position: "absolute", pointerEvents: "none", zIndex: 2, transform: "translateX(-50%)",
-          top: `${zonesHeight + l.top}px`, left: `${l.left}px`,
-          fontSize: "12px", fontWeight: 700, color: l.color, textShadow: "0 0 4px #09090b, 0 0 2px #09090b",
+          position: "absolute", pointerEvents: "none", zIndex: 2, transform: l.center ? "translate(-50%, -50%)" : "translateX(-50%)",
+          top: `${zonesHeight + l.top}px`, left: `${l.left}px`, whiteSpace: "nowrap",
+          fontSize: l.center ? "18px" : l.small ? "9px" : "12px", fontWeight: l.small ? 600 : 700, lineHeight: 1, color: l.color, textShadow: "0 0 4px #09090b, 0 0 2px #09090b",
         }}>{l.text}</div>
       ))}
 

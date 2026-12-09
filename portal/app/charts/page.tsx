@@ -393,8 +393,8 @@ export default function ChartsPage() {
         if (l.points.length < 2) continue;
         const [color, lineWidth, lineStyle] =
           l.tone === "zigzag" ? ["#e4e4e7", 2, 0]
-          : l.tone === "trend-up" ? ["#fde047", 1, 0]
-          : l.tone === "trend-down" ? ["#fde047", 1, 0]
+          : l.tone === "line-support" ? ["#4ade80", 2, l.dashed ? 2 : 0]
+          : l.tone === "line-resistance" ? ["#f87171", 2, l.dashed ? 2 : 0]
           : l.tone === "path-main" ? ["#ffffff", 2, 0]
           : ["#d4d4d8", 1, 2];
         lines.push({ points: l.points, color: color + (dimAll ? "40" : ""), lineWidth: lineWidth as number, lineStyle: lineStyle as any });
@@ -664,9 +664,17 @@ export default function ChartsPage() {
   }, [liveAnalysis]);
   const chartLabels: ChartLabel[] = useMemo(() => {
     if (!liveAnalysis) return [];
-    return liveAnalysis.drawing.swings.filter((sw) => sw.label).map((sw) => ({
-      id: `sw-${sw.time}`, time: sw.time, price: sw.price, text: sw.label!, color: "#7dd3fc", above: sw.kind === "high",
+    const out: ChartLabel[] = liveAnalysis.drawing.swings.filter((sw) => sw.label).map((sw) => ({
+      id: `sw-${sw.time}`, time: sw.time, price: sw.price, text: sw.struct ? `${sw.label} ${sw.struct}` : sw.label!, color: "#7dd3fc", above: sw.kind === "high",
     }));
+    // Toques de las líneas de tendencia (círculos) y sus eventos (ruptura, retesteo).
+    for (const m of liveAnalysis.drawing.marks) {
+      const color = m.tone === "soporte" ? "#4ade80" : "#f87171";
+      out.push(m.kind === "touch"
+        ? { id: m.id, time: m.time, price: m.price, text: m.text, color, above: false, center: true }
+        : { id: m.id, time: m.time, price: m.price, text: m.text.toUpperCase(), color: m.id.startsWith("name-") ? color : "#fde047", above: m.tone === "resistencia", small: true });
+    }
+    return out;
   }, [liveAnalysis]);
 
   if (loading) return null;
