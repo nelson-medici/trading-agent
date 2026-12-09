@@ -50,10 +50,15 @@ class DB:
 
     async def select(self, table, filters=None, order_by=None, limit=None):
         if table == "positions":
-            return list(self.positions)
+            return [p for p in self.positions if all(p.get(k) == v for k, v in (filters or {}).items())]
         if table == "decisions":
-            return [d for d in self.decisions if d["symbol"] == filters["symbol"]]
+            return [d for d in self.decisions if d["symbol"] == filters["symbol"]][:limit]
         return []
+
+    async def select_prefix(self, table, column, prefix, filters=None, order_by=None):
+        assert table == "decisions"
+        return [d for d in self.decisions if (d.get(column) or "").startswith(prefix)
+                and all(d.get(k) == v for k, v in (filters or {}).items() if k in d)]
 
     async def insert(self, table, row):
         row = {**row, "id": f"id{len(self.inserted)}", "created_at": NOW.isoformat()}
@@ -64,7 +69,11 @@ class DB:
 
     async def update(self, table, data, filters):
         self.updated.append((table, data, filters))
-        return []
+        if table == "decisions":
+            for d in self.decisions:
+                if d.get("id") == filters.get("id"):
+                    d.update(data)
+        return [data]
 
 
 def test_weekly_state_drops_forming_week():
@@ -173,11 +182,91 @@ async def test_live_exit_closes_on_double():
 
     async def close(p, price, reason):
         closed.append((p["symbol"], price, reason))
+        db.positions.remove(p)
 
     out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"], "mode": "live"}, now=NOW, equity=100,
                        close_position=close)
     assert closed == [("BTC/USDT", 35.0, "accum_target")]
-    assert out[0]["action"] == "SELL"
+    assert out[0]["action"] == "SELL" and out[0]["status"] == "executed"
+
+
+def _own_pos(avg=15.0):
+    return {"symbol": "BTC/USDT", "pool": "core", "strategy": "core_accum", "size_units": 1.0, "entry_price": avg}
+
+
+async def test_live_exit_not_filled_is_failed_and_retried():
+    pos = _own_pos()
+    db = DB(positions=[pos])
+    calls = []
+
+    async def close_fail(p, price, reason):
+        calls.append(reason)            # el broker no llenó: la posición sigue abierta
+
+    cfg = {"universe": ["BTC/USDT"], "mode": "live"}
+    out = await ca.run(db, MD(_bear()), cfg, now=NOW, equity=100, close_position=close_fail)
+    assert out[0]["status"] == "failed"
+    out2 = await ca.run(db, MD(_bear()), cfg, now=NOW, equity=100, close_position=close_fail)
+    assert len(calls) == 2                # se reintenta en la misma semana
+    await ca.run(db, MD(_bear()), cfg, now=NOW, equity=100, close_position=close_fail)
+    await ca.run(db, MD(_bear()), cfg, now=NOW, equity=100, close_position=close_fail)
+    assert len(calls) == ca.MAX_FAILED_PER_WEEK   # tope de reintentos por semana
+
+
+@pytest.mark.parametrize("cfg", [{"mode": "shadow"}, {"enabled": False}, {"mode": "live", "enabled": False}])
+async def test_rollback_still_exits_live_position(cfg):
+    pos = _own_pos()
+    db = DB(positions=[pos])
+    closed = []
+
+    async def close(p, price, reason):
+        closed.append(reason)
+        db.positions.remove(p)
+
+    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"], **cfg}, now=NOW, equity=100, close_position=close)
+    assert closed == ["accum_target"]
+    assert [d["action"] for d in out] == ["SELL"]
+
+
+async def test_shadow_does_not_stack_on_live_position():
+    db = DB(positions=[_own_pos(avg=34.0)])     # sin señal de salida (35 < 68)
+    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"], "mode": "shadow"}, now=NOW, equity=100)
+    assert out == []
+
+
+async def test_disabled_without_positions_does_nothing():
+    db = DB()
+    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"], "enabled": False}, now=NOW, equity=100)
+    assert out == [] and db.inserted == []
+
+
+async def test_shadow_cap_is_simulated():
+    t = ca.TAG
+    prev = [{"symbol": "BTC/USDT", "pool": "core", "action": "BUY", "status": "shadow", "size_units": 1.0,
+             "notional_usd": 39.0, "justification": t, "created_at": f"2026-0{m}-01T00:00:00+00:00"} for m in (6, 7)]
+    db = DB(decisions=prev)    # 78 de 80 desplegados en sombra; costo medio 39 → no sale
+    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"]}, now=NOW, equity=100)
+    assert out == []
+
+
+async def test_shadow_book_not_hidden_by_other_sources():
+    t = ca.TAG
+    old = {"symbol": "BTC/USDT", "pool": "core", "action": "BUY", "status": "shadow", "size_units": 1.0,
+           "notional_usd": 15.0, "justification": t + " tramo", "created_at": "2026-01-01T00:00:00+00:00"}
+    noise = [{"symbol": "BTC/USDT", "pool": "core", "action": "BUY", "status": "shadow", "size_units": 1,
+              "notional_usd": 10, "justification": "[score] x", "created_at": "2026-12-01T00:00:00+00:00"}
+             for _ in range(500)]
+    db = DB(decisions=noise + [old])
+    out = await ca.run(db, MD(_bear()), {"universe": ["BTC/USDT"]}, now=NOW, equity=100)
+    assert len(out) == 1 and out[0]["action"] == "SELL"     # el tramo viejo sigue en el libro (35 ≥ 2×15)
+
+
+def test_job_and_watch_skip_are_wired():
+    import inspect
+    from src.orchestrator import jobs, scheduler
+    assert inspect.iscoroutinefunction(jobs.run_core_accum)
+    assert "jobs.run_core_accum" in inspect.getsource(scheduler)
+    src = inspect.getsource(jobs.watch_positions) if hasattr(jobs, "watch_positions") else inspect.getsource(jobs)
+    assert 'pos.get("strategy") == "core_accum"' in src
 
 
 async def test_shadow_exit_uses_shadow_book():

@@ -16,7 +16,10 @@ Regla
   stop     : ninguno (E24: los stops se llevan el EV en compras de piso). El riesgo se acota con tamaño y tope.
 
 Modo (src/risk/entry_mode.py): 'shadow' por defecto (decisions.status='shadow', sin capital). Opera con capital
-solo con strategies.core_accum.mode = "live" en config. Rollback: mode = "shadow" o enabled = false (en caliente).
+solo con strategies.core_accum.mode = "live" en config. Rollback: mode = "shadow" o enabled = false (en caliente):
+deja de comprar, pero las salidas de posiciones core_accum abiertas se siguen evaluando cada semana.
+Semanas en que el motor estuvo apagado no se recuperan: se actúa solo sobre la última semana cerrada, al precio
+del ticker al correr el job (no al cierre semanal).
 """
 from __future__ import annotations
 
@@ -118,85 +121,135 @@ def shadow_book(decisions: list[dict]) -> tuple[float, float]:
     return units, cost
 
 
+MAX_FAILED_PER_WEEK = 3
+
+
+async def _own_decisions(db, symbol: str, pool: str) -> list[dict]:
+    """Todas las decisiones de esta estrategia (prefijo TAG) del símbolo/pool, sin ventana: una fase de
+    acumulación puede durar 50–150 semanas y las demás fuentes escriben muchas decisiones por hora."""
+    rows = await db.select_prefix("decisions", "justification", TAG, filters={"symbol": symbol, "pool": pool},
+                                  order_by="-created_at")
+    return [d for d in rows if (d.get("justification") or "").startswith(TAG)]
+
+
+def week_done(own: list[dict], since: pd.Timestamp) -> bool:
+    """¿Ya se procesó esta semana? Cuenta BUY/SELL pendientes, ejecutados o en sombra; los fallidos solo cuentan
+    al llegar a MAX_FAILED_PER_WEEK (se reintenta cada hora hasta ese tope)."""
+    if _tagged(own, since, "BUY", ("pending", "executed", "shadow")) or _tagged(own, since, "SELL", ("pending", "executed", "shadow")):
+        return True
+    failed = _tagged(own, since, "BUY", ("failed", "blocked")) + _tagged(own, since, "SELL", ("failed", "blocked"))
+    return len(failed) >= MAX_FAILED_PER_WEEK
+
+
+async def _live_exit(db, own_pos: dict, st: dict, price: float, c: dict, close_position) -> dict | None:
+    """Salida de una posición core_accum con capital. Corre SIEMPRE (también con mode=shadow o enabled=false),
+    porque watch_positions no aplica stop/target a estas posiciones."""
+    symbol, pool = own_pos["symbol"], own_pos["pool"]
+    reason = exit_signal(st, float(own_pos["entry_price"]), float(c["exit_mult"]), float(c["dd_exit"]))
+    if not reason:
+        return None
+    d = await db.insert("decisions", {
+        "symbol": symbol, "action": "SELL", "score": 0, "pool": pool, "status": "pending",
+        "justification": f"{TAG} Salida ({reason}): cierre semanal {st['close']:,.2f}, costo medio "
+                         f"{float(own_pos['entry_price']):,.2f}, DD {st['dd']*100:.0f} %.",
+        "risks": [], "stop_price": 0, "target_price": 0, "size_units": float(own_pos["size_units"]),
+        "notional_usd": float(own_pos["size_units"]) * price, "entry_price": price, "requires_confirmation": False,
+    })
+    if close_position is None:
+        from src.orchestrator.jobs import _close_paper_position as close_position
+    await close_position(own_pos, price, reason)
+    still = await db.select("positions", filters={"symbol": symbol, "pool": pool})
+    status = "failed" if still else "executed"
+    if d.get("id") is not None:
+        await db.update("decisions", {"status": status, "executed_at": datetime.now(timezone.utc).isoformat()}, {"id": d["id"]})
+    d["status"] = status
+    log.info("core_accum_exit", symbol=symbol, reason=reason, status=status)
+    return d
+
+
 async def run(db, md, cfg: dict, now: datetime | None = None, equity: float | None = None,
               execute_new=None, execute_add=None, close_position=None) -> list[dict]:
     c = {**DEFAULTS, **(cfg or {})}
-    if not c["enabled"]:
-        return []
+    enabled = bool(c["enabled"])
     now = now or datetime.now(timezone.utc)
     mode = strategy_entry_mode(c)
     pool = c["pool"]
     created: list[dict] = []
 
     positions = await db.select("positions", filters={"pool": pool})
+    own_positions = {p["symbol"]: p for p in positions if p.get("strategy") == STRATEGY}
+    if not enabled and not own_positions:
+        return []
     if equity is None:
         from src.portfolio.manager import PortfolioManager
         equity = await PortfolioManager().current_equity_pool(pool)
+    cap = float(c["max_deploy_pct"]) * float(equity)
     deployed = sum(float(p["size_units"]) * float(p["entry_price"]) for p in positions)
 
+    # sombra: libro virtual por activo y tope simulado con el mismo capital del pool
+    books: dict[str, list[dict]] = {}
     for symbol in c["universe"]:
+        books[symbol] = await _own_decisions(db, symbol, pool)
+    shadow_deployed = sum(shadow_book(b)[1] for b in books.values())
+
+    # si está apagada, solo se gestionan las salidas de posiciones propias abiertas
+    symbols = c["universe"] if enabled else [s for s in c["universe"] if s in own_positions]
+    for symbol in symbols:
         try:
             rows = await md.fetch_ohlcv(symbol, "1w", 1000)
             st = weekly_state(rows, now, int(c["ema_weeks"]))
             if st is None or st["weeks"] < int(c["min_weeks"]):
                 log.info("core_accum_skip_history", symbol=symbol, weeks=(st or {}).get("weeks"))
                 continue
-            recent = await db.select("decisions", filters={"symbol": symbol, "pool": pool}, order_by="-created_at", limit=200)
-            done_statuses = ("pending", "executed", "shadow")
-            if _tagged(recent, st["week_close_at"], "BUY", done_statuses) or _tagged(recent, st["week_close_at"], "SELL", done_statuses):
+            own = books[symbol]
+            if week_done(own, st["week_close_at"]):
                 continue   # esta semana ya se procesó
 
             pos = next((p for p in positions if p["symbol"] == symbol), None)
-            own = pos if pos is not None and pos.get("strategy") == STRATEGY else None
+            own_pos = own_positions.get(symbol)
             ticker = await md.fetch_ticker(symbol)
             price = float(ticker.get("last") or 0)
             if price <= 0:
                 continue
 
-            # 1) salida
-            if mode == LIVE and own is not None:
-                reason = exit_signal(st, float(own["entry_price"]), float(c["exit_mult"]), float(c["dd_exit"]))
+            # 1) salidas
+            if own_pos is not None:
+                d = await _live_exit(db, own_pos, st, price, c, close_position)
+                if d is not None:
+                    created.append(d)
+                    if d["status"] == "executed":
+                        deployed -= float(own_pos["size_units"]) * float(own_pos["entry_price"])
+                    continue
+            units, cost = shadow_book(own)
+            if units > 0:
+                reason = exit_signal(st, cost / units, float(c["exit_mult"]), float(c["dd_exit"]))
                 if reason:
                     d = await db.insert("decisions", {
-                        "symbol": symbol, "action": "SELL", "score": 0, "pool": pool, "status": "executed",
-                        "justification": f"{TAG} Salida ({reason}): cierre semanal {st['close']:,.2f}, costo medio "
-                                         f"{float(own['entry_price']):,.2f}, DD {st['dd']*100:.0f} %.",
-                        "risks": [], "stop_price": 0, "target_price": 0, "size_units": float(own["size_units"]),
-                        "notional_usd": float(own["size_units"]) * price, "entry_price": price,
-                        "requires_confirmation": False,
+                        "symbol": symbol, "action": "SELL", "score": 0, "pool": pool, "status": "shadow",
+                        "justification": f"{TAG} SOMBRA salida ({reason}): cierre semanal {st['close']:,.2f}, "
+                                         f"costo medio {cost / units:,.2f}, resultado {(units * price / cost - 1) * 100:+.1f} %.",
+                        "risks": [], "stop_price": 0, "target_price": 0, "size_units": units,
+                        "notional_usd": units * price, "entry_price": price, "requires_confirmation": False,
                     })
-                    if close_position is None:
-                        from src.orchestrator.jobs import _close_paper_position as close_position
-                    await close_position(own, price, reason)
                     created.append(d)
-                    deployed -= float(own["size_units"]) * float(own["entry_price"])
+                    shadow_deployed -= cost
                     continue
-            elif mode != LIVE:
-                units, cost = shadow_book(recent)
-                if units > 0:
-                    reason = exit_signal(st, cost / units, float(c["exit_mult"]), float(c["dd_exit"]))
-                    if reason:
-                        d = await db.insert("decisions", {
-                            "symbol": symbol, "action": "SELL", "score": 0, "pool": pool, "status": "shadow",
-                            "justification": f"{TAG} SOMBRA salida ({reason}): cierre semanal {st['close']:,.2f}, "
-                                             f"costo medio {cost / units:,.2f}, resultado {(units * price / cost - 1) * 100:+.1f} %.",
-                            "risks": [], "stop_price": 0, "target_price": 0, "size_units": units,
-                            "notional_usd": units * price, "entry_price": price, "requires_confirmation": False,
-                        })
-                        created.append(d)
-                        continue
+            if not enabled:
+                continue
 
             # 2) entrada
             if not entry_signal(st, float(c["dd_entry"])):
                 log.info("core_accum_no_entry", symbol=symbol, dd=round(st["dd"], 3), below_ema=st["close"] < st["ema"])
                 continue
-            if pos is not None and own is None:
+            if pos is not None and own_pos is None:
                 log.info("core_accum_skip_foreign_position", symbol=symbol)
                 continue
+            if mode != LIVE and own_pos is not None:
+                log.info("core_accum_skip_shadow_with_live_position", symbol=symbol)
+                continue
             notional = float(c["tranche_usd"])
-            cap = float(c["max_deploy_pct"]) * float(equity)
-            if mode == LIVE and deployed + notional > cap:
-                log.info("core_accum_cap_reached", symbol=symbol, deployed=round(deployed, 2), cap=round(cap, 2))
+            if (deployed if mode == LIVE else shadow_deployed) + notional > cap:
+                log.info("core_accum_cap_reached", symbol=symbol, mode=mode, cap=round(cap, 2))
                 continue
             justification = (
                 f"{TAG} Tramo semanal en piso de ciclo: DD {st['dd']*100:.0f} % del máximo {st['ath']:,.2f}, cierre semanal "
@@ -216,18 +269,22 @@ async def run(db, md, cfg: dict, now: datetime | None = None, equity: float | No
                 d = await db.insert("decisions", {**decision, "status": "shadow",
                                                   "risks": decision["risks"] + ["SOMBRA: core_accum en validación; sin capital"]})
                 created.append(d)
+                shadow_deployed += notional
                 continue
             d = await db.insert("decisions", {**decision, "status": "pending"})
-            if own is None:
+            if own_pos is None:
                 if execute_new is None:
                     from src.execution.executor import execute_decision as execute_new
                 order = await execute_new(d, pool)
                 if order is not None:
-                    await db.update("positions", {"strategy": STRATEGY}, {"symbol": symbol, "pool": pool})
+                    tagged = await db.update("positions", {"strategy": STRATEGY}, {"symbol": symbol, "pool": pool})
+                    if not tagged:
+                        log.warning("core_accum_position_not_tagged", symbol=symbol,
+                                    hint="orden no llenada todavía (broker no paper): etiquetar al reconciliar")
             else:
                 if execute_add is None:
                     from src.execution.executor import execute_add
-                order = await execute_add(d, own, pool)
+                order = await execute_add(d, own_pos, pool)
             if order is None:
                 continue
             deployed += notional

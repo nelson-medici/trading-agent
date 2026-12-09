@@ -17,3 +17,9 @@ Criterio preregistrado: A > B0 a 52 s en BTC y ETH y ≥ 70 % positivos → **AP
 Advertencia viva: el ciclo actual ya está en curso. Tramos A desde 2025-09: BTC 5 (costo medio 57,3k, hoy −13 %);
 ETH 39 (costo medio 1.985, hoy −25 %). Hoy: BTC DD −63 %, ETH DD −71 %, ambos bajo EMA200 semanal → la regla compra.
 Decisión: propuesta a Nelson (tarjeta 09/12) para operar en Core como `core_accum`, medida aparte.
+
+## Notas de implementación (motor, 09/12; no cambian el preregistro)
+- ATH: el motor y el backtest usan el máximo de semanas cerradas incluida la última (el preregistro dice "máximo
+  previo"; a cierre semanal la diferencia es nula, porque el cierre ≤ el máximo de su semana).
+- El motor ejecuta al precio del ticker cuando corre el job (minuto 12 de cada hora), no al cierre semanal; semanas
+  con el motor apagado no se recuperan. Script reproducible: research/e26/e26.js.
