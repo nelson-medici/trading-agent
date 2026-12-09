@@ -92,4 +92,6 @@ Si alguno cambia antes de correr E24, se copia esta versión a `research/e24/fro
   "sin validar", y no se usa para abrir posiciones.
 
 ## Estado
-Sin ejecutar. La nube no llega a Binance: se corre en el navegador de Nelson o en la notebook, como E23.
+Ejecutado el 2026-12-09 18:02 UTC sobre desarrollo, en el navegador de Nelson. 0 de 16 pruebas pasan; holdout sin abrir.
+Resultados: `engine/docs/resultados-e24-lectura-chartista-20261209.md`. Los archivos fijados por hash arriba son los
+que se midieron; los cambios posteriores (consecuencia preregistrada y corrección de `trendOf`) no están medidos.

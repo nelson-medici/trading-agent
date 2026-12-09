@@ -1,0 +1,36 @@
+{
+  "meta": {
+    "experiment": "E24",
+    "prereg": "engine/docs/prereg-e24-lectura-chartista-20261209.md",
+    "ranAt": "2026-12-09T18:02:54Z",
+    "period": "2021-03-01 a 2024-06-30",
+    "holdout": "2024-07-01 a 2026-12-08, sellado, sin abrir",
+    "symbols": 10,
+    "timeframes": "1h y 4h",
+    "horizonBars": 20,
+    "costPct": 0.25,
+    "evaluations": 18240,
+    "nTests": 16,
+    "bhQ": 0.05,
+    "passed": [],
+    "minP": 0.53
+  },
+  "motives": {
+    "own":        { "id": "H1.1",  "name": "Tendencia de la temporalidad",  "n": 11200, "ic": -0.0106, "p": 0.703, "ev": 0.004,  "pf": 1.00, "hit": 47.3 },
+    "daily":      { "id": "H1.2",  "name": "Tendencia diaria",              "n": 10921, "ic": -0.0010, "p": 0.530, "ev": -0.042, "pf": 0.98, "hit": 49.0 },
+    "weekly":     { "id": "H1.3",  "name": "Tendencia semanal",             "n": 4564,  "ic": -0.0395, "p": 0.960, "ev": -0.377, "pf": 0.76, "hit": 48.4 },
+    "monthly":    { "id": "H1.4",  "name": "Tendencia mensual",             "n": 0,     "ic": null,    "p": null,  "ev": null,   "pf": null, "hit": null },
+    "slope":      { "id": "H1.5",  "name": "Pendiente de las últimas velas", "n": 7437, "ic": -0.0221, "p": 0.817, "ev": -0.079, "pf": 0.96, "hit": 47.7 },
+    "structure":  { "id": "H1.6",  "name": "Estructura de giros",           "n": 11181, "ic": -0.0158, "p": 0.836, "ev": -0.193, "pf": 0.90, "hit": 48.6 },
+    "break":      { "id": "H1.7",  "name": "Ruptura del último giro",       "n": 4845,  "ic": -0.0500, "p": 0.970, "ev": -0.081, "pf": 0.96, "hit": 45.2 },
+    "divergence": { "id": "H1.8",  "name": "Divergencia de RSI",            "n": 2219,  "ic": -0.0441, "p": 0.933, "ev": -0.545, "pf": 0.73, "hit": 48.6 },
+    "volume":     { "id": "H1.9",  "name": "Volumen",                       "n": 8428,  "ic": -0.0052, "p": 0.614, "ev": -0.053, "pf": 0.97, "hit": 48.7 },
+    "poc":        { "id": "H1.10", "name": "Precio contra el punto de control", "n": 15667, "ic": -0.0068, "p": 0.654, "ev": -0.050, "pf": 0.97, "hit": 48.3 },
+    "patterns":   { "id": "H1.11", "name": "Patrones activos",              "n": 13479, "ic": -0.0097, "p": 0.766, "ev": -0.298, "pf": 0.86, "hit": 48.8 },
+    "trendlines": { "id": "H1.12", "name": "Líneas de tendencia",           "n": 4635,  "ic": -0.0269, "p": 0.907, "ev": -0.152, "pf": 0.92, "hit": 47.6 }
+  },
+  "lean":      { "id": "H2", "n": 9709,  "ev": -0.009, "p": 0.537, "pf": 1.00, "hit": 43.2, "neutral": 8531, "long": { "n": 5455, "grossPct": 0.457, "netPct": 0.207 }, "short": { "n": 4254, "grossPct": -0.035, "netPct": -0.285 }, "meanReturnAllPct": 0.212 },
+  "scenarios": { "id": "H3", "n": 10838, "ev": -0.333, "p": 1.0,   "pf": 0.77, "hit": 41.5 },
+  "retest":    { "id": "H4", "n": 4261,  "retest": { "n": 2590, "meanPct": -0.105 }, "plain": { "n": 1671, "meanPct": 0.447 }, "diffPct": -0.552, "p": 0.98 },
+  "touches":   { "id": "H5", "n": 13667, "ic": -0.0131, "p": 0.897, "by": { "1": { "n": 7, "meanPct": -0.732 }, "2": { "n": 7086, "meanPct": -0.081 }, "3": { "n": 3312, "meanPct": -0.137 }, "4+": { "n": 3262, "meanPct": 0.075 } } }
+}
