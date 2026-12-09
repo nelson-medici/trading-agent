@@ -760,6 +760,10 @@ async def watch_positions() -> None:
                     "unrealized_pnl_pct": pnl_pct,
                 }, {"symbol": pos["symbol"], "pool": pos["pool"]})
 
+                # Acumulación de Core (E26): sin stop/target/TP parcial; solo sale por su regla semanal
+                if pos.get("strategy") == "core_accum":
+                    continue
+
                 # ——————————————————————————————————————
                 # TRAILING STOP + PARTIAL TAKE PROFIT
                 # Handles both LONG and SHORT positions
@@ -1275,6 +1279,24 @@ async def run_capitulation_bounce() -> None:
         await capitulation_bounce.run(db, md, cfg.get("strategies.bounce", {}) or {})
     except Exception as e:
         log.error("capitulation_bounce_failed", error=str(e), exc_info=True)
+    finally:
+        await md.close()
+
+
+async def run_core_accum() -> None:
+    """Cada hora: acumulación escalonada de Core (E26). Actúa una vez por vela semanal cerrada."""
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.data.market_crypto import CryptoMarketData
+    from src.strategies import core_accum
+    md = CryptoMarketData()
+    try:
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        await core_accum.run(db, md, cfg.get("strategies.core_accum", {}) or {})
+    except Exception as e:
+        log.error("core_accum_job_failed", error=str(e), exc_info=True)
     finally:
         await md.close()
 

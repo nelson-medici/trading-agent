@@ -120,6 +120,64 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
         return None
 
 
+async def execute_add(decision: dict, position: dict, pool_name: str, db_config: dict | None = None) -> dict | None:
+    """Suma un tramo a una posición LONG abierta (acumulación). Promedia el precio de entrada por unidades.
+    Mismo camino de broker que execute_decision; la comisión queda en orders.commission_paid. None si falló."""
+    db = get_db()
+    symbol = decision["symbol"]
+    ac = asset_class_of(symbol)
+    broker = await get_broker(await _config(db_config), asset_class=ac)
+    mode = current_mode(ac)
+    size = float(decision["size_units"])
+    price = float(decision["entry_price"])
+    notional = float(decision["notional_usd"])
+    try:
+        if is_live(ac):
+            kill = await db.select("kill_switch", filters={"id": 1})
+            if kill and kill[0].get("active"):
+                await db.update("decisions", {"status": "blocked", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
+                return None
+        order_id = str(uuid.uuid4())
+        if is_paper(ac):
+            fill = {"broker_id": f"paper_{uuid.uuid4().hex[:12]}", "state": "FILLED", "filled_units": size,
+                    "avg_fill_price": price, "commission": notional * 0.001}
+        else:
+            fill = await broker.place_order(client_order_id=order_id, symbol=symbol, side="BUY", size=size,
+                                            limit_price=price if ac == "crypto" else None)
+            if fill.get("state") != "FILLED":
+                # una suma parcial o pendiente desalinearía el precio medio: se marca fallida y se reintenta otra semana
+                log.error("add_not_filled", mode=mode, symbol=symbol, state=fill.get("state"), error=fill.get("error"))
+                await db.update("decisions", {"status": "failed", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
+                return None
+        units = float(fill.get("filled_units") or size)
+        px = float(fill.get("avg_fill_price") or price)
+        commission = float(fill.get("commission") or 0)
+        order = {
+            "id": order_id, "decision_id": decision["id"], "symbol": symbol, "side": "BUY",
+            "size_units": units, "limit_price": price, "stop_price": decision["stop_price"],
+            "target_price": decision["target_price"], "state": "FILLED", "broker_order_id": fill.get("broker_id"),
+            "filled_units": units, "avg_fill_price": px, "commission_paid": commission, "pool": pool_name,
+            "submitted_at": _utc_now_iso(), "filled_at": _utc_now_iso(),
+        }
+        await db.insert("orders", order)
+        old_units, old_px = float(position["size_units"]), float(position["entry_price"])
+        new_units = old_units + units
+        new_px = (old_units * old_px + units * px) / new_units
+        await db.update("positions", {"size_units": new_units, "entry_price": new_px,
+                                      "stop_price": decision["stop_price"], "target_price": decision["target_price"]},
+                        {"symbol": symbol, "pool": pool_name})
+        await db.update("decisions", {"status": "executed", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
+        log.info("position_added", mode=mode, pool=pool_name, symbol=symbol, units=units, price=px, avg=new_px)
+        return order
+    except Exception as e:
+        log.error("execute_add_failed", mode=mode, pool=pool_name, symbol=symbol, error=str(e), exc_info=True)
+        try:
+            await db.update("decisions", {"status": "failed", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
+        except Exception:
+            pass
+        return None
+
+
 async def execute_sell(position: dict, exit_price: float, exit_reason: str,
                        pool_name: str, db_config: dict | None = None) -> dict | None:
     """Vende una posición (o la parte indicada en position["size_units"]). None si el broker no llenó."""

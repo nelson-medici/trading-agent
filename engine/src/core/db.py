@@ -52,6 +52,18 @@ class DB:
         result = query.execute()
         return result.data or []
 
+    async def select_prefix(self, table: str, column: str, prefix: str, filters: Optional[dict] = None,
+                            order_by: Optional[str] = None) -> list[dict]:
+        """SELECT * con column LIKE 'prefix%'. Sin límite propio (el de PostgREST). Un '_' del prefijo actúa como
+        comodín de un carácter: inofensivo para prefijos tipo '[core_accum]'."""
+        query = self.client.table(table).select("*").like(column, prefix + "%")
+        for k, v in (filters or {}).items():
+            query = query.eq(k, v)
+        if order_by:
+            query = query.order(order_by.lstrip("-"), desc=order_by.startswith("-"))
+        result = query.execute()
+        return result.data or []
+
     async def insert(self, table: str, data: dict | list[dict]) -> dict:
         result = self.client.table(table).insert(data).execute()
         return result.data[0] if result.data else {}
