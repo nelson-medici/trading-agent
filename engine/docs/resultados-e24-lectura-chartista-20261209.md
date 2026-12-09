@@ -61,6 +61,8 @@ H1.4 (tendencia mensual) quedó con n = 0. Causa: `trendOf` en `portal/lib/analy
 - La lectura no incluye datos de derivados (funding, long/short), que el navegador no alcanza desde el portal.
 - Los registros crudos quedaron en el almacenamiento local de la pestaña usada para medir y no están versionados; lo versionado es el resumen de esta tabla.
 
+- `research/e24/e24.ts` importa el analizador vivo, que desde este cambio tiene `trendOf` corregido. El registro de lo que se midió es el bundle versionado (sha256 de arriba); reconstruirlo desde la fuente mediría otro código.
+
 ## Próximo paso
 
 La geometría del gráfico de precio (tendencias, giros, líneas, patrones, divergencias) ya fue medida dos veces (E23 y E24) sin ventaja. La línea que sigue no es otro dibujo: es información que el precio no trae (posicionamiento en derivados, E22; microestructura, E17) y el esquema multitemporal por activo (E25).

@@ -75,7 +75,7 @@ export function motiveMeasuredText(key: MotiveKey | null): string | null {
  */
 export function leanMeasuredText(): string {
   const l = E24_LEAN;
-  return `Medido (E24, ${E24_SCOPE}, ${int(E24_META.evaluations)} lecturas de 2021 a 2024): operar a favor del sesgo alcista dejó ${pct(l.long.netPct)} por operación después de costos (${int(l.long.n)} casos, con el mercado subiendo ${pct(l.meanReturnAllPct)} en promedio) y a favor del bajista ${pct(l.short.netPct)} (${int(l.short.n)} casos). Los dos juntos: ${pct(l.ev)}, profit factor ${l.pf.toFixed(2).replace(".", ",")}, sin ventaja.`;
+  return `Medido (E24, ${E24_SCOPE}, ${int(E24_META.evaluations)} lecturas de 2021 a 2024): operar a favor del sesgo alcista dejó ${pct(l.long.netPct)} por operación después de costos (${int(l.long.n)} casos, con el mercado subiendo ${pct(l.meanReturnAllPct)} en promedio) y a favor del bajista ${pct(l.short.netPct)} (${int(l.short.n)} casos). La prueba es la de los dos juntos: ${pct(l.ev)}, profit factor ${l.pf.toFixed(2).replace(".", ",")}, sin ventaja; el resultado por lado no es una prueba aparte.`;
 }
 
 /** Resultado medido de operar los escenarios cuando se activan, en una frase. */

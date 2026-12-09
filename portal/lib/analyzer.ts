@@ -414,7 +414,7 @@ export function analyzeMarket(candles: Candle[], symbol: string, timeframe: stri
   // En la caja del gráfico el acierto medido nunca va solo: va con lo que dejó después de costos.
   const shortNote = (sc: Scenario, evNet: number | null) => (sc.measuredPct != null && evNet != null
     ? `medido: acierta ${sc.measuredPct.toFixed(0)} %, deja ${evNet > 0 ? "+" : "−"}${Math.abs(evNet).toFixed(2).replace(".", ",")} %`
-    : scenarioShortNote());
+    : inMeasuredScope(symbol, timeframe) ? scenarioShortNote() : "sin validar");
   const drawing = buildDrawing({
     candles, price, atrPct, levels, horizon: proj?.horizon ?? 20, lean, trendlines,
     bull: bullS ? { triggerPrice: bullS.triggerPrice, target: bullS.target, note: shortNote(bullS, bullEv) } : null,

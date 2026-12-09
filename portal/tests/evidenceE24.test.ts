@@ -45,7 +45,7 @@ describe("evidencia E24", () => {
     expect(motiveMeasuredText("own")).toContain("dejó 0,00 % neto");
     expect(leanMeasuredText()).toContain("alcista dejó +0,21 %");
     expect(leanMeasuredText()).toContain("bajista −0,28 %");
-    expect(leanMeasuredText()).toContain("juntos: −0,01 %");
+    expect(leanMeasuredText()).toContain("dos juntos: −0,01 %");
     // Los netos por lado son el bruto medido menos el costo, y los toques suman el total.
     expect(e24.lean.long.netPct).toBeCloseTo(e24.lean.long.grossPct - E24_META.costPct, 6);
     expect(e24.lean.short.netPct).toBeCloseTo(e24.lean.short.grossPct - E24_META.costPct, 6);
