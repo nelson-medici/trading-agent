@@ -14,7 +14,7 @@ Reglas (las mismas que el backtest research/e27/e27.js; preregistro engine/docs/
   salida   : TP = a·ATR (límite maker, se llena si se atraviesa); SL = b·ATR (mercado); time stop 48 velas.
              En la vela del llenado solo cuenta el SL. Si SL y TP caen en la misma vela, gana el SL.
   costos   : perps VIP0: maker 0,02 %, taker 0,05 % + slippage 0,02 % en salidas a mercado, funding fijo 0,005 %.
-E30 "atrapa-mechas" (trig = "W1", preregistro knowledge/claude/prereg-e28-e29-bots-funding-grilla-20261210.md,
+E30 "atrapa-mechas" (trig = "W1", preregistro engine/docs/prereg-e28-e29-bots-funding-grilla-20261210.md,
 pasó desarrollo y holdout el 2026-12-10): compra límite resting a d (def. 5 %) bajo el cierre de hace 12 velas 5m; si la
 última vela cerrada abrió por encima del nivel y su mínimo lo atravesó, la operación queda abierta AL NIVEL en esa vela.
 Sin TP ni SL: sale a mercado por time stop a las 48 velas (4 h), costo maker + taker + slippage + funding. Solo largos.

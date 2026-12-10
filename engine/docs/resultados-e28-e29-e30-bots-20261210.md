@@ -1,6 +1,6 @@
 # Qué hacen los bots "rentables" y qué sobrevive con nuestros datos · E28, E29, E30 · 2026-12-10
 
-Preregistro: `engine/docs/prereg-e28-e29-bots-funding-grilla-20261210.md` (E28/E29 06:04 UTC, E30 06:11 UTC, antes de mirar datos).
+Preregistro: `engine/docs/prereg-e28-e29-bots-funding-grilla-20261210.md` (copia de la carpeta del proyecto knowledge/claude/) (E28/E29 06:04 UTC, E30 06:11 UTC, antes de mirar datos).
 Código: `research/e28/e28_e29_e30.js` (Chrome de Nelson, endpoints públicos de fapi.binance.com).
 Complementa (no repite) `knowledge/claude/evidencia-literatura-bots-20261204.md`.
 
@@ -36,6 +36,14 @@ revertir, a escala 0,5–1 %. La "trampa de acierto" medida: 55–71 % de días 
 Desarrollo (8 pruebas, BH q 0,05): pasan d5-H4-largo (n 412, 67 % gan., EV +0,89 %/trade, PF 1,87, p 0,0007) y d3-H4-largo
 (n 1329, EV +0,36 %, PF 1,39, p 0,006). Cortos 0/4 (vender en el squeeze no funciona). Robustez en desarrollo: sin los 5
 mejores días EV +0,61 %; 19/24 meses positivos; débil en 2022-S2 (+0,11 %) con mercado bajista.
+Aclaraciones al preregistro (señaladas por el validador, no cambian el resultado):
+- El código salta las velas que ABREN debajo del nivel (llenado a precio de apertura, no al nivel); el texto del preregistro
+  solo dice "low < nivel". Incluirlas con llenado a la apertura da EV +0,90 % (d5) y +0,34 % (d3) en desarrollo: igual.
+- El preregistro de E30 no fijó umbral de holdout; se aplicó el mismo de E29 (media > 0 y p ≤ 0,05). Con Bonferroni sobre
+  las 2 pruebas (0,025) también pasa.
+- El hash del encabezado (f2e67977…) se calculó sobre la sección E28/E29 antes de agregar E30 y de corregir la hora del
+  encabezado, por eso no coincide con el archivo actual. La prueba de anterioridad es la copia en la carpeta del proyecto
+  (knowledge/claude/), no git.
 Holdout 2024-07 → 2026-12 (abierto una vez): **d5-H4-L n 342, 62 % gan., gan. media +2,82 % / pérd. −2,93 %, EV +0,65 %/trade,
 PF 1,59, p 0,022 → pasa** (también con Bonferroni 0,025). d3-H4-L EV +0,21 %, p 0,063 → no pasa.
 Advertencia: el borde decae: por semestre +1,11 / +0,76 / +0,14 / +0,62 / −0,36 % (2026-S2, n 33). Frecuencia ~0,4 trades/día

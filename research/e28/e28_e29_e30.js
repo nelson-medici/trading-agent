@@ -1,5 +1,5 @@
 // E28/E29/E30 · 2026-12-10 · corre en una pestaña de https://fapi.binance.com (Chrome de Nelson), endpoints públicos.
-// Preregistro: knowledge/claude/prereg-e28-e29-bots-funding-grilla-20261210.md
+// Preregistro: engine/docs/prereg-e28-e29-bots-funding-grilla-20261210.md
 // Carga: E28 = klines 1d + fundingRate de 30 perps desde 2022-06-20; E29/E30 = klines 5m de BTC ETH SOL XRP DOGE.
 
 // ---- E28 factor transversal de funding (semanal, terciles) ----

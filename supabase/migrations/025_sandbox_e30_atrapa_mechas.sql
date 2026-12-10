@@ -1,4 +1,4 @@
--- E30 "atrapa-mechas" (preregistro knowledge/claude/prereg-e28-e29-bots-funding-grilla-20261210.md; pasó desarrollo
+-- E30 "atrapa-mechas" (preregistro engine/docs/prereg-e28-e29-bots-funding-grilla-20261210.md; pasó desarrollo
 -- 2022-07→2024-06 y holdout 2024-07→2026-12 el 2026-12-10). Agrega el libro wick5m_cascada al sandbox de perps
 -- (capital VIRTUAL USD 100, separado del portafolio). Idempotente: no lo agrega si ya existe.
 -- Los límites diarios del libro se fijan en 100 % para no recortar los días de cascada (la regla preregistrada no
