@@ -14,9 +14,11 @@ Reglas (las mismas que el backtest research/e27/e27.js; preregistro engine/docs/
   salida   : TP = a·ATR (límite maker, se llena si se atraviesa); SL = b·ATR (mercado); time stop 48 velas.
              En la vela del llenado solo cuenta el SL. Si SL y TP caen en la misma vela, gana el SL.
   costos   : perps VIP0: maker 0,02 %, taker 0,05 % + slippage 0,02 % en salidas a mercado, funding fijo 0,005 %.
-Controles diarios (día UTC): sin entradas nuevas si el P&L realizado del día ≤ −daily_loss_limit_pct o
-≥ +daily_profit_lock_pct del capital de trading al inicio del día. Tamaño = notional_pct × capital de trading
-(compuesto). 40 % de cada ganancia neta va al balde savings del sandbox (sale del capital de trading).
+Cada estrategia es un libro aparte con su propio capital virtual (`capital_usd` de la estrategia, o el global):
+una no frena ni financia a otra. Controles diarios por libro (día UTC): sin entradas nuevas si el P&L realizado del
+día ≤ −daily_loss_limit_pct o ≥ +daily_profit_lock_pct del capital de trading al inicio del día, o con max_open
+abiertas. Tamaño = notional_pct × capital de trading (compuesto). 40 % de cada ganancia neta va al balde savings del
+libro (sale del capital de trading).
 """
 from __future__ import annotations
 
@@ -287,7 +289,7 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
         return {"skipped": "disabled"}
     now = now or datetime.now(timezone.utc)
     live = await db.select(TABLE, filters={"status": "pending"}) + await db.select(TABLE, filters={"status": "open"})
-    done = await db.select(TABLE, columns=["pnl_usd", "savings_usd", "exit_ts"], filters={"status": "closed"})
+    done = await db.select(TABLE, columns=["strategy_id", "pnl_usd", "savings_usd", "exit_ts"], filters={"status": "closed"})
     candles: dict[tuple[str, str], pd.DataFrame] = {}
 
     async def bars(sym: str, tf: str, limit: int) -> pd.DataFrame:
@@ -297,37 +299,47 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             candles[key] = closed(_df(await md.fetch_ohlcv(sym, tf, limit=limit)), minutes, now)
         return candles[key]
 
-    summary = {"advanced": 0, "closed": 0, "opened": 0, "blocked": ""}
-    busy: set[tuple[str, str]] = set()
+    summary: dict = {"advanced": 0, "closed": 0, "opened": 0, "books": {}}
+    busy: set[tuple[str, str]] = set()          # (estrategia, símbolo) que no abren en este ciclo
+    still_live: set[tuple[str, str]] = set()    # pendientes/abiertas tras avanzar (cuentan para max_open)
     for t in live:
         df = await bars(t["symbol"], t["tf"], 300)
         after = df[df["ts"] > pd.Timestamp(t["last_bar_ts"])]
         if after.empty:
             busy.add((t["strategy_id"], t["symbol"]))
+            still_live.add((t["strategy_id"], t["symbol"]))
             continue
         nt = advance(t, after)
         if nt["status"] == "closed":
             pnl, sav = settle(float(nt["net_ret"]), float(nt["notional_usd"]), float(cfg["savings_pct"]))
             nt.update(pnl_usd=pnl, savings_usd=sav)
-            done.append({"pnl_usd": pnl, "savings_usd": sav, "exit_ts": nt["exit_ts"]})
+            done.append({"strategy_id": t["strategy_id"], "pnl_usd": pnl, "savings_usd": sav, "exit_ts": nt["exit_ts"]})
             summary["closed"] += 1
-        elif nt["status"] in ("pending", "open"):
-            busy.add((t["strategy_id"], t["symbol"]))
+        # También si cerró o se canceló en este ciclo: la próxima señal se evalúa desde la vela siguiente
+        # (igual que el backtest: i = salida + 1; cancelada: señal + 4).
+        busy.add((t["strategy_id"], t["symbol"]))
+        if nt["status"] in ("pending", "open"):
+            still_live.add((t["strategy_id"], t["symbol"]))
         upd = {k: v for k, v in _row(nt).items() if k != "id"}
         await db.update(TABLE, upd, {"id": t["id"]})
         summary["advanced"] += 1
 
-    open_count = len(busy)
-    st = book_state(float(cfg["capital_usd"]), done, open_count, now)
-    summary.update(equity=round(st.trading_equity, 4), savings=round(st.savings, 4), day_pnl=round(st.day_pnl, 4))
     for strat in cfg["strategies"]:
+        sid = strat["id"]
+        scfg = {**cfg, **{k: strat[k] for k in ("capital_usd", "notional_pct", "max_open", "daily_loss_limit_pct",
+                                                  "daily_profit_lock_pct") if k in strat}}
+        st = book_state(float(scfg["capital_usd"]), [r for r in done if r.get("strategy_id") == sid],
+                        sum(1 for b in still_live if b[0] == sid), now)
+        info = {"equity": round(st.trading_equity, 4), "savings": round(st.savings, 4),
+                "day_pnl": round(st.day_pnl, 4), "blocked": ""}
+        summary["books"][sid] = info
         for sym in strat.get("universe", []):
-            if (strat["id"], sym) in busy:
+            if (sid, sym) in busy:
                 continue
-            ok, why = entries_allowed(st, cfg)
+            ok, why = entries_allowed(st, scfg)
             if not ok:
-                summary["blocked"] = why
-                return summary
+                info["blocked"] = why
+                break
             df = await bars(sym, strat["tf"], 300)
             if len(df) < 60:
                 continue
@@ -339,14 +351,15 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             if not side:
                 continue
             atr = float(wilder_atr(df).iloc[-1])
-            nt = new_trade(strat, sym, side, df.iloc[-1], atr, round(float(cfg["notional_pct"]) * st.trading_equity, 4))
+            nt = new_trade(strat, sym, side, df.iloc[-1], atr,
+                           round(float(scfg["notional_pct"]) * st.trading_equity, 4))
             nt["regime"] = reg
             try:
                 await db.insert(TABLE, _row(nt))
             except Exception as e:   # unicidad (strategy_id, symbol, signal_ts): ya registrada
                 log.info("sandbox_insert_skip", symbol=sym, error=str(e)[:120])
                 continue
-            busy.add((strat["id"], sym))
+            busy.add((sid, sym))
             st.open_count += 1
             summary["opened"] += 1
     return summary

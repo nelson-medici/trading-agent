@@ -59,3 +59,24 @@ group by 1, 2;
 
 alter view public.v_sandbox_daily set (security_invoker = true);
 grant select on public.v_sandbox_daily to authenticated;
+
+-- Configuración inicial del sandbox (encendido). Si la fila ya existe no se pisa (cambios en caliente desde config).
+-- Rollback: value->enabled = false. Capital VIRTUAL, separado del portafolio de USD 400.
+insert into public.config (key, value, category, description) values ('sandbox.book', '{
+  "enabled": true,
+  "savings_pct": 0.40,
+  "daily_loss_limit_pct": 0.03,
+  "daily_profit_lock_pct": 0.03,
+  "strategies": [
+    {"id": "swing1h_tendencia", "tf": "1h", "rmode": "R1", "trig": "P2", "a": 2, "b": 3,
+     "capital_usd": 100, "notional_pct": 0.20, "max_open": 6,
+     "universe": ["BTC/USDT","ETH/USDT","SOL/USDT","XRP/USDT","BNB/USDT","DOGE/USDT","ADA/USDT","LINK/USDT",
+                  "AVAX/USDT","LTC/USDT","TRX/USDT","DOT/USDT","NEAR/USDT","INJ/USDT","OP/USDT","APT/USDT",
+                  "FIL/USDT","ATOM/USDT","ARB/USDT","SUI/USDT"]},
+    {"id": "scalp5m_control_acierto", "tf": "5m", "rmode": "R1", "trig": "P3", "a": 1, "b": 3,
+     "capital_usd": 100, "notional_pct": 0.10, "max_open": 12,
+     "universe": ["BTC/USDT","ETH/USDT","SOL/USDT","XRP/USDT","BNB/USDT","DOGE/USDT","ADA/USDT","LINK/USDT",
+                  "AVAX/USDT","LTC/USDT","TRX/USDT","DOT/USDT"]}
+  ]
+}'::jsonb, 'sandbox', 'Sandbox de perps E27 (capital virtual por estrategia; no toca el portafolio). Ver engine/src/sandbox/book.py')
+on conflict (key) do nothing;

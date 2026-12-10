@@ -202,3 +202,55 @@ async def test_run_opens_pending_with_compounding_size():
     assert db.rows[0]["side"] == 1
     res2 = await book.run(db, FakeMD(closes), cfg, now=now)          # misma vela: no duplica
     assert res2["opened"] == 0 and len(db.rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_books_are_independent_per_strategy():
+    """La pérdida del día de un libro no bloquea a otro; cada uno tiene su capital."""
+    db = FakeDB()
+    now = (T0 + pd.Timedelta(minutes=5 * 62)).to_pydatetime()
+    db.rows.append({"id": "x", "strategy_id": "s1", "status": "closed", "pnl_usd": -50.0, "savings_usd": 0.0,
+                    "exit_ts": now.isoformat()})
+    closes = [100.0] * 60 + [97.0]
+    strat = {"tf": "5m", "rmode": "R0", "trig": "P1", "a": 1, "b": 2, "universe": ["X/USDT"]}
+    cfg = {"enabled": True, "strategies": [{**strat, "id": "s1", "capital_usd": 100},
+                                           {**strat, "id": "s2", "capital_usd": 200, "notional_pct": 0.5}]}
+    res = await book.run(db, FakeMD(closes), cfg, now=now)
+    assert res["books"]["s1"]["blocked"] == "limite_perdida_diaria"
+    assert res["books"]["s1"]["equity"] == pytest.approx(50)
+    assert res["opened"] == 1
+    new = [r for r in db.rows if r["id"] != "x"][0]
+    assert new["strategy_id"] == "s2" and new["notional_usd"] == pytest.approx(100)
+
+
+def test_parity_with_js_backtest():
+    """El sandbox reproduce EXACTAMENTE el backtest research/e27/e27.js (172 operaciones, mismo resultado neto,
+    salida y lado) sobre una serie sintética fija. Fixture generada con research/e27/parity_gen.js."""
+    import json
+    from pathlib import Path
+    d = json.loads((Path(__file__).parent / "fixtures" / "e27_parity_js.json").read_text())
+    df = pd.DataFrame({"ts": pd.to_datetime(d["t"], unit="ms", utc=True), "open": d["o"], "high": d["h"],
+                       "low": d["l"], "close": d["c"]})
+    n, live, out = len(df), None, []
+    strat = {"id": "s", "tf": "5m", "rmode": "R0", "trig": "P1", "a": 1, "b": 2}
+    for i in range(n):
+        busy = False
+        if live is not None:
+            after = df[(df["ts"] > pd.Timestamp(live["last_bar_ts"])) & (df.index <= i)]
+            if not after.empty:
+                live = book.advance(live, after)
+            busy = True
+            if live["status"] == "closed":
+                out.append([live["net_ret"], live["exit_reason"], live["side"]])
+                live = None
+            elif live["status"] == "cancelled":
+                live = None
+        if busy or i < 30 or i >= n - 52:
+            continue
+        sub = df.iloc[: i + 1]
+        side = book.signal(sub, "P1", "R0", 0)
+        if side:
+            live = book.new_trade(strat, "X", side, sub.iloc[-1], float(book.wilder_atr(sub).iloc[-1]), 10.0)
+    assert len(out) == len(d["trades"]) == 172
+    for a, b in zip(out, d["trades"]):
+        assert a[0] == pytest.approx(b[0], abs=1e-12) and a[1] == b[1] and a[2] == b[2]
