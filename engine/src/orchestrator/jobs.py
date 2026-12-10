@@ -1435,6 +1435,40 @@ async def run_sandbox_book() -> None:
             await md.close()
 
 
+async def run_event_scanner() -> None:
+    """Cada 5 min (+45 s). Escáner de eventos E31 en sombra: solo escribe en event_shadow_signals y engine/data/.
+    Se apaga con config event_scanner -> enabled = false (en caliente). Con tope de tiempo: nunca bloquea al orquestador."""
+    import asyncio
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.research import event_scanner
+    try:
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        res = await asyncio.wait_for(
+            event_scanner.run(db, event_scanner.Http(), cfg.get(event_scanner.CONFIG_KEY, {}) or {}), timeout=240)
+        if res.get("events") or res.get("resolved") or res.get("backoff"):
+            log.info("event_scanner", **res)
+    except Exception as e:
+        log.error("event_scanner_failed", error=str(e) or type(e).__name__, exc_info=True)
+
+
+async def run_event_scanner_report() -> None:
+    """Diario 00:55 UTC. Resumen E31 por familia × lado × horizonte en alerts (category research)."""
+    import asyncio
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.research import event_scanner
+    try:
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        await asyncio.wait_for(event_scanner.daily_report(db, cfg.get(event_scanner.CONFIG_KEY, {}) or {}), timeout=60)
+    except Exception as e:
+        log.error("event_scanner_report_failed", error=str(e) or type(e).__name__, exc_info=True)
+
+
 async def run_scalper_lab_resolve() -> None:
     """Cada 5 min (+50 s). Laboratorio 1m: resuelve señales con >= 65 min (retornos, MFE/MAE, salidas simuladas)."""
     try:
