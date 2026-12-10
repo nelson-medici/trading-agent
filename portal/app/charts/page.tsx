@@ -172,6 +172,7 @@ export default function ChartsPage() {
   const [signals, setSignals] = useState<StrategySignal[]>([]);
   const [scalperTrades, setScalperTrades] = useState<ScalperTrade[]>([]);
   const [lastPrice, setLastPrice] = useState<number | null>(null);
+  const [candlesError, setCandlesError] = useState<string | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -194,22 +195,26 @@ export default function ChartsPage() {
   // Fetch de velas: primero intenta Binance para crypto, fallback a DB
   async function fetchFromBinance(tf: string, lim: number, sym: string = symbol): Promise<Candle[]> {
     const binanceSymbol = sym.replace("/", "");
-    const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${tf}&limit=${lim}`;
-    try {
-      const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      if (!resp.ok) return [];
-      const data = await resp.json();
-      return (data as any[]).map((k: any) => ({
-        time: new Date(k[0]).toISOString(),
-        open: Number(k[1]),
-        high: Number(k[2]),
-        low: Number(k[3]),
-        close: Number(k[4]),
-        volume: Number(k[5]),
-      }));
-    } catch {
-      return [];
+    // api.binance.com y, si falla (límite de pedidos, bloqueo, corte), el espejo de datos públicos.
+    for (const host of ["https://api.binance.com", "https://data-api.binance.vision"]) {
+      try {
+        const resp = await fetch(`${host}/api/v3/klines?symbol=${binanceSymbol}&interval=${tf}&limit=${lim}`, { signal: AbortSignal.timeout(8000) });
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        if (!Array.isArray(data) || data.length === 0) continue;
+        return (data as any[]).map((k: any) => ({
+          time: new Date(k[0]).toISOString(),
+          open: Number(k[1]),
+          high: Number(k[2]),
+          low: Number(k[3]),
+          close: Number(k[4]),
+          volume: Number(k[5]),
+        }));
+      } catch {
+        // prueba el siguiente host
+      }
     }
+    return [];
   }
 
   async function fetchCandles(): Promise<Candle[]> {
@@ -220,13 +225,14 @@ export default function ChartsPage() {
       if (fromBinance.length > 0) return fromBinance;
     }
     // Equities, o crypto si Binance no respondió
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("ohlcv")
       .select("ts, open, high, low, close, volume")
       .eq("symbol", symbol)
       .eq("timeframe", timeframe)
       .order("ts", { ascending: false })
       .limit(limit);
+    if (error) setCandlesError(`Error de la base: ${error.message}`);
     if (!data || data.length === 0) return [];
     return [...data].reverse().map((r: any) => ({
       time: r.ts,
@@ -265,13 +271,16 @@ export default function ChartsPage() {
         supabase.from("strategy_signals").select("*").eq("symbol", symbol).neq("action", "NONE").order("ts", { ascending: false }).limit(50),
         supabase.from("scalper_trades").select("*").eq("symbol", symbol).order("opened_at", { ascending: false }).limit(50),
       ]);
-      setCandles(candleData);
+      // Un refresco que falla (Binance y base vacías) no debe borrar un gráfico que ya se ve.
+      if (candleData.length > 0) { setCandles(candleData); setCandlesError(null); }
+      else setCandlesError((e) => e ?? "Binance y la base no devolvieron velas (revisá la sesión o la conexión).");
       if (candleData.length > 0) setLastPrice(candleData[candleData.length - 1].close);
       if (tradesRes.data) setTrades(tradesRes.data as Trade[]);
       if (posRes.data) setPositions(posRes.data as Position[]);
       if (sigRes.data) setSignals(sigRes.data as StrategySignal[]);
       if (scalperRes.data) setScalperTrades(scalperRes.data as ScalperTrade[]);
     }
+    setCandles([]); setCandlesError(null); // cambió activo/temporalidad: no mostrar velas del anterior
     load();
     // Refresh faster on 1m/5m (10s) vs normal (30s)
     const refreshMs = timeframe === "1m" ? 10000 : timeframe === "5m" ? 15000 : 30000;
@@ -867,7 +876,7 @@ export default function ChartsPage() {
           <div className={`border border-zinc-800 bg-zinc-950 p-2 ${panelAnalysis && analysisOpen ? "flex-1 min-w-0" : "w-full"}`}>
             {candles.length === 0 ? (
               <div className="h-[480px] flex items-center justify-center text-zinc-600 text-xs">
-                Sin datos OHLCV para {symbol} {timeframe}. Corré backfill o esperá al próximo tick del engine.
+                Sin datos OHLCV para {symbol} {timeframe}. {candlesError ?? "Corré backfill o esperá al próximo tick del engine."}
               </div>
             ) : (
               <CandlestickChart
