@@ -1412,6 +1412,15 @@ async def run_scalper_lab_record() -> None:
         log.error("scalper_lab_record_failed", error=str(e), exc_info=True)
 
 
+def sandbox_status(res: dict) -> dict:
+    """Resumen del último ciclo del sandbox para heartbeats.metrics (observabilidad: sin esto, "sin operaciones" y
+    "fallando" se ven igual desde la base)."""
+    return {"at": _utc_now_iso(), "ok": True, "skipped": res.get("skipped"), "opened": res.get("opened", 0),
+            "closed": res.get("closed", 0),
+            "books": {k: {"equity": v.get("equity"), "blocked": v.get("blocked")}
+                      for k, v in (res.get("books") or {}).items()}}
+
+
 async def run_sandbox_book() -> None:
     """Cada 5 min (+30 s). Sandbox de perps E27 con capital virtual: solo escribe en sandbox_trades.
     Se apaga con config sandbox.book -> enabled = false (en caliente)."""
@@ -1426,9 +1435,11 @@ async def run_sandbox_book() -> None:
         cfg = DBConfig(db)
         await cfg.refresh()
         res = await book.run(db, md, cfg.get(book.CONFIG_KEY, {}) or {})
+        RUNTIME["sandbox"] = sandbox_status(res)
         if res.get("opened") or res.get("closed"):
             log.info("sandbox_book", **res)
     except Exception as e:
+        RUNTIME["sandbox"] = {"at": _utc_now_iso(), "ok": False, "error": str(e)[:200]}
         log.error("sandbox_book_failed", error=str(e), exc_info=True)
     finally:
         if md is not None:
