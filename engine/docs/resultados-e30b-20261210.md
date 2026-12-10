@@ -7,7 +7,7 @@ moneda, sin huecos. Código: igual a `research/e28/e28_e29_e30.js` (E30.sim) con
 ## Principal (1 prueba) · PASA
 n 2452 trades en 456 días distintos, 59,4 % ganadoras, gan. media +2,75 % / pérd. media −3,12 %, **EV +0,365 %/trade,
 PF 1,29, p 0,035** (bootstrap por día, 5000).
-12 de 15 monedas con EV > 0 (BNB +1,21, XLM +0,94, LTC +0,74, BCH +0,53, ETC +0,52, AVAX +0,43, NEAR +0,42, AAVE +0,40,
+13 de 15 monedas con EV > 0 (BNB +1,21, XLM +0,94, LTC +0,74, BCH +0,53, ETC +0,52, AVAX +0,43, NEAR +0,42, AAVE +0,40,
 FIL +0,31, UNI +0,19, LINK +0,17, TRX +0,16, DOT +0,04; ADA −0,08, ATOM −0,11).
 Informativo d3-H4: n 9537, EV +0,189 %, PF 1,18, p 0,013.
 
@@ -17,7 +17,7 @@ Informativo d3-H4: n 9537, EV +0,189 %, PF 1,18, p 0,013.
 comprar caídas funciona cuando el mercado de fondo sube.
 
 ## Decisión
-- Como estaba preregistrado, el libro `wick5m_cascada` del sandbox pasa a 20 monedas (migración 026); tamaño 10 % y
+- Como estaba preregistrado, el libro `wick5m_cascada` del sandbox pasa a 20 monedas (migración 027); tamaño 10 % y
   máx. 10 abiertas para no recortar cascadas simultáneas. Frecuencia esperada ≈ 2 trades/día.
 - No entra al portafolio: EV reciente cercano a 0 y dependencia de régimen. Un filtro de régimen (p. ej. SMA200 diaria)
   es la próxima hipótesis (E30c), y se evalúa solo con datos prospectivos del sandbox o con un holdout nuevo.
