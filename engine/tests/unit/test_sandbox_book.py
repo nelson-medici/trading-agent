@@ -314,3 +314,99 @@ async def test_cancelled_trade_blocks_until_next_bar():
                     "last_bar_ts": last_bar.isoformat()})
     res = await book.run(db, FakeMD(closes), cfg, now=(last_bar + pd.Timedelta(minutes=6)).to_pydatetime())
     assert res["opened"] == 0
+
+
+# ------------------------------------------------------------------ E30 atrapa-mechas (W1)
+
+def _ohlc(rows):
+    """rows: [(open, high, low, close)] -> velas 5m desde T0."""
+    return pd.DataFrame([{"ts": T0 + pd.Timedelta(minutes=5 * i), "open": o, "high": h, "low": l, "close": c}
+                         for i, (o, h, l, c) in enumerate(rows)])
+
+
+def test_wick_fill_requires_open_above_and_trade_through():
+    base = [(100, 100, 100, 100)] * 12
+    assert book.wick_fill(_ohlc(base + [(99, 99, 94.9, 96)]), 0.05) == pytest.approx(95.0)
+    assert book.wick_fill(_ohlc(base + [(99, 99, 95.0, 96)]), 0.05) is None      # toca sin atravesar
+    assert book.wick_fill(_ohlc(base + [(94, 95, 93, 94)]), 0.05) is None        # abrió debajo: se saltea
+    assert book.wick_fill(_ohlc(base[:11] + [(99, 99, 94, 96)]), 0.05) is None   # menos de 13 velas
+
+
+def test_wick_trade_exits_only_by_time_with_taker_cost():
+    t = book.new_wick_trade({"id": "w", "tf": "5m"}, "X", _ohlc([(99, 99, 94.9, 96)]).iloc[0], 95.0, 20.0)
+    assert t["status"] == "open" and t["side"] == 1
+    path = bars([(200.0, 1.0, 96.0)] * 47)                       # ni subas ni caídas extremas lo cierran
+    t = book.advance(t, path)
+    assert t["status"] == "open" and t["bars_held"] == 47
+    t = book.advance(t, bars([(97.5, 96.0, 97.0)]).assign(ts=T0 + pd.Timedelta(minutes=5 * 48)))
+    assert t["status"] == "closed" and t["exit_reason"] == "time" and t["exit_price"] == 97.0
+    assert t["gross_ret"] == pytest.approx(97.0 / 95.0 - 1)
+    assert t["cost_ret"] == pytest.approx(0.0002 + 0.0005 + 0.0002 + 0.00005)
+
+
+def _e30_reference(df, d, H=48, cost=book.MAKER + book.TAKER + book.SLIP + book.FUND):
+    """Port literal de E30.sim (research/e28/e28_e29_e30.js), lado largo."""
+    o, l, c = df["open"].to_numpy(float), df["low"].to_numpy(float), df["close"].to_numpy(float)
+    out, busy = [], -1
+    for i in range(12, len(df) - H):
+        if i <= busy:
+            continue
+        lv = c[i - 12] * (1 - d)
+        if l[i] < lv and o[i] >= lv:
+            out.append(c[i + H] / lv - 1 - cost)
+            busy = i + H
+    return out
+
+
+def test_wick_parity_with_backtest_rule():
+    """El ciclo del sandbox (solo velas cerradas, una por ciclo) reproduce la regla preregistrada de E30."""
+    import numpy as np
+    rng = np.random.default_rng(7)
+    n = 4000
+    r = rng.normal(0, 0.004, n)
+    r[rng.integers(0, n, 40)] -= 0.06                            # cascadas
+    c = 100 * np.exp(np.cumsum(r))
+    o = np.r_[100.0, c[:-1]]
+    hi = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.002, n)))
+    lo = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.01, n)))
+    df = pd.DataFrame({"ts": [T0 + pd.Timedelta(minutes=5 * i) for i in range(n)], "open": o, "high": hi,
+                       "low": lo, "close": c})
+    ref = _e30_reference(df, 0.05)
+    live, out = None, []
+    for i in range(n):
+        if live is not None:
+            after = df[(df["ts"] > pd.Timestamp(live["last_bar_ts"])) & (df.index <= i)]
+            live = book.advance(live, after)
+            if live["status"] == "closed":
+                out.append(live["net_ret"])
+                live = None
+            continue                                             # cerró en esta vela: próxima señal desde i + 1
+        if i >= n - 48:
+            continue
+        px = book.wick_fill(df.iloc[: i + 1], 0.05)
+        if px is not None:
+            live = book.new_wick_trade({"id": "w", "tf": "5m"}, "X", df.iloc[i], px, 10.0)
+    assert len(ref) >= 20 and len(out) == len(ref)
+    assert out == pytest.approx(ref, abs=1e-12)
+
+
+@pytest.mark.asyncio
+async def test_run_opens_wick_trade_open_at_level():
+    db = FakeDB()
+
+    class MDW(FakeMD):
+        async def fetch_ohlcv(self, sym, tf, limit=300):
+            rows = await super().fetch_ohlcv(sym, tf, limit)
+            rows[-1].update(open=99.0, high=99.0, low=94.0, close=96.0)
+            return rows
+
+    closes = [100.0] * 61
+    cfg = {"enabled": True, "strategies": [{"id": "w", "tf": "5m", "rmode": "R0", "trig": "W1", "d": 0.05,
+                                             "capital_usd": 100, "notional_pct": 0.2, "universe": ["X/USDT"]}]}
+    now = (T0 + pd.Timedelta(minutes=5 * 62)).to_pydatetime()
+    res = await book.run(db, MDW(closes), cfg, now=now)
+    assert res["opened"] == 1
+    t = db.rows[0]
+    assert t["status"] == "open" and t["entry_price"] == pytest.approx(95.0) and t["notional_usd"] == pytest.approx(20)
+    res2 = await book.run(db, MDW(closes), cfg, now=now)          # misma vela: no duplica
+    assert res2["opened"] == 0 and len(db.rows) == 1

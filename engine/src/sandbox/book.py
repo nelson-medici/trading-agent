@@ -14,6 +14,10 @@ Reglas (las mismas que el backtest research/e27/e27.js; preregistro engine/docs/
   salida   : TP = a·ATR (límite maker, se llena si se atraviesa); SL = b·ATR (mercado); time stop 48 velas.
              En la vela del llenado solo cuenta el SL. Si SL y TP caen en la misma vela, gana el SL.
   costos   : perps VIP0: maker 0,02 %, taker 0,05 % + slippage 0,02 % en salidas a mercado, funding fijo 0,005 %.
+E30 "atrapa-mechas" (trig = "W1", preregistro engine/docs/prereg-e28-e29-bots-funding-grilla-20261210.md,
+pasó desarrollo y holdout el 2026-12-10): compra límite resting a d (def. 5 %) bajo el cierre de hace 12 velas 5m; si la
+última vela cerrada abrió por encima del nivel y su mínimo lo atravesó, la operación queda abierta AL NIVEL en esa vela.
+Sin TP ni SL: sale a mercado por time stop a las 48 velas (4 h), costo maker + taker + slippage + funding. Solo largos.
 Cada estrategia es un libro aparte con su propio capital virtual (`capital_usd` de la estrategia, o el global):
 una no frena ni financia a otra. Controles diarios por libro (día UTC): sin entradas nuevas si el P&L realizado del
 día ≤ −daily_loss_limit_pct o ≥ +daily_profit_lock_pct del capital de trading al inicio del día, o con max_open
@@ -144,6 +148,29 @@ def signal(df: pd.DataFrame, trig: str, rmode: str, reg: int) -> int:
             return -1
         return 0
     return 1 if long_ else -1 if short else 0
+
+
+def wick_fill(df: pd.DataFrame, d: float) -> float | None:
+    """E30: precio de llenado de la compra límite a `d` bajo el cierre de 12 velas antes, en la ÚLTIMA vela cerrada.
+    Se llena solo si la vela abrió en o sobre el nivel y su mínimo lo atravesó (las que abren debajo se saltean,
+    igual que el backtest)."""
+    if len(df) < 13:
+        return None
+    lv = float(df["close"].iloc[-13]) * (1 - d)
+    b = df.iloc[-1]
+    if float(b["low"]) < lv and float(b["open"]) >= lv:
+        return lv
+    return None
+
+
+def new_wick_trade(strategy: dict, symbol: str, bar: pd.Series, price: float, notional: float) -> dict:
+    """Operación E30 ya abierta al nivel en la vela del llenado; sin TP/SL efectivos (sale por time stop)."""
+    return {
+        "strategy_id": strategy["id"], "tf": strategy["tf"], "symbol": symbol, "side": 1, "status": "open",
+        "signal_ts": bar["ts"], "last_bar_ts": bar["ts"], "limit_price": price, "entry_price": price,
+        "entry_ts": bar["ts"], "tp": price * 1000.0, "sl": 0.0, "atr": None, "notional_usd": notional,
+        "bars_waited": 0, "bars_held": 0,
+    }
 
 
 # ------------------------------------------------------------------ ciclo de vida (puro)
@@ -356,17 +383,24 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             prev_end = last_end.get((sid, sym))
             if prev_end is not None and pd.Timestamp(df["ts"].iloc[-1]) <= prev_end:
                 continue
-            reg = 0
-            if strat["rmode"] == "R1":
-                d1, h4 = await bars(sym, "1d", 260), await bars(sym, "4h", 120)
-                reg = regime(d1["close"], h4["close"])
-            side = signal(df, strat["trig"], strat["rmode"], reg)
-            if not side:
-                continue
-            atr = float(wilder_atr(df).iloc[-1])
-            nt = new_trade(strat, sym, side, df.iloc[-1], atr,
-                           round(float(scfg["notional_pct"]) * st.trading_equity, 4))
-            nt["regime"] = reg
+            notional = round(float(scfg["notional_pct"]) * st.trading_equity, 4)
+            if strat["trig"] == "W1":
+                px = wick_fill(df, float(strat.get("d", 0.05)))
+                if px is None:
+                    continue
+                nt = new_wick_trade(strat, sym, df.iloc[-1], px, notional)
+                nt["regime"] = 0
+            else:
+                reg = 0
+                if strat["rmode"] == "R1":
+                    d1, h4 = await bars(sym, "1d", 260), await bars(sym, "4h", 120)
+                    reg = regime(d1["close"], h4["close"])
+                side = signal(df, strat["trig"], strat["rmode"], reg)
+                if not side:
+                    continue
+                atr = float(wilder_atr(df).iloc[-1])
+                nt = new_trade(strat, sym, side, df.iloc[-1], atr, notional)
+                nt["regime"] = reg
             try:
                 await db.insert(TABLE, _row(nt))
             except Exception as e:   # unicidad (strategy_id, symbol, signal_ts): ya registrada
