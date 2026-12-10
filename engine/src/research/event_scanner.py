@@ -69,7 +69,7 @@ Z_BOOK, BOOK_WIN_BARS, BOOK_MIN_BARS = 3.0, BARS_PER_DAY, BARS_PER_DAY // 2
 # límites de uso (públicos, sin credenciales)
 MAX_REQ_PER_MIN = 150
 MIN_INTERVAL_S = 60.0 / MAX_REQ_PER_MIN
-MAX_REQ_PER_RUN = 200
+MAX_REQ_PER_RUN = 120   # validador S1: con ~0,4-1 s por pedido queda lejos del timeout de 240 s del job
 HTTP_TIMEOUT_S = 10
 KLINE_LIMIT, METRIC_LIMIT = 1500, 500
 FUNDING_REFRESH_MS = 30 * 60_000
@@ -281,7 +281,7 @@ def resolve_row(row: dict, df: pd.DataFrame, funding: list[tuple[int, float]], f
             continue
         exit_ms = entry_ms + minutes * 60_000
         last_bar = exit_ms - BAR_MS
-        if not _has(df, last_bar, "close") or funding_through < exit_ms:
+        if not _has(df, last_bar, "close") or funding_through < exit_ms + 60_000:   # validador S5: margen por publicación tardía del corte
             continue
         upd[f"ret_long_{name}"] = float(df.at[last_bar, "close"]) / price - 1
         upd[f"funding_long_{name}"] = funding_between(funding, entry_ms, exit_ms)
@@ -308,17 +308,32 @@ def _days(now_ms: int, n: int) -> list[str]:
     return [(d0 - timedelta(days=i)).isoformat() for i in range(n, -1, -1)]
 
 
-def read_liquidations(book_dir: Path, symbol: str, now_ms: int, days: int = 8) -> pd.DataFrame | None:
-    """Liquidaciones del símbolo (ts_ms, side, usd) de los últimos `days` días, o None si no hay archivos."""
+def read_all_liquidations(book_dir: Path, now_ms: int, days: int = 8) -> pd.DataFrame | None:
+    """Liquidaciones de todos los símbolos (ts_ms, symbol, side, usd) de los últimos `days` días, o None sin archivos."""
     frames = []
     for d in _days(now_ms, days):
         f = _read_csv_any(book_dir / "_liquidations" / f"{d}.csv", ["ts_ms", "symbol", "side", "usd"])
         if f is not None and not f.empty:
-            frames.append(f[f["symbol"].astype(str).str.upper() == api_symbol(symbol)])
-    if not frames:
+            frames.append(f)
+    return pd.concat(frames, ignore_index=True) if frames else None
+
+
+def read_liquidations(book_dir: Path, symbol: str, now_ms: int, days: int = 8,
+                      all_liq: pd.DataFrame | None = None) -> pd.DataFrame | None:
+    """Liquidaciones del símbolo (ts_ms, side, usd), o None si no hay archivos. `all_liq` evita releer los archivos."""
+    if all_liq is None:
+        all_liq = read_all_liquidations(book_dir, now_ms, days)
+    if all_liq is None:
         return None
-    out = pd.concat(frames, ignore_index=True)
-    return out[["ts_ms", "side", "usd"]]
+    out = all_liq[all_liq["symbol"].astype(str).str.upper() == api_symbol(symbol)]
+    return out[["ts_ms", "side", "usd"]] if not out.empty else None
+
+
+def read_local(book_dir: Path, symbols: list[str], now_ms: int) -> dict:
+    """Todo lo que viene del grabador (liquidaciones y libro) en una pasada; se llama con asyncio.to_thread."""
+    all_liq = read_all_liquidations(book_dir, now_ms)
+    return {s: (read_liquidations(book_dir, s, now_ms, all_liq=all_liq) if all_liq is not None else None,
+                read_book_imb(book_dir, s, now_ms)) for s in symbols}
 
 
 def read_book_imb(book_dir: Path, symbol: str, now_ms: int, days: int = 2) -> pd.Series | None:
@@ -512,7 +527,8 @@ def note_premium(state: dict, premium) -> None:
             nxt[str(it.get("symbol", "")).upper()] = int(it["nextFundingTime"])
 
 
-async def sync_funding(get, state: dict, symbols: list[str], pending_exits: dict[str, int], now_ms: int) -> int:
+async def sync_funding(get, state: dict, symbols: list[str], pending_exits: dict[str, int], now_ms: int,
+                       cuts: dict | None = None) -> int:
     """Historial de funding liquidado (/fapi/v1/fundingRate), incremental. Se pide si pasaron 30 min desde la última
     consulta, si acaba de pasar el corte anunciado por premiumIndex, o si una fila pendiente necesita funding hasta
     una salida posterior a la última consulta."""
@@ -520,7 +536,8 @@ async def sync_funding(get, state: dict, symbols: list[str], pending_exits: dict
     for sym in symbols:
         k = api_symbol(sym)
         through = int(state["funding_through"].get(k, 0))
-        cut = int(state.get("next_funding", {}).get(k, 0)) + 5_000
+        # validador S2: el corte a comparar es el anunciado ANTES de refrescar premiumIndex en esta corrida
+        cut = int((cuts if cuts is not None else state.get("next_funding", {})).get(k, 0)) + 5_000
         need = (now_ms - through >= FUNDING_REFRESH_MS or pending_exits.get(k, 0) > through
                 or (cut <= now_ms and through < cut))
         if not need:
@@ -568,16 +585,21 @@ async def run(db, get, raw_cfg: dict | None, now: datetime | None = None, data_d
             if r.get(f"ret_long_{name}") is None and ex <= now_ms:
                 exits[k] = max(exits.get(k, 0), ex)
 
+    before = {s: data[s] for s in symbols}   # merge devuelve un objeto nuevo cuando cambia algo
     try:
+        cuts = dict(state.get("next_funding", {}))
         note_premium(state, await get("/fapi/v1/premiumIndex", {}))
         s = await sync_series(get, data, symbols, now_ms)
-        summary["requests"] = s["requests"] + 1 + await sync_funding(get, state, symbols, exits, now_ms)
-        for sym in s["changed"]:
-            save_cache(data_dir, sym, data[sym], now_ms)
+        summary["requests"] = s["requests"] + 1 + await sync_funding(get, state, symbols, exits, now_ms, cuts)
     except Backoff as e:
         summary["backoff"] = str(e)
         log.warning("event_scanner_backoff", detail=str(e))
-    save_state(data_dir, state)
+    finally:
+        # validador S1: se guarda lo bajado aunque la corrida se corte (retroceso o timeout del job)
+        for sym in symbols:
+            if data[sym] is not before[sym]:
+                save_cache(data_dir, sym, data[sym], now_ms)
+        save_state(data_dir, state)
 
     upto = last_closed_bar(now_ms)
     since = upto - (LOOKBACK_BARS - 1) * BAR_MS
@@ -586,15 +608,15 @@ async def run(db, get, raw_cfg: dict | None, now: datetime | None = None, data_d
     for r in recent:
         prior_by.setdefault(api_symbol(r["symbol"]), {}).setdefault(r["family"], []).append(ms_of(r["bar_ts"]))
 
+    local = await asyncio.to_thread(read_local, book_dir, symbols, now_ms)   # validador S3: fuera del loop de eventos
     rows: list[dict] = []
     for sym in symbols:
         k = api_symbol(sym)
         events = detect_market(data[sym], since, upto)
         events += detect_funding([(t, r) for t, r in state["funding"].get(k, [])], since, upto)
-        liq = read_liquidations(book_dir, sym, now_ms)
+        liq, imb = local[sym]
         if liq is not None:
             events += detect_liquidations(liq, since, upto)
-        imb = read_book_imb(book_dir, sym, now_ms)
         if imb is not None:
             events += detect_book(imb, since, upto)
         for ev in apply_cooldown(events, prior_by.get(k, {})):

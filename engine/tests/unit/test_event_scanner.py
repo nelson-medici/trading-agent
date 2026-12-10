@@ -339,7 +339,7 @@ async def test_run_idempotent_insert_and_resolution(tmp_path, monkeypatch):
 
 async def test_run_resolves_pending_with_cached_bars(tmp_path):
     entry = ms_of("2026-12-05 08:00")
-    now = datetime(2026, 12, 5, 12, 0, 45, tzinfo=timezone.utc)      # 4 h después de la entrada: 1 h y 4 h resueltos
+    now = datetime(2026, 12, 5, 12, 1, 45, tzinfo=timezone.utc)      # 4 h + margen de 60 s del funding: 1 h y 4 h resueltos
     now_ms = int(now.timestamp() * 1000)
     df = bars_for_resolution(entry, n=(now_ms - entry) // B)
     es.save_cache(tmp_path, "BTC", df, now_ms)
@@ -400,3 +400,29 @@ def test_universe_and_symbol_normalization():
     assert es.api_symbol("BTC/USDT") == "BTCUSDT" and es.db_symbol("1000PEPE") == "1000PEPE/USDT"
     assert es.normalize_symbols({"symbols": ["eth", "SOL/USDT"]}) == ["ETH", "SOL"]
     assert es.normalize_symbols({}) == es.UNIVERSE
+
+
+def test_view_net_sign_logic_in_migration():
+    """La vista calcula el neto por lado: largo = ret − 0,0014 − funding; corto = −ret − 0,0014 + funding (validador)."""
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parents[3] / "supabase/migrations/026_event_shadow_signals.sql").read_text()
+    flat = " ".join(sql.split())
+    assert "case when (v.variant = 'fade') = (s.fade_side = 'long') then h.ret - 0.0014 - coalesce(h.fund, 0) else -h.ret - 0.0014 + coalesce(h.fund, 0) end" in flat
+
+
+def test_sync_funding_uses_cut_announced_before_refresh():
+    """S2: si el corte anunciado antes de refrescar premiumIndex ya pasó, se pide funding aunque no hayan pasado 30 min."""
+    import asyncio
+    calls = []
+
+    async def get(path, params):
+        calls.append(params["symbol"])
+        return []
+    now_ms = 1_800_000_000_000
+    state = {"funding": {}, "funding_through": {"BTCUSDT": now_ms - 60_000},
+             "next_funding": {"BTCUSDT": now_ms + 8 * 3600_000}}          # ya refrescado al corte siguiente
+    asyncio.run(es.sync_funding(get, state, ["BTC"], {}, now_ms, cuts={"BTCUSDT": now_ms - 30_000}))
+    assert calls == ["BTCUSDT"]
+    calls.clear()
+    asyncio.run(es.sync_funding(get, state, ["BTC"], {}, now_ms))          # sin el corte previo no se habría pedido
+    assert calls == []
