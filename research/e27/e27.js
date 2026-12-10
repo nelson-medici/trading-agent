@@ -22,13 +22,17 @@
     }
     return { t: Float64Array.from(t), o: Float64Array.from(o), h: Float64Array.from(h), l: Float64Array.from(l), c: Float64Array.from(c) };
   }
+  // Caché en IndexedDB (sobrevive si se cierra la pestaña).
+  function idb() { return new Promise((ok, ko) => { const r = indexedDB.open('e27', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }); }
+  async function idbGet(k) { const db = await idb(); return new Promise(ok => { const q = db.transaction('k').objectStore('k').get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(undefined); }); }
+  async function idbPut(k, v) { const db = await idb(); return new Promise(ok => { const t = db.transaction('k', 'readwrite'); t.objectStore('k').put(v, k); t.oncomplete = () => ok(true); t.onerror = () => ok(false); }); }
   E.download = async function () {
     E.status = { done: [], err: [] };
     await Promise.all([0, 1, 2].map(async w => {
       for (let i = w; i < E.SYMS.length; i += 3) {
         const s = E.SYMS[i];
         if (E.data[s]) { E.status.done.push(s); continue; }
-        try { E.data[s] = series(s, E.START, E.DEV_END); E.data[s] = await E.data[s]; E.status.done.push(s); } catch (e) { E.status.err.push(String(e)); delete E.data[s]; }
+        try { const key = s + '-' + E.START + '-' + E.DEV_END; let X = await idbGet(key); if (!X) { X = await series(s, E.START, E.DEV_END); await idbPut(key, X); } E.data[s] = X; E.status.done.push(s); } catch (e) { E.status.err.push(String(e)); delete E.data[s]; }
       }
     }));
     E.status.ok = true;
