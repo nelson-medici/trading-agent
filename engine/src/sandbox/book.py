@@ -295,6 +295,30 @@ def closed(df: pd.DataFrame, minutes: int, now: datetime) -> pd.DataFrame:
     return df[df["ts"] + pd.Timedelta(minutes=minutes) <= pd.Timestamp(now)].reset_index(drop=True)
 
 
+MAX_CATCHUP_BARS = 3   # velas cerradas entre ciclos que se recuperan como máximo (motor caído: no se rellena más)
+_STATE: dict = {}       # en memoria del proceso: hora del ciclo anterior (al reiniciar, solo la última vela)
+
+
+def candidate_bars(df: pd.DataFrame, minutes: int, prev_run: datetime | None, now: datetime) -> list[int]:
+    """Índices (de la más vieja a la más nueva) de las velas cerradas a evaluar en este ciclo: siempre la última, más
+    las que cerraron después del ciclo anterior (si dos ciclos quedan a más de una vela de distancia, la del medio no se
+    pierde). Cada vela se evalúa una sola vez, en el primer ciclo después de su cierre; tope MAX_CATCHUP_BARS."""
+    n = len(df)
+    if n == 0:
+        return []
+    out = [n - 1]
+    if prev_run is not None and prev_run < now:
+        cut = pd.Timestamp(prev_run)
+        j = n - 2
+        while j >= 0 and len(out) < MAX_CATCHUP_BARS:
+            if pd.Timestamp(df["ts"].iloc[j]) + pd.Timedelta(minutes=minutes) > cut:
+                out.append(j)
+                j -= 1
+            else:
+                break
+    return sorted(out)
+
+
 _JSON_TS = ("signal_ts", "last_bar_ts", "entry_ts", "exit_ts")
 
 
@@ -331,6 +355,8 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             candles[key] = closed(_df(await md.fetch_ohlcv(sym, tf, limit=limit)), minutes, now)
         return candles[key]
 
+    prev_run = _STATE.get("last_run")
+    _STATE["last_run"] = now
     summary: dict = {"advanced": 0, "closed": 0, "opened": 0, "books": {}}
     busy: set[tuple[str, str]] = set()          # (estrategia, símbolo) que no abren en este ciclo
     still_live: set[tuple[str, str]] = set()    # pendientes/abiertas tras avanzar (cuentan para max_open)
@@ -381,26 +407,37 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             # Nunca señal en (o antes de) la última vela de una operación terminada: el backtest sigue en salida + 1
             # (cancelada: señal + 4). En 1h la misma vela sigue siendo la última cerrada durante 12 ciclos de 5 min.
             prev_end = last_end.get((sid, sym))
-            if prev_end is not None and pd.Timestamp(df["ts"].iloc[-1]) <= prev_end:
+            minutes = TF_MINUTES.get(strat["tf"], 5)
+            nt = None
+            for j in candidate_bars(df, minutes, prev_run, now):
+                bar_ts = pd.Timestamp(df["ts"].iloc[j])
+                if prev_end is not None and bar_ts <= prev_end:
+                    continue
+                sub = df.iloc[: j + 1]
+                notional = round(float(scfg["notional_pct"]) * st.trading_equity, 4)
+                if strat["trig"] == "W1":
+                    px = wick_fill(sub, float(strat.get("d", 0.05)))
+                    if px is None:
+                        continue
+                    nt = new_wick_trade(strat, sym, sub.iloc[-1], px, notional)
+                    nt["regime"] = 0
+                else:
+                    reg = 0
+                    if strat["rmode"] == "R1":
+                        # Régimen con las velas 1d/4h ya cerradas AL CIERRE de la vela evaluada (causal).
+                        at = (bar_ts + pd.Timedelta(minutes=minutes)).to_pydatetime()
+                        d1 = closed(await bars(sym, "1d", 260), 1440, at)
+                        h4 = closed(await bars(sym, "4h", 120), 240, at)
+                        reg = regime(d1["close"], h4["close"])
+                    side = signal(sub, strat["trig"], strat["rmode"], reg)
+                    if not side:
+                        continue
+                    atr = float(wilder_atr(sub).iloc[-1])
+                    nt = new_trade(strat, sym, side, sub.iloc[-1], atr, notional)
+                    nt["regime"] = reg
+                break
+            if nt is None:
                 continue
-            notional = round(float(scfg["notional_pct"]) * st.trading_equity, 4)
-            if strat["trig"] == "W1":
-                px = wick_fill(df, float(strat.get("d", 0.05)))
-                if px is None:
-                    continue
-                nt = new_wick_trade(strat, sym, df.iloc[-1], px, notional)
-                nt["regime"] = 0
-            else:
-                reg = 0
-                if strat["rmode"] == "R1":
-                    d1, h4 = await bars(sym, "1d", 260), await bars(sym, "4h", 120)
-                    reg = regime(d1["close"], h4["close"])
-                side = signal(df, strat["trig"], strat["rmode"], reg)
-                if not side:
-                    continue
-                atr = float(wilder_atr(df).iloc[-1])
-                nt = new_trade(strat, sym, side, df.iloc[-1], atr, notional)
-                nt["regime"] = reg
             try:
                 await db.insert(TABLE, _row(nt))
             except Exception as e:   # unicidad (strategy_id, symbol, signal_ts): ya registrada

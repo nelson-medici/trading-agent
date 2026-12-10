@@ -10,6 +10,14 @@ from src.sandbox import book
 T0 = pd.Timestamp("2026-12-10 00:00", tz="UTC")
 
 
+@pytest.fixture(autouse=True)
+def _reset_cycle_state():
+    """La hora del ciclo anterior vive en memoria del módulo: cada test arranca como un motor recién iniciado."""
+    book._STATE.clear()
+    yield
+    book._STATE.clear()
+
+
 def bars(rows):
     """rows: [(high, low, close)] -> velas 5m consecutivas desde T0 + 5m."""
     return pd.DataFrame([{"ts": T0 + pd.Timedelta(minutes=5 * (i + 1)), "open": c, "high": h, "low": l, "close": c}
@@ -410,6 +418,64 @@ async def test_run_opens_wick_trade_open_at_level():
     assert t["status"] == "open" and t["entry_price"] == pytest.approx(95.0) and t["notional_usd"] == pytest.approx(20)
     res2 = await book.run(db, MDW(closes), cfg, now=now)          # misma vela: no duplica
     assert res2["opened"] == 0 and len(db.rows) == 1
+
+
+class MDWick2(FakeMD):
+    """La mecha (cae 6 % y abre arriba del nivel) está en la ANTEÚLTIMA vela; la última es normal."""
+
+    async def fetch_ohlcv(self, sym, tf, limit=300):
+        rows = await super().fetch_ohlcv(sym, tf, limit)
+        rows[-2].update(open=99.0, high=99.0, low=94.0, close=96.0)
+        rows[-1].update(open=96.0, high=96.5, low=95.5, close=96.0)
+        return rows
+
+
+WCFG = {"enabled": True, "strategies": [{"id": "w", "tf": "5m", "rmode": "R0", "trig": "W1", "d": 0.05,
+                                          "capital_usd": 100, "notional_pct": 0.1, "universe": ["X/USDT"]}]}
+
+
+@pytest.mark.asyncio
+async def test_bar_between_two_spaced_cycles_is_not_lost():
+    """Ciclo anterior antes del cierre de la anteúltima vela y el actual después del cierre de la última (más de 5 min
+    entre ciclos): la vela del medio se evalúa igual y la mecha se registra con su propia vela de señal."""
+    db = FakeDB()
+    closes = [100.0] * 62
+    last_open = T0 + pd.Timedelta(minutes=5 * 61)
+    book._STATE["last_run"] = (last_open - pd.Timedelta(seconds=10)).to_pydatetime()    # antes del cierre de la -2
+    now = (last_open + pd.Timedelta(minutes=5, seconds=20)).to_pydatetime()
+    res = await book.run(db, MDWick2(closes), WCFG, now=now)
+    assert res["opened"] == 1
+    t = db.rows[0]
+    assert pd.Timestamp(t["signal_ts"]) == last_open - pd.Timedelta(minutes=5) and t["entry_price"] == pytest.approx(95.0)
+
+
+@pytest.mark.asyncio
+async def test_bar_already_seen_by_previous_cycle_is_not_reevaluated():
+    """Si el ciclo anterior ya vio cerrada la anteúltima vela (la evaluó como última), no se vuelve a evaluar."""
+    db = FakeDB()
+    closes = [100.0] * 62
+    last_open = T0 + pd.Timedelta(minutes=5 * 61)
+    book._STATE["last_run"] = (last_open + pd.Timedelta(seconds=30)).to_pydatetime()    # -2 ya estaba cerrada
+    now = (last_open + pd.Timedelta(minutes=5, seconds=20)).to_pydatetime()
+    res = await book.run(db, MDWick2(closes), WCFG, now=now)
+    assert res["opened"] == 0
+
+
+@pytest.mark.asyncio
+async def test_fresh_start_only_looks_at_last_bar():
+    db = FakeDB()
+    now = (T0 + pd.Timedelta(minutes=5 * 62, seconds=20)).to_pydatetime()
+    res = await book.run(db, MDWick2([100.0] * 62), WCFG, now=now)
+    assert res["opened"] == 0 and book._STATE["last_run"] == now
+
+
+def test_candidate_bars_cap_and_order():
+    df = _ohlc([(100, 100, 100, 100)] * 10)
+    now = (T0 + pd.Timedelta(minutes=50)).to_pydatetime()
+    assert book.candidate_bars(df, 5, None, now) == [9]
+    assert book.candidate_bars(df, 5, (T0 + pd.Timedelta(minutes=41)).to_pydatetime(), now) == [8, 9]
+    assert book.candidate_bars(df, 5, (T0 - pd.Timedelta(hours=1)).to_pydatetime(), now) == [7, 8, 9]
+    assert book.candidate_bars(df, 5, now, now) == [9]
 
 
 def test_sandbox_status_for_heartbeat():
