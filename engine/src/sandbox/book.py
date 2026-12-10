@@ -33,6 +33,8 @@ import structlog
 log = structlog.get_logger()
 
 TABLE = "sandbox_trades"
+DAILY_VIEW = "v_sandbox_daily"        # P&L y savings por (día UTC, estrategia): sin el tope de 1000 filas
+LAST_END_VIEW = "v_sandbox_last_end"  # última vela procesada de operaciones terminadas por (estrategia, símbolo)
 CONFIG_KEY = "sandbox.book"
 
 MAKER = 0.0002
@@ -211,14 +213,15 @@ class BookState:
     open_count: int
 
 
-def book_state(capital: float, closed: list[dict], open_count: int, now: datetime) -> BookState:
-    """Capital de trading = inicial + P&L cerrado − savings. P&L del día por exit_ts (día UTC)."""
-    day0 = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    pnl_all = sum(float(r.get("pnl_usd") or 0) for r in closed)
-    sav = sum(float(r.get("savings_usd") or 0) for r in closed)
-    today = [r for r in closed if r.get("exit_ts") and pd.Timestamp(r["exit_ts"]) >= pd.Timestamp(day0)]
-    pnl_today = sum(float(r.get("pnl_usd") or 0) for r in today)
-    sav_today = sum(float(r.get("savings_usd") or 0) for r in today)
+def book_state(capital: float, daily: list[dict], open_count: int, now: datetime) -> BookState:
+    """daily: filas {day (fecha UTC), pnl_usd, savings_usd} de un libro (vista v_sandbox_daily + cierres del ciclo).
+    Capital de trading = inicial + P&L cerrado − savings. P&L del día = filas del día UTC de `now`."""
+    today = now.astimezone(timezone.utc).date()
+    pnl_all = sum(float(r.get("pnl_usd") or 0) for r in daily)
+    sav = sum(float(r.get("savings_usd") or 0) for r in daily)
+    td = [r for r in daily if pd.Timestamp(r["day"]).date() == today]
+    pnl_today = sum(float(r.get("pnl_usd") or 0) for r in td)
+    sav_today = sum(float(r.get("savings_usd") or 0) for r in td)
     eq = capital + pnl_all - sav
     return BookState(trading_equity=eq, savings=sav, day_start_equity=eq - (pnl_today - sav_today),
                      day_pnl=pnl_today, open_count=open_count)
@@ -289,7 +292,9 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
         return {"skipped": "disabled"}
     now = now or datetime.now(timezone.utc)
     live = await db.select(TABLE, filters={"status": "pending"}) + await db.select(TABLE, filters={"status": "open"})
-    done = await db.select(TABLE, columns=["strategy_id", "pnl_usd", "savings_usd", "exit_ts"], filters={"status": "closed"})
+    daily = await db.select(DAILY_VIEW, columns=["day", "strategy_id", "pnl_usd", "savings_usd"])
+    last_end = {(r["strategy_id"], r["symbol"]): pd.Timestamp(r["last_bar_ts"])
+                for r in await db.select(LAST_END_VIEW) if r.get("last_bar_ts")}
     candles: dict[tuple[str, str], pd.DataFrame] = {}
 
     async def bars(sym: str, tf: str, limit: int) -> pd.DataFrame:
@@ -313,13 +318,16 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
         if nt["status"] == "closed":
             pnl, sav = settle(float(nt["net_ret"]), float(nt["notional_usd"]), float(cfg["savings_pct"]))
             nt.update(pnl_usd=pnl, savings_usd=sav)
-            done.append({"strategy_id": t["strategy_id"], "pnl_usd": pnl, "savings_usd": sav, "exit_ts": nt["exit_ts"]})
+            daily.append({"strategy_id": t["strategy_id"], "pnl_usd": pnl, "savings_usd": sav,
+                          "day": pd.Timestamp(nt["exit_ts"]).tz_convert("UTC").date().isoformat()})
             summary["closed"] += 1
         # También si cerró o se canceló en este ciclo: la próxima señal se evalúa desde la vela siguiente
         # (igual que el backtest: i = salida + 1; cancelada: señal + 4).
         busy.add((t["strategy_id"], t["symbol"]))
         if nt["status"] in ("pending", "open"):
             still_live.add((t["strategy_id"], t["symbol"]))
+        else:
+            last_end[(t["strategy_id"], t["symbol"])] = pd.Timestamp(nt["last_bar_ts"])
         upd = {k: v for k, v in _row(nt).items() if k != "id"}
         await db.update(TABLE, upd, {"id": t["id"]})
         summary["advanced"] += 1
@@ -328,7 +336,7 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
         sid = strat["id"]
         scfg = {**cfg, **{k: strat[k] for k in ("capital_usd", "notional_pct", "max_open", "daily_loss_limit_pct",
                                                   "daily_profit_lock_pct") if k in strat}}
-        st = book_state(float(scfg["capital_usd"]), [r for r in done if r.get("strategy_id") == sid],
+        st = book_state(float(scfg["capital_usd"]), [r for r in daily if r.get("strategy_id") == sid],
                         sum(1 for b in still_live if b[0] == sid), now)
         info = {"equity": round(st.trading_equity, 4), "savings": round(st.savings, 4),
                 "day_pnl": round(st.day_pnl, 4), "blocked": ""}
@@ -342,6 +350,11 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
                 break
             df = await bars(sym, strat["tf"], 300)
             if len(df) < 60:
+                continue
+            # Nunca señal en (o antes de) la última vela de una operación terminada: el backtest sigue en salida + 1
+            # (cancelada: señal + 4). En 1h la misma vela sigue siendo la última cerrada durante 12 ciclos de 5 min.
+            prev_end = last_end.get((sid, sym))
+            if prev_end is not None and pd.Timestamp(df["ts"].iloc[-1]) <= prev_end:
                 continue
             reg = 0
             if strat["rmode"] == "R1":

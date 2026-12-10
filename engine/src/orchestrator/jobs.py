@@ -1419,8 +1419,9 @@ async def run_sandbox_book() -> None:
     from src.core.config import DBConfig
     from src.data.market_crypto import CryptoMarketData
     from src.sandbox import book
-    md = CryptoMarketData()
+    md = None
     try:
+        md = CryptoMarketData()
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
@@ -1430,7 +1431,8 @@ async def run_sandbox_book() -> None:
     except Exception as e:
         log.error("sandbox_book_failed", error=str(e), exc_info=True)
     finally:
-        await md.close()
+        if md is not None:
+            await md.close()
 
 
 async def run_scalper_lab_resolve() -> None:

@@ -76,16 +76,15 @@ def test_settle_savings_only_on_wins():
 
 def test_book_state_and_daily_controls():
     now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
-    y = (now - timedelta(days=1)).isoformat()
-    closed = [{"pnl_usd": 10, "savings_usd": 4, "exit_ts": y},
-              {"pnl_usd": -13, "savings_usd": 0, "exit_ts": now.isoformat()}]
-    st = book.book_state(400, closed, 0, now)
+    daily = [{"day": "2026-12-09", "pnl_usd": 10, "savings_usd": 4},
+             {"day": "2026-12-10", "pnl_usd": -13, "savings_usd": 0}]
+    st = book.book_state(400, daily, 0, now)
     assert st.trading_equity == pytest.approx(393) and st.savings == pytest.approx(4)
     assert st.day_start_equity == pytest.approx(406) and st.day_pnl == pytest.approx(-13)
     cfg = {**book.DEFAULTS}
     ok, why = book.entries_allowed(st, cfg)
     assert not ok and why == "limite_perdida_diaria"      # −13 ≤ −3 % de 406
-    st2 = book.book_state(400, [{"pnl_usd": 13, "savings_usd": 5.2, "exit_ts": now.isoformat()}], 0, now)
+    st2 = book.book_state(400, [{"day": "2026-12-10", "pnl_usd": 13, "savings_usd": 5.2}], 0, now)
     assert book.entries_allowed(st2, cfg) == (False, "ganancia_del_dia_asegurada")
     st3 = book.book_state(400, [], 12, now)
     assert book.entries_allowed(st3, cfg) == (False, "max_abiertas")
@@ -145,14 +144,36 @@ def test_module_does_not_touch_portfolio():
                 assert not mod.startswith(bad) and not any(n.startswith(bad) for n in names), mod
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
                 isinstance(node.func.value, ast.Name) and node.func.value.id == "db":
-            assert isinstance(node.args[0], ast.Name) and node.args[0].id == "TABLE", ast.dump(node.args[0])
+            assert isinstance(node.args[0], ast.Name) and node.args[0].id in ("TABLE", "DAILY_VIEW", "LAST_END_VIEW"), \
+                ast.dump(node.args[0])
+            if node.func.attr != "select":
+                assert node.args[0].id == "TABLE"          # solo se escribe en sandbox_trades
 
 
 class FakeDB:
+    """Imita sandbox_trades y sus dos vistas (agregadas en Python como lo haría Postgres)."""
+
     def __init__(self):
         self.rows = []
 
     async def select(self, table, columns=None, filters=None, **kw):
+        if table == book.DAILY_VIEW:
+            agg = {}
+            for r in self.rows:
+                if r.get("status") != "closed":
+                    continue
+                k = (pd.Timestamp(r["exit_ts"]).tz_convert("UTC").date().isoformat(), r["strategy_id"])
+                a = agg.setdefault(k, {"day": k[0], "strategy_id": k[1], "pnl_usd": 0.0, "savings_usd": 0.0})
+                a["pnl_usd"] += float(r.get("pnl_usd") or 0)
+                a["savings_usd"] += float(r.get("savings_usd") or 0)
+            return list(agg.values())
+        if table == book.LAST_END_VIEW:
+            agg = {}
+            for r in self.rows:
+                if r.get("status") in ("closed", "cancelled") and r.get("last_bar_ts"):
+                    k = (r["strategy_id"], r["symbol"])
+                    agg[k] = max(agg.get(k, r["last_bar_ts"]), r["last_bar_ts"], key=lambda v: pd.Timestamp(v))
+            return [{"strategy_id": k[0], "symbol": k[1], "last_bar_ts": v} for k, v in agg.items()]
         assert table == book.TABLE
         return [dict(r) for r in self.rows if all(r.get(k) == v for k, v in (filters or {}).items())]
 
@@ -209,8 +230,8 @@ async def test_books_are_independent_per_strategy():
     """La pérdida del día de un libro no bloquea a otro; cada uno tiene su capital."""
     db = FakeDB()
     now = (T0 + pd.Timedelta(minutes=5 * 62)).to_pydatetime()
-    db.rows.append({"id": "x", "strategy_id": "s1", "status": "closed", "pnl_usd": -50.0, "savings_usd": 0.0,
-                    "exit_ts": now.isoformat()})
+    db.rows.append({"id": "x", "strategy_id": "s1", "symbol": "Z/USDT", "status": "closed", "pnl_usd": -50.0,
+                    "savings_usd": 0.0, "exit_ts": now.isoformat(), "last_bar_ts": T0.isoformat()})
     closes = [100.0] * 60 + [97.0]
     strat = {"tf": "5m", "rmode": "R0", "trig": "P1", "a": 1, "b": 2, "universe": ["X/USDT"]}
     cfg = {"enabled": True, "strategies": [{**strat, "id": "s1", "capital_usd": 100},
@@ -254,3 +275,42 @@ def test_parity_with_js_backtest():
     assert len(out) == len(d["trades"]) == 172
     for a, b in zip(out, d["trades"]):
         assert a[0] == pytest.approx(b[0], abs=1e-12) and a[1] == b[1] and a[2] == b[2]
+
+
+class FakeMD1h(FakeMD):
+    """Velas 1h que caen 3 % en la última; la vela cerrada más nueva es la misma durante varios ciclos."""
+
+
+@pytest.mark.asyncio
+async def test_1h_no_reentry_on_exit_bar_across_cycles():
+    """Bloqueante del validador: tras un stop en la vela X, ciclos de 5 min posteriores (X sigue siendo la última
+    vela 1h cerrada) NO deben abrir otra operación con señal en X."""
+    db = FakeDB()
+    closes = [100.0] * 60 + [97.0]
+    last_bar = T0 + pd.Timedelta(minutes=60 * 60)                  # apertura de la última vela 1h (97)
+    db.rows.append({"id": "old", "strategy_id": "s1", "symbol": "X/USDT", "status": "closed", "pnl_usd": -0.1,
+                    "savings_usd": 0.0, "exit_ts": last_bar.isoformat(), "last_bar_ts": last_bar.isoformat()})
+    cfg = {"enabled": True, "strategies": [{"id": "s1", "tf": "1h", "rmode": "R0", "trig": "P1", "a": 2, "b": 3,
+                                             "universe": ["X/USDT"]}]}
+    for k in range(3):                                              # tres ciclos dentro de la misma hora
+        now = (last_bar + pd.Timedelta(minutes=60 + 5 * k + 1)).to_pydatetime()
+        res = await book.run(db, FakeMD1h(closes), cfg, now=now)
+        assert res["opened"] == 0
+    # Con una vela nueva cerrada después del fin, sí puede volver a señalar
+    closes2 = closes + [94.0]
+    now = (last_bar + pd.Timedelta(minutes=121)).to_pydatetime()
+    res = await book.run(db, FakeMD1h(closes2), cfg, now=now)
+    assert res["opened"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_trade_blocks_until_next_bar():
+    db = FakeDB()
+    closes = [100.0] * 60 + [97.0]
+    cfg = {"enabled": True, "strategies": [{"id": "s1", "tf": "5m", "rmode": "R0", "trig": "P1", "a": 1, "b": 2,
+                                             "universe": ["X/USDT"]}]}
+    last_bar = T0 + pd.Timedelta(minutes=5 * 60)
+    db.rows.append({"id": "c", "strategy_id": "s1", "symbol": "X/USDT", "status": "cancelled",
+                    "last_bar_ts": last_bar.isoformat()})
+    res = await book.run(db, FakeMD(closes), cfg, now=(last_bar + pd.Timedelta(minutes=6)).to_pydatetime())
+    assert res["opened"] == 0
