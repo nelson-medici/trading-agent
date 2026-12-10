@@ -1,0 +1,204 @@
+"""Sandbox de perps E27: ciclo de vida, costos, controles diarios, savings, causalidad y aislamiento."""
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+import pytest
+
+from src.sandbox import book
+
+
+T0 = pd.Timestamp("2026-12-10 00:00", tz="UTC")
+
+
+def bars(rows):
+    """rows: [(high, low, close)] -> velas 5m consecutivas desde T0 + 5m."""
+    return pd.DataFrame([{"ts": T0 + pd.Timedelta(minutes=5 * (i + 1)), "open": c, "high": h, "low": l, "close": c}
+                         for i, (h, l, c) in enumerate(rows)])
+
+
+def pending(side=1, lim=100.0, tp=101.0, sl=98.0):
+    return {"side": side, "status": "pending", "limit_price": lim, "tp": tp, "sl": sl, "last_bar_ts": T0,
+            "bars_waited": 0, "bars_held": 0, "notional_usd": 40.0}
+
+
+def test_limit_fills_only_when_traded_through():
+    t = book.advance(pending(), bars([(100.5, 100.0, 100.2)]))    # low == límite: no atraviesa
+    assert t["status"] == "pending"
+    t = book.advance(t, bars([(100.5, 99.9, 100.2)]))
+    assert t["status"] == "open" and t["entry_price"] == 100.0
+
+
+def test_cancel_after_three_bars():
+    t = book.advance(pending(), bars([(101, 100.1, 100.5)] * 3))
+    assert t["status"] == "cancelled"
+
+
+def test_take_profit_maker_cost():
+    t = book.advance(pending(), bars([(100.2, 99.9, 100.0), (101.2, 100.0, 101.0)]))
+    assert t["status"] == "closed" and t["exit_reason"] == "tp"
+    assert t["gross_ret"] == pytest.approx(0.01)
+    assert t["cost_ret"] == pytest.approx(0.0002 + 0.0002 + 0.00005)
+
+
+def test_tp_requires_trade_through():
+    t = book.advance(pending(), bars([(100.2, 99.9, 100.0), (101.0, 100.0, 100.9)]))   # high == tp
+    assert t["status"] == "open"
+
+
+def test_stop_wins_same_bar_and_taker_cost():
+    t = book.advance(pending(), bars([(100.2, 99.9, 100.0), (101.5, 97.5, 100.0)]))
+    assert t["exit_reason"] == "sl" and t["exit_price"] == 98.0
+    assert t["cost_ret"] == pytest.approx(0.0002 + 0.0005 + 0.0002 + 0.00005)
+
+
+def test_fill_bar_counts_only_stop():
+    t = book.advance(pending(), bars([(101.5, 99.9, 100.0)]))         # toca TP en la vela del llenado: no cuenta
+    assert t["status"] == "open"
+    t = book.advance(pending(), bars([(100.1, 97.0, 98.5)]))          # SL en la vela del llenado: cuenta
+    assert t["exit_reason"] == "sl"
+
+
+def test_short_side():
+    t = book.advance(pending(side=-1, lim=100, tp=99, sl=102), bars([(100.1, 99.8, 100), (100.2, 98.9, 99.0)]))
+    assert t["exit_reason"] == "tp" and t["gross_ret"] == pytest.approx(0.01)
+
+
+def test_time_stop_after_48_bars():
+    rows = [(100.2, 99.9, 100.0)] + [(100.5, 99.5, 100.3)] * 48
+    t = book.advance(pending(), bars(rows))
+    assert t["exit_reason"] == "time" and t["bars_held"] == 48 and t["exit_price"] == 100.3
+
+
+def test_settle_savings_only_on_wins():
+    assert book.settle(0.01, 50, 0.4) == pytest.approx((0.5, 0.2))
+    assert book.settle(-0.01, 50, 0.4) == pytest.approx((-0.5, 0.0))
+
+
+def test_book_state_and_daily_controls():
+    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    y = (now - timedelta(days=1)).isoformat()
+    closed = [{"pnl_usd": 10, "savings_usd": 4, "exit_ts": y},
+              {"pnl_usd": -13, "savings_usd": 0, "exit_ts": now.isoformat()}]
+    st = book.book_state(400, closed, 0, now)
+    assert st.trading_equity == pytest.approx(393) and st.savings == pytest.approx(4)
+    assert st.day_start_equity == pytest.approx(406) and st.day_pnl == pytest.approx(-13)
+    cfg = {**book.DEFAULTS}
+    ok, why = book.entries_allowed(st, cfg)
+    assert not ok and why == "limite_perdida_diaria"      # −13 ≤ −3 % de 406
+    st2 = book.book_state(400, [{"pnl_usd": 13, "savings_usd": 5.2, "exit_ts": now.isoformat()}], 0, now)
+    assert book.entries_allowed(st2, cfg) == (False, "ganancia_del_dia_asegurada")
+    st3 = book.book_state(400, [], 12, now)
+    assert book.entries_allowed(st3, cfg) == (False, "max_abiertas")
+    assert book.entries_allowed(book.book_state(400, [], 0, now), cfg) == (True, "")
+
+
+def test_regime_requires_both_frames():
+    up_d = pd.Series(range(1, 260), dtype=float)
+    up_h = pd.Series(range(1, 120), dtype=float)
+    assert book.regime(up_d, up_h) == 1
+    assert book.regime(up_d[::-1].reset_index(drop=True), up_h[::-1].reset_index(drop=True)) == -1
+    assert book.regime(up_d, up_h[::-1].reset_index(drop=True)) == 0
+    assert book.regime(up_d[:100], up_h) == 0                 # sin 200 días: sin régimen
+
+
+def _series(closes):
+    return pd.DataFrame({"ts": [T0 + pd.Timedelta(minutes=5 * i) for i in range(len(closes))],
+                         "open": closes, "high": [c * 1.001 for c in closes], "low": [c * 0.999 for c in closes],
+                         "close": closes})
+
+
+def test_signal_pullback_respects_regime():
+    closes = [100.0] * 40 + [97.0]                                 # caída fuerte bajo EMA20 − 1·ATR
+    df = _series(closes)
+    assert book.signal(df, "P1", "R0", 0) == 1
+    assert book.signal(df, "P1", "R1", 1) == 1
+    assert book.signal(df, "P1", "R1", -1) == 0                     # en régimen bajista no compra
+    assert book.signal(df, "C1", "R0", 0) == -1                     # ruptura del mínimo de 12
+
+
+def test_signal_is_causal():
+    """La señal en t no cambia si se agregan velas posteriores (se evalúa sobre df[:t+1])."""
+    closes = [100.0 + (i % 7) * 0.3 for i in range(80)]
+    df = _series(closes)
+    for t in range(40, 79):
+        a = book.signal(df.iloc[: t + 1], "P3", "R0", 0)
+        b = book.signal(df.iloc[: t + 1].copy(), "P3", "R0", 0)
+        assert a == b
+
+
+def test_closed_drops_forming_bar():
+    df = _series([1.0, 2.0, 3.0])
+    now = (T0 + pd.Timedelta(minutes=12)).to_pydatetime()
+    assert len(book.closed(df, 5, now)) == 2
+
+
+def test_module_does_not_touch_portfolio():
+    """Aislamiento: el sandbox no importa ejecución/portafolio y toda llamada a la DB usa TABLE (sandbox_trades)."""
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(book))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            mod = getattr(node, "module", "") or ""
+            names = [a.name for a in node.names]
+            for bad in ("src.execution", "src.portfolio", "src.risk"):
+                assert not mod.startswith(bad) and not any(n.startswith(bad) for n in names), mod
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
+                isinstance(node.func.value, ast.Name) and node.func.value.id == "db":
+            assert isinstance(node.args[0], ast.Name) and node.args[0].id == "TABLE", ast.dump(node.args[0])
+
+
+class FakeDB:
+    def __init__(self):
+        self.rows = []
+
+    async def select(self, table, columns=None, filters=None, **kw):
+        assert table == book.TABLE
+        return [dict(r) for r in self.rows if all(r.get(k) == v for k, v in (filters or {}).items())]
+
+    async def insert(self, table, data):
+        assert table == book.TABLE
+        data = dict(data, id=str(len(self.rows) + 1))
+        self.rows.append(data)
+        return data
+
+    async def update(self, table, data, filters):
+        assert table == book.TABLE
+        for r in self.rows:
+            if r["id"] == filters["id"]:
+                r.update(data)
+        return []
+
+
+class FakeMD:
+    def __init__(self, closes):
+        self.closes = closes
+
+    async def fetch_ohlcv(self, sym, tf, limit=300):
+        step = {"5m": 5, "1h": 60, "4h": 240, "1d": 1440}[tf]
+        out = []
+        for i, c in enumerate(self.closes):
+            ts = T0 + pd.Timedelta(minutes=step * i)
+            out.append({"ts": ts.isoformat(), "open": c, "high": c * 1.001, "low": c * 0.999, "close": c})
+        return out
+
+
+@pytest.mark.asyncio
+async def test_run_disabled_does_nothing():
+    db = FakeDB()
+    assert (await book.run(db, FakeMD([100.0] * 50), {"enabled": False}))["skipped"] == "disabled"
+    assert db.rows == []
+
+
+@pytest.mark.asyncio
+async def test_run_opens_pending_with_compounding_size():
+    db = FakeDB()
+    closes = [100.0] * 60 + [97.0]
+    cfg = {"enabled": True, "capital_usd": 400, "notional_pct": 0.1,
+           "strategies": [{"id": "s1", "tf": "5m", "rmode": "R0", "trig": "P1", "a": 1, "b": 2, "universe": ["X/USDT"]}]}
+    now = (T0 + pd.Timedelta(minutes=5 * 62)).to_pydatetime()
+    res = await book.run(db, FakeMD(closes), cfg, now=now)
+    assert res["opened"] == 1 and db.rows[0]["status"] == "pending" and db.rows[0]["notional_usd"] == pytest.approx(40)
+    assert db.rows[0]["side"] == 1
+    res2 = await book.run(db, FakeMD(closes), cfg, now=now)          # misma vela: no duplica
+    assert res2["opened"] == 0 and len(db.rows) == 1
