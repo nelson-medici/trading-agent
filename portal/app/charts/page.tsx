@@ -173,6 +173,7 @@ export default function ChartsPage() {
   const [scalperTrades, setScalperTrades] = useState<ScalperTrade[]>([]);
   const [lastPrice, setLastPrice] = useState<number | null>(null);
   const [candlesError, setCandlesError] = useState<string | null>(null);
+  const dbErrRef = useRef<string | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -232,7 +233,7 @@ export default function ChartsPage() {
       .eq("timeframe", timeframe)
       .order("ts", { ascending: false })
       .limit(limit);
-    if (error) setCandlesError(`Error de la base: ${error.message}`);
+    dbErrRef.current = error ? `Error de la base: ${error.message}` : null;
     if (!data || data.length === 0) return [];
     return [...data].reverse().map((r: any) => ({
       time: r.ts,
@@ -263,6 +264,7 @@ export default function ChartsPage() {
 
   useEffect(() => {
     if (loading) return;
+    let cancelled = false;
     async function load() {
       const [candleData, tradesRes, posRes, sigRes, scalperRes] = await Promise.all([
         fetchCandles(),
@@ -271,21 +273,22 @@ export default function ChartsPage() {
         supabase.from("strategy_signals").select("*").eq("symbol", symbol).neq("action", "NONE").order("ts", { ascending: false }).limit(50),
         supabase.from("scalper_trades").select("*").eq("symbol", symbol).order("opened_at", { ascending: false }).limit(50),
       ]);
+      if (cancelled) return; // cambió activo/temporalidad mientras esperaba: descartar
       // Un refresco que falla (Binance y base vacías) no debe borrar un gráfico que ya se ve.
       if (candleData.length > 0) { setCandles(candleData); setCandlesError(null); }
-      else setCandlesError((e) => e ?? "Binance y la base no devolvieron velas (revisá la sesión o la conexión).");
+      else setCandlesError(dbErrRef.current ?? "Binance y la base no devolvieron velas (revisá la sesión o la conexión).");
       if (candleData.length > 0) setLastPrice(candleData[candleData.length - 1].close);
       if (tradesRes.data) setTrades(tradesRes.data as Trade[]);
       if (posRes.data) setPositions(posRes.data as Position[]);
       if (sigRes.data) setSignals(sigRes.data as StrategySignal[]);
       if (scalperRes.data) setScalperTrades(scalperRes.data as ScalperTrade[]);
     }
-    setCandles([]); setCandlesError(null); // cambió activo/temporalidad: no mostrar velas del anterior
+    setCandles([]); setCandlesError(null); setLastPrice(null); // cambió activo/temporalidad: no mostrar velas del anterior
     load();
     // Refresh faster on 1m/5m (10s) vs normal (30s)
     const refreshMs = timeframe === "1m" ? 10000 : timeframe === "5m" ? 15000 : 30000;
     const iv = setInterval(load, refreshMs);
-    return () => clearInterval(iv);
+    return () => { cancelled = true; clearInterval(iv); };
   }, [loading, symbol, timeframe, limit, supabase]);
 
   // EMAs
