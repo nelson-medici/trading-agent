@@ -68,3 +68,15 @@ Nelson: usar activos más chicos y volátiles donde el % de movimiento deje gana
 - Total: 2 universos × 2 marcos (5m, 1h) × 72 = 288 pruebas; BH q=0,05 sobre las 288. Criterio de aceptación igual, con
   "≥ 3 operaciones/día" reemplazado por "≥ 1 operación/día" para la familia swing y "≥ 5 de 8 monedas" en el universo B.
 - Holdout: a lo sumo 3 candidatas en total (Bonferroni /3), igual que antes.
+
+## Enmienda v1.2 (2026-12-10 ~04:55 UTC, ANTES de descargar datos; pedido de Nelson 04:09 UTC)
+Nelson quiere un enrutador activo × temporalidad (cada activo opera en el marco donde mejor se comporta) y sesgo diario por
+la apertura de NY.
+- Prueba RT (enrutador walk-forward), una por universo (2 pruebas más; BH sobre 290): para cada moneda se elige, con datos
+  de 2023 SOLAMENTE, la configuración (de las 144 del universo: 5m y 1h) con mayor EV neto 2023 entre las que tengan
+  n ≥ 30 y EV > 0; si ninguna, la moneda no opera. Se evalúa la cartera resultante en 2024 (serie diaria de 2024, t-test
+  de un lado). Acepta si pasa BH y PF 2024 > 1,10 y ≥ 1 operación/día. Para el holdout se re-elige con 2023–2024 y se
+  evalúa una vez en 2025–2026 (cuenta como una de las 3 candidatas).
+- Sesgo por apertura de NY: ya medido (ORB NY perdió en vivo; LAB-1M orb short +0,12 % maker n32 en observación). No se
+  suma a esta grilla; queda en LAB-1M/fade NY con revisión 2026-12-31.
+- El "holdeo" de BTC en 1d lo cubre Core (core_accum, E26); no entra en esta grilla.
