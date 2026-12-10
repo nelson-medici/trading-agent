@@ -1412,6 +1412,29 @@ async def run_scalper_lab_record() -> None:
         log.error("scalper_lab_record_failed", error=str(e), exc_info=True)
 
 
+async def run_sandbox_book() -> None:
+    """Cada 5 min (+30 s). Sandbox de perps E27 con capital virtual: solo escribe en sandbox_trades.
+    Se apaga con config sandbox.book -> enabled = false (en caliente)."""
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.data.market_crypto import CryptoMarketData
+    from src.sandbox import book
+    md = None
+    try:
+        md = CryptoMarketData()
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        res = await book.run(db, md, cfg.get(book.CONFIG_KEY, {}) or {})
+        if res.get("opened") or res.get("closed"):
+            log.info("sandbox_book", **res)
+    except Exception as e:
+        log.error("sandbox_book_failed", error=str(e), exc_info=True)
+    finally:
+        if md is not None:
+            await md.close()
+
+
 async def run_scalper_lab_resolve() -> None:
     """Cada 5 min (+50 s). Laboratorio 1m: resuelve señales con >= 65 min (retornos, MFE/MAE, salidas simuladas)."""
     try:

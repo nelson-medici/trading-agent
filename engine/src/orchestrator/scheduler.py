@@ -97,6 +97,10 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_scalper_lab_resolve, CronTrigger(minute="*/5", second=50), id="scalper_lab_resolve",
                       max_instances=1, coalesce=True, misfire_grace_time=60)
 
+    # E27: sandbox de perps simulado (capital virtual propio, no toca el portafolio), 30 s después de cada cierre de 5m
+    scheduler.add_job(jobs.run_sandbox_book, CronTrigger(minute="*/5", second=30), id="sandbox_book",
+                      max_instances=1, coalesce=True, misfire_grace_time=60)
+
     # E17: salud del grabador de microestructura (proceso aparte); avisa si se detuvo
     scheduler.add_job(jobs.run_recorder_health, IntervalTrigger(minutes=30), id="recorder_health",
                       max_instances=1, coalesce=True)
