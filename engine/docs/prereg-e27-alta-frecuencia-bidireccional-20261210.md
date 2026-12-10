@@ -56,3 +56,15 @@ operativo con n ≥ 30 prospectivo, EV neto > 0 (IC95) y PF > 1,2 (regla SHADOW-
 ## Si no pasa
 Se registra como refutado; el próximo paso es información nueva (E22 long/short, E17 microestructura), no otra grilla de
 precio.
+
+## Enmienda v1.1 (2026-12-10 ~04:45 UTC, ANTES de descargar datos; pedido de Nelson 04:07 UTC)
+Nelson: usar activos más chicos y volátiles donde el % de movimiento deje ganancia, y capturar tramos multi-día (BTC
+42k→52k→baja) en ambos sentidos.
+- Universo B (alts volátiles, se reporta aparte): NEAR INJ OP APT FIL ATOM ARB SUI. Las que listaron después de 2023-01
+  (ARB 2023-03, SUI 2023-05) entran desde que tienen 200 días de diario (el filtro R1 lo exige solo; en R0 desde 30 días).
+  Sesgo de supervivencia reconocido: es la lista de hoy; se compensa exigiendo el mismo criterio que el universo A.
+- Familia swing (S): los mismos gatillos P1/P2/P3/C1 y la misma grilla a/b, calculados sobre velas 1h agregadas desde 5m;
+  ATR14 de 1h; orden límite válida 3 velas de 1h; time stop 48 velas de 1h (2 días). Régimen igual (diario + 4h).
+- Total: 2 universos × 2 marcos (5m, 1h) × 72 = 288 pruebas; BH q=0,05 sobre las 288. Criterio de aceptación igual, con
+  "≥ 3 operaciones/día" reemplazado por "≥ 1 operación/día" para la familia swing y "≥ 5 de 8 monedas" en el universo B.
+- Holdout: a lo sumo 3 candidatas en total (Bonferroni /3), igual que antes.
