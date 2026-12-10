@@ -410,3 +410,10 @@ async def test_run_opens_wick_trade_open_at_level():
     assert t["status"] == "open" and t["entry_price"] == pytest.approx(95.0) and t["notional_usd"] == pytest.approx(20)
     res2 = await book.run(db, MDW(closes), cfg, now=now)          # misma vela: no duplica
     assert res2["opened"] == 0 and len(db.rows) == 1
+
+
+def test_sandbox_status_for_heartbeat():
+    from src.orchestrator.jobs import sandbox_status
+    st = sandbox_status({"opened": 1, "closed": 0, "books": {"w": {"equity": 100.0, "blocked": "", "day_pnl": 0}}})
+    assert st["ok"] is True and st["opened"] == 1 and st["books"] == {"w": {"equity": 100.0, "blocked": ""}}
+    assert sandbox_status({"skipped": "disabled"})["skipped"] == "disabled"
