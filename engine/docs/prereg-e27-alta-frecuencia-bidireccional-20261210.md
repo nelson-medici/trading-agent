@@ -1,6 +1,6 @@
 # Preregistro E27 · Alta frecuencia bidireccional con contexto top-down (2026-12-10)
 
-Registrado 2026-12-10 ~04:30 UTC, ANTES de descargar datos o correr nada. Pedido de Nelson (10/12): "el sistema no opera";
+Registrado 2026-12-10 (commit 4a85aa4, 04:07 UTC), ANTES de descargar datos o correr nada. Pedido de Nelson (10/12): "el sistema no opera";
 quiere operaciones diarias, ganando en baja (cortos) y en alza. Meta temporal: EV neto > 0 y PF > 1 después de costos.
 
 ## Hipótesis
@@ -57,7 +57,7 @@ operativo con n ≥ 30 prospectivo, EV neto > 0 (IC95) y PF > 1,2 (regla SHADOW-
 Se registra como refutado; el próximo paso es información nueva (E22 long/short, E17 microestructura), no otra grilla de
 precio.
 
-## Enmienda v1.1 (2026-12-10 ~04:45 UTC, ANTES de descargar datos; pedido de Nelson 04:07 UTC)
+## Enmienda v1.1 (2026-12-10, commit b2a4926, 04:08 UTC, ANTES de descargar datos; pedido de Nelson 04:07 UTC)
 Nelson: usar activos más chicos y volátiles donde el % de movimiento deje ganancia, y capturar tramos multi-día (BTC
 42k→52k→baja) en ambos sentidos.
 - Universo B (alts volátiles, se reporta aparte): NEAR INJ OP APT FIL ATOM ARB SUI. Las que listaron después de 2023-01
@@ -69,7 +69,7 @@ Nelson: usar activos más chicos y volátiles donde el % de movimiento deje gana
   "≥ 3 operaciones/día" reemplazado por "≥ 1 operación/día" para la familia swing y "≥ 5 de 8 monedas" en el universo B.
 - Holdout: a lo sumo 3 candidatas en total (Bonferroni /3), igual que antes.
 
-## Enmienda v1.2 (2026-12-10 ~04:55 UTC, ANTES de descargar datos; pedido de Nelson 04:09 UTC)
+## Enmienda v1.2 (2026-12-10, commit 919be2e, 04:10 UTC, ANTES de descargar datos; pedido de Nelson 04:09 UTC)
 Nelson quiere un enrutador activo × temporalidad (cada activo opera en el marco donde mejor se comporta) y sesgo diario por
 la apertura de NY.
 - Prueba RT (enrutador walk-forward), una por universo (2 pruebas más; BH sobre 290): para cada moneda se elige, con datos

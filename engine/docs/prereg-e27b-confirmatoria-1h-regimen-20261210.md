@@ -1,4 +1,4 @@
-# Preregistro E27b · confirmatoria en holdout: régimen top-down + retroceso 1h (2026-12-10 ~05:45 UTC)
+# Preregistro E27b · confirmatoria en holdout: régimen top-down + retroceso 1h (2026-12-10, commit adea013 04:37 UTC; descarga del holdout iniciada 04:37:33 UTC)
 
 Registrado ANTES de descargar velas posteriores a 2024-12-31. E27 quedó REFUTADO por su criterio (0/290 BH); esto es un
 experimento nuevo, declarado como tal: una sola hipótesis elegida en desarrollo, probada una vez en datos nunca vistos.

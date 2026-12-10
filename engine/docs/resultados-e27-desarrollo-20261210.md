@@ -1,4 +1,4 @@
-# E27 · resultados de desarrollo (2026-12-10, ~05:40 UTC)
+# E27 · resultados de desarrollo (2026-12-10, ~04:35 UTC)
 
 Preregistro: prereg-e27-alta-frecuencia-bidireccional-20261210.md (4a85aa4, enmiendas b2a4926 y 919be2e, antes de
 descargar datos). Script: research/e27/e27.js (36a39c7 + caché 2d4d7b7). 20 monedas, velas 5m spot 2022-05 → 2024-12,
