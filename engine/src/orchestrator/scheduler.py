@@ -101,6 +101,12 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_sandbox_book, CronTrigger(minute="*/5", second=30), id="sandbox_book",
                       max_instances=1, coalesce=True, misfire_grace_time=60)
 
+    # E31 Parte B: escáner de eventos en sombra (OI, flujo, funding, ratios, liquidaciones, libro), 45 s tras el cierre de 5m
+    scheduler.add_job(jobs.run_event_scanner, CronTrigger(minute="*/5", second=45), id="event_scanner",
+                      max_instances=1, coalesce=True, misfire_grace_time=60)
+    scheduler.add_job(jobs.run_event_scanner_report, CronTrigger(hour=0, minute=55), id="event_scanner_report",
+                      max_instances=1, coalesce=True, misfire_grace_time=600)
+
     # E17: salud del grabador de microestructura (proceso aparte); avisa si se detuvo
     scheduler.add_job(jobs.run_recorder_health, IntervalTrigger(minutes=30), id="recorder_health",
                       max_instances=1, coalesce=True)
