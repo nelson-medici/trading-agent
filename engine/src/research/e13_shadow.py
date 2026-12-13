@@ -24,16 +24,28 @@ Decisiones de interpretación (fijadas aquí):
     ventana, que cubre a los eventos previos al start, no guardados). Aparte, no se inserta ningún evento nuevo cuyo T1
     caiga en [t1, event_end_ts + COOLDOWN] de una fila guardada (ni al revés).
   * Caída larga del motor: una fila 'open' cuyo T1 ya salió de la zona detectable no se puede recomputar: no se toca y
-    se emite UNA alerta research warning (marca stale_alerted_at en la fila). Si entre la última corrida (config
-    e13_shadow_lastbar) y el inicio de la zona detectable quedó un hueco de velas, se emite UNA alerta informativa con
-    el rango no observado (los eventos ahí no se pueden recuperar ni rellenar).
-  * Limitación residual: eventos anteriores a la zona (> ~53 días) no se ven; su cooldown ya venció para entonces.
+    se emite UNA alerta research warning (marca stale_alerted_at en la fila).
+  * Alcance del cooldown (MAX_REACH): un evento previo cuyo cooldown pudiera cubrir la vela i empezó como mucho
+    MAX_REACH = len(THRESHOLDS)·HOLD + COOLDOWN = 3·72 + 72 = 288 velas antes. Con 3 umbrales, cada cruce posterior al
+    T1 ocurre antes del fin vigente del evento (si no, ya no habría cruce), así que último cruce <= T1 + 2·72, fin de
+    evento (último cruce + HOLD) <= T1 + 216 y fin del cooldown <= T1 + 288. Por eso `detect` solo propone un evento
+    NUEVO (no `known`) en la vela i si z24 es válido (no NaN) en todas las velas [i - MAX_REACH, i] de la ventana: así
+    cualquier evento previo que pudiera bloquearlo cae dentro de la zona observada. Los candidatos descartados por
+    esta regla igual bloquean (cooldown) a los siguientes pero no se emiten: se prefiere perder un evento a inventar
+    un T1 fantasma (cola de un evento real cuyo T1 salió de la zona, o ventana corta si falla el 2.º pedido).
+  * Hueco tras caída: si la última vela procesada (archivo local engine/data/e13_shadow_state.json, NO la tabla
+    config, que tiene trigger de auditoría; ausente/corrupto = sin dato y sin alerta) es anterior al inicio de la zona
+    donde se pueden registrar eventos, se emite UNA alerta research WARNING con el rango exacto: los eventos con T1 ahí
+    se pierden (nunca se rellenan ni se adivinan). Con ventana corta (< 1 + MAX_REACH velas válidas) no se registra
+    nada, se loguea warning y no se avanza la última vela, de modo que el hueco se alerta al recuperar la ventana.
   * Pin de reglas: las constantes preregistradas están hardcodeadas aquí; si el script de backtest no coincide
     (umbrales, HOLD, COOLDOWN, STOP, FEE, σ 720) run() no escribe nada y devuelve {"skipped": "rules_mismatch"}.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,7 +60,7 @@ START_KEY = "e13_shadow_start"
 TABLE = "e13_shadow_events"
 LIMIT = 1000          # velas por pedido (máximo de Binance)
 N_REQUESTS = 2        # 2 pedidos -> ~2000 velas 1h
-LASTBAR_KEY = "e13_shadow_lastbar"
+STATE_FILE = Path(__file__).resolve().parents[2] / "data" / "e13_shadow_state.json"  # engine/data: ignorado por git
 # Reglas preregistradas (prereg E13 v1.1 / E13-S): fijas aquí; el script de backtest debe coincidir.
 PIN_THRESHOLDS, PIN_HOLD, PIN_COOLDOWN, PIN_STOP, PIN_FEE, PIN_SIGMA_WINDOW = (-3.0, -4.5, -6.0), 72, 72, 0.18, 0.002, 720
 DEFAULTS: dict = {"enabled": False, "symbols": ["BTC/USDT", "ETH/USDT"], "alloc_usd": 30.0}
@@ -59,6 +71,7 @@ e13 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(e13)
 
 THRESHOLDS, HOLD, COOLDOWN, STOP, FEE = e13.THRESHOLDS, e13.HOLD, e13.COOLDOWN, e13.STOP, e13.FEE
+MAX_REACH = len(THRESHOLDS) * HOLD + COOLDOWN  # 288 velas: ver docstring
 
 
 def rules_mismatches() -> list[str]:
@@ -80,6 +93,16 @@ def rules_mismatches() -> list[str]:
             bad.append(f"ventana sigma != {PIN_SIGMA_WINDOW}")
     except Exception as e:  # noqa: BLE001
         bad.append(f"z24 no verificable: {e}")
+    try:  # funciones de retorno/costo: comportamiento contra valores calculados a mano
+        checks = (("_wavg([100,50])", e13._wavg([100.0, 50.0]), 200 / 3),                       # media armónica
+                  ("ladder_ret_deployed", e13.ladder_ret_deployed([100.0, 50.0], 110.0, 0.002), 0.648),  # (0,098+1,198)/2
+                  ("ladder_ret", e13.ladder_ret([100.0, 50.0], 110.0, 0.002), 0.432),           # 1,296/3
+                  ("single_ret", e13.single_ret(100.0, 110.0, 0.002), 0.098))
+        for name, got_v, want in checks:
+            if not abs(got_v - want) < 1e-9:
+                bad.append(f"{name}={got_v!r} esperado={want!r}")
+    except Exception as e:  # noqa: BLE001
+        bad.append(f"funciones de retorno no verificables: {e}")
     return bad
 
 
@@ -87,6 +110,7 @@ _IMPORT_MISMATCH = rules_mismatches()
 if _IMPORT_MISMATCH:
     log.error("e13_shadow_rules_mismatch", detail=_IMPORT_MISMATCH)
 
+_MISMATCH_LOGGED: set = set()  # (símbolo, T1) ya logueados como e13_shadow_mismatch
 _STATE: dict = {}  # cache en memoria del start (la fuente durable es la tabla/config)
 
 
@@ -149,7 +173,9 @@ def single_progress(o, l, c, i1: int) -> dict:
 def detect(df: pd.DataFrame, start_ts, blocked_until=None, known=None) -> list[dict]:
     """Eventos con T1 (cierre de la vela del cruce) > start_ts. df: velas 1h CERRADAS, índice = apertura UTC.
     blocked_until: no abre eventos cuya vela de cruce abra antes (cooldown de las filas guardadas); `known`: T1 de
-    eventos ya guardados, exentos del bloqueo (se recomputan)."""
+    eventos ya guardados, exentos del bloqueo y de la regla MAX_REACH (se recomputan).
+    Un evento NUEVO solo se propone si z24 es válido en todas las velas [i - MAX_REACH, i] (ver docstring del módulo);
+    los candidatos que no la cumplen igual bloquean por cooldown pero no se emiten."""
     if len(df) == 0:
         return []
     blk = None if blocked_until is None else _utc(blocked_until)
@@ -157,6 +183,12 @@ def detect(df: pd.DataFrame, start_ts, blocked_until=None, known=None) -> list[d
     start = pd.Timestamp(start_ts)
     start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
     z = e13.z24(df["close"])
+    nan_cum = np.cumsum(np.isnan(z))
+
+    def reach_ok(i: int) -> bool:
+        lo = i - MAX_REACH
+        return lo >= 0 and nan_cum[i] - (nan_cum[lo - 1] if lo > 0 else 0) == 0
+
     o, l, c = df["open"].to_numpy(float), df["low"].to_numpy(float), df["close"].to_numpy(float)
     idx, hour = df.index, pd.Timedelta(hours=1)
     out, allowed = [], 0
@@ -171,6 +203,8 @@ def detect(df: pd.DataFrame, start_ts, blocked_until=None, known=None) -> list[d
         allowed = lad["event_end"] + COOLDOWN  # bloquea aunque el evento quede antes del start
         if t1 <= start:
             continue
+        if t1 not in known and not reach_ok(i1):
+            continue  # bloquea (arriba) pero no se emite: no se puede descartar un evento previo no observado
         sg = single_progress(o, l, c, i1)
         tranches = [{"level": THRESHOLDS[k], "cross_bar_ts": idx[ei - 1].isoformat(), "entry_ts": idx[ei].isoformat(),
                      "entry_price": p} for k, (ei, p) in enumerate(zip(lad["entry_idx"], lad["entries"]))]
@@ -295,18 +329,23 @@ def _conflicts(ev: dict, rows: list[dict]) -> bool:
     return False
 
 
-async def _load_lastbar(db) -> tuple[dict, bool]:
-    cfg = await db.select("config", filters={"key": LASTBAR_KEY})
-    return ((cfg[0].get("value") or {}), True) if cfg else ({}, False)
-
-
-async def _save_lastbar(db, value: dict, exists: bool) -> None:
+def _load_lastbar() -> dict:
+    """Última vela procesada por símbolo (archivo local). Ausente o corrupto = sin dato."""
     try:
-        if exists:
-            await db.update("config", {"value": value}, {"key": LASTBAR_KEY})
-        else:
-            await db.insert("config", {"key": LASTBAR_KEY, "value": value, "category": "research",
-                                       "description": "Última vela 1h procesada por la sombra E13-S (detecta huecos); no editar"})
+        data = json.loads(Path(STATE_FILE).read_text())
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_lastbar(value: dict) -> None:
+    """Escritura atómica (tmp + replace); un fallo no rompe el ciclo."""
+    try:
+        path = Path(STATE_FILE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(value, sort_keys=True))
+        os.replace(tmp, path)
     except Exception as e:  # noqa: BLE001
         log.error("e13_shadow_lastbar_failed", error=str(e))
 
@@ -323,7 +362,7 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
     now = now or datetime.now(timezone.utc)
     alloc = float(cfg["alloc_usd"])
     start = await _get_start(db, now)
-    lastbar, lastbar_exists = await _load_lastbar(db)
+    lastbar = _load_lastbar()
     new_lastbar = dict(lastbar)
     hour = pd.Timedelta(hours=1)
     summary: dict = {"start": start.isoformat(), "inserted": 0, "updated": 0, "closed": 0, "mismatch": 0, "stale": 0,
@@ -336,7 +375,8 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
         df = df.set_index("ts")
         z = e13.z24(df["close"])
         valid = np.nonzero(~np.isnan(z))[0]
-        zone_start = df.index[int(valid[0])] if len(valid) else None  # apertura de la 1ª vela con z válido
+        # apertura de la 1ª vela donde se puede registrar un evento nuevo (z válido en las MAX_REACH previas)
+        usable_start = df.index[int(valid[0]) + MAX_REACH] if len(valid) and int(valid[0]) + MAX_REACH < len(df) else None
         last_close = df.index[-1] + hour
         rows = await db.select(TABLE, filters={"symbol": sym})
         stored = {_utc(r["t1_cross_ts"]): r for r in rows}
@@ -367,9 +407,11 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             else:  # cerrada: inmutable
                 if _differs(cur, row):
                     summary["mismatch"] += 1
-                    log.warning("e13_shadow_mismatch", symbol=sym, t1=_ts(ev["t1_cross_ts"]),
-                                stored_exit=cur.get("exit_price"), new_exit=row["exit_price"],
-                                stored_ret=cur.get("ret_deployed_net"), new_ret=row["ret_deployed_net"])
+                    if (sym, ev["t1_cross_ts"]) not in _MISMATCH_LOGGED:  # una sola vez por fila y proceso
+                        _MISMATCH_LOGGED.add((sym, ev["t1_cross_ts"]))
+                        log.warning("e13_shadow_mismatch", symbol=sym, t1=_ts(ev["t1_cross_ts"]),
+                                    stored_exit=cur.get("exit_price"), new_exit=row["exit_price"],
+                                    stored_ret=cur.get("ret_deployed_net"), new_ret=row["ret_deployed_net"])
         seen = {ev["t1_cross_ts"] for ev in events}
         for r in rows:  # abiertas que ya no se pueden recomputar (T1 fuera de la zona detectable): no se tocan
             if r["status"] == "open" and _utc(r["t1_cross_ts"]) not in seen:
@@ -382,17 +424,22 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
                                                                       "row_id": r["id"], "t1_cross_ts": _ts(r["t1_cross_ts"])},
                                  level="warning")
                     await db.update(TABLE, {"stale_alerted_at": now.isoformat()}, {"id": r["id"]})
-        prev = lastbar.get(sym)
-        if prev and zone_start is not None and _utc(prev) < zone_start:
-            summary["gap_alerts"] += 1
-            await _alert(db, f"[E13] hueco de velas sin observar {sym}",
-                         f"[E13] {sym}: no se observaron las velas 1h entre {_ts(_utc(prev))} y {_ts(zone_start)} "
-                         f"(motor caído más que la zona detectable); los eventos ahí no se pueden detectar ni rellenar",
-                         {"experiment": "e13-shadow", "symbol": sym, "from": _ts(_utc(prev)), "to": _ts(zone_start)})
-        new_lastbar[sym] = _ts(last_close)
+        if usable_start is None:  # ventana corta (p. ej. falló el 2.º pedido): no se registran eventos nuevos
+            log.warning("e13_shadow_short_window", symbol=sym, bars=len(df), needed=PIN_SIGMA_WINDOW + MAX_REACH + 1)
+        else:
+            prev = lastbar.get(sym)
+            if prev and _utc(prev) < usable_start:
+                summary["gap_alerts"] += 1
+                await _alert(db, f"[E13] hueco de velas sin observar {sym}",
+                             f"[E13] {sym}: entre {_ts(_utc(prev))} y {_ts(usable_start)} los eventos NO se registran "
+                             f"(se pierden; motor caído o ventana corta: sin 288 velas previas con z válido). "
+                             f"Nunca se rellenan ni se adivinan",
+                             {"experiment": "e13-shadow", "symbol": sym, "from": _ts(_utc(prev)),
+                              "to": _ts(usable_start)}, level="warning")
+            new_lastbar[sym] = _ts(last_close)
         summary["symbols"][sym] = {"bars": len(df), "events": len(events)}
     if new_lastbar != lastbar:
-        await _save_lastbar(db, new_lastbar, lastbar_exists)
+        _save_lastbar(new_lastbar)
     return summary
 
 

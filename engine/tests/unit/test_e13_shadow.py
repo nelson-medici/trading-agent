@@ -21,10 +21,13 @@ T0 = pd.Timestamp("2026-01-01", tz="UTC")
 
 
 @pytest.fixture(autouse=True)
-def _reset():
+def _reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(sh, "STATE_FILE", tmp_path / "state" / "e13_shadow_state.json")  # nunca el engine/data real
     sh._STATE.clear()
+    sh._MISMATCH_LOGGED.clear()
     yield
     sh._STATE.clear()
+    sh._MISMATCH_LOGGED.clear()
 
 
 def make_df(seed, n=1700, crashes=((900, 0.05), (1250, 0.07)), vol=0.001):
@@ -51,7 +54,10 @@ def test_equivalence_with_script_on_closed_events():
     for df in SERIES:
         ref, _ = bt.find_events(df, asset="X")
         got = {e["i1"]: e for e in sh.detect(df, df.index[0] - pd.Timedelta(days=1))}
-        for r in ref:
+        elig = [r for r in ref if r["i1"] - sh.MAX_REACH >= sh.PIN_SIGMA_WINDOW - 1 + 1 - 1]  # z válido desde el índice 720 (719 es NaN)
+        # los eventos sin 288 velas previas con z válido NO se emiten (el primer crash de SERIES cae en i1 < 1008)
+        assert not ({r["i1"] for r in ref} - {r["i1"] for r in elig}) & set(got)
+        for r in elig:
             g = got[r["i1"]]
             assert g["status"] == "closed"
             assert [t["entry_price"] for t in g["tranches"]] == r["ladder"]["entries"]
@@ -66,7 +72,7 @@ def test_equivalence_with_script_on_closed_events():
             assert g["t1_cross_ts"] == r["ts"] and g["t1_z"] == r["z"]
             total += 1
         # sin eventos fantasma de cierre: todo evento cerrado de detect y completo en el script está en el script
-        assert {r["i1"] for r in ref} <= set(got)
+        assert {r["i1"] for r in elig} <= set(got)
     assert total >= 6
 
 
@@ -134,13 +140,13 @@ def test_causality_future_bars_do_not_change_past():
 
 
 def _start_df(second_offset):
-    return make_df(7, crashes=((900, 0.08), (900 + second_offset, 0.08)))
+    return make_df(7, crashes=((1100, 0.08), (1100 + second_offset, 0.08)))
 
 
 def test_start_ts_excludes_but_still_blocks_cooldown():
     df = _start_df(110)  # el segundo crash cae dentro del cooldown del primero
     full = sh.detect(df, df.index[0])
-    assert len(full) >= 1 and len({e["i1"] for e in full if 1000 <= e["i1"] < 1100}) == 0
+    assert len(full) >= 1 and len({e["i1"] for e in full if 1200 <= e["i1"] < 1300}) == 0
     first = full[0]
     after = sh.detect(df, first["t1_cross_ts"])        # T1 == start: excluido
     assert all(e["t1_cross_ts"] > first["t1_cross_ts"] for e in after)
@@ -149,7 +155,7 @@ def test_start_ts_excludes_but_still_blocks_cooldown():
     # control: sin bloqueo (crash lejos del cooldown) se detecta
     df2 = _start_df(400)
     ev2 = sh.detect(df2, df2.index[0])
-    assert any(e["i1"] >= 1300 for e in ev2)
+    assert any(e["i1"] >= 1500 for e in ev2)
     # start posterior al primer T1: el segundo sigue visible solo si no estaba en cooldown
     only_second = sh.detect(df2, ev2[0]["t1_cross_ts"])
     assert [e["i1"] for e in only_second] == [e["i1"] for e in ev2[1:]]
@@ -223,13 +229,13 @@ async def test_run_disabled_writes_nothing():
 
 @pytest.mark.asyncio
 async def test_run_lifecycle_insert_update_close_and_immutable():
-    df = make_df(11, crashes=((900, 0.07),))
+    df = make_df(11, crashes=((1100, 0.07),))
     md = FakeMD(df)
     db = FakeDB()
-    r0 = await go(db, md, 880)                    # primera corrida: fija el start, sin eventos
+    r0 = await go(db, md, 1080)                    # primera corrida: fija el start, sin eventos
     assert r0["inserted"] == 0 and len(_cfg(db, sh.START_KEY)) == 1
     start = pd.Timestamp(_cfg(db, sh.START_KEY)[0]["value"]["start"])
-    assert start == df.index[880] + pd.Timedelta(hours=1)
+    assert start == df.index[1080] + pd.Timedelta(hours=1)
     ev = sh.detect(df, start)
     END = ev[0]["i1"] + 150                                         # el evento ya cerró y sigue en la ventana
     assert len(ev) == 1
@@ -318,16 +324,17 @@ async def _drive(df, k0, k1, step=1):
 @pytest.mark.parametrize("seed,drop", [(11, 0.07), (3, 0.12), (11, 0.12), (3, 0.07)])
 @pytest.mark.parametrize("relapse", [None, 100])
 async def test_sliding_window_matches_script_events(monkeypatch, seed, drop, relapse):
-    """Ventana de 1000 velas (zona z24 de ~280): el T1 sale de la zona antes del fin del cooldown; sin eventos fantasma."""
-    monkeypatch.setattr(sh, "LIMIT", 500)
-    crashes = ((900, drop),) if relapse is None else ((900, drop), (900 + relapse, drop))
-    df = make_df(seed, n=1700, crashes=crashes)
-    k0 = 880
+    """Ventana de 1200 velas (zona z24 de 480, usable 192 por MAX_REACH): el T1 sale de la zona antes del fin del cooldown;
+    sin eventos fantasma. (Con LIMIT=500 -> 1000 velas la zona z24 es 280 < 288: nunca hay evento elegible.)"""
+    monkeypatch.setattr(sh, "LIMIT", 600)
+    crashes = ((1100, drop),) if relapse is None else ((1100, drop), (1100 + relapse, drop))
+    df = make_df(seed, n=2100, crashes=crashes)
+    k0 = 1080
     start = df.index[k0] + pd.Timedelta(hours=1)
     expected = _ref_t1s(df, start)
     assert expected, "la serie debe producir al menos un evento"
     first = min(expected)
-    k1 = int((first - T0) / pd.Timedelta(hours=1)) + 400
+    k1 = int((first - T0) / pd.Timedelta(hours=1)) + 500  # T1 sale de la zona z24 (480 velas) antes del final
     db = await _drive(df, k0, min(k1, len(df) - 2))
     rows = db.tables[sh.TABLE]
     assert {pd.Timestamp(r["t1_cross_ts"]) for r in rows} == {t for t in expected if t <= df.index[min(k1, len(df) - 2)]}
@@ -361,7 +368,7 @@ async def test_long_outage_open_row_untouched_single_stale_alert_and_gap_info():
     row = _old_open_row(df)
     db.tables[sh.TABLE].append(dict(row))
     prev = (df.index[300] + pd.Timedelta(hours=1)).isoformat()   # última vela observada antes de la caída
-    db.tables["config"].append({"key": sh.LASTBAR_KEY, "value": {"BTC/USDT": prev}})
+    sh._save_lastbar({"BTC/USDT": prev})
     md = FakeMD(df)
     for k in (1650, 1651, 1652):
         await go(db, md, k)
@@ -371,12 +378,14 @@ async def test_long_outage_open_row_untouched_single_stale_alert_and_gap_info():
     stale = [a for a in db.tables["alerts"] if a["title"] == "[E13] evento abierto sin datos para cerrarlo"]
     assert len(stale) == 1 and stale[0]["level"] == "warning" and stale[0]["category"] == "research"
     gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco de velas")]
-    assert len(gap) == 1 and gap[0]["level"] == "info" and gap[0]["metadata"]["from"] == pd.Timestamp(prev).isoformat()
+    assert len(gap) == 1 and gap[0]["level"] == "warning" and gap[0]["metadata"]["from"] == pd.Timestamp(prev).isoformat()
     assert len(db.tables["alerts"]) == 2
+    assert "se pierden" in gap[0]["message"] and gap[0]["metadata"]["to"] == df.index[720 + sh.MAX_REACH].isoformat()
+    assert not _cfg(db, "e13_shadow_lastbar")   # nada de lastbar en config
 
 
 def test_detect_blocked_until_and_known():
-    df = make_df(11, crashes=((900, 0.07),))
+    df = make_df(11, crashes=((1100, 0.07),))
     ev = sh.detect(df, df.index[0])
     assert len(ev) == 1
     e = ev[0]
@@ -392,7 +401,7 @@ def test_detect_blocked_until_and_known():
 
 @pytest.mark.asyncio
 async def test_no_new_row_with_t1_inside_cooldown_of_stored_row():
-    df = make_df(11, crashes=((900, 0.07),))
+    df = make_df(11, crashes=((1100, 0.07),))
     e = sh.detect(df, df.index[0])[0]
     db = FakeDB()
     t1r = e["t1_cross_ts"] - pd.Timedelta(hours=30)       # fila guardada previa cuyo cooldown cubre el T1 del evento
@@ -440,3 +449,185 @@ def test_migration_029_contract():
     for frag in ("event_end_ts", "single_exit_ts", "stale_alerted_at", "before update", "OLD.status = 'closed'",
                  "create or replace function", "drop trigger if exists"):
         assert frag in sql
+
+
+# ------------------------------------------------------------------ B1: sin eventos fantasma tras caída
+
+class FailSinceMD(FakeMD):
+    """El 2.º pedido (con `since`) devuelve [] mientras fail=True."""
+    fail = False
+
+    async def fetch_ohlcv(self, sym, tf, limit=1000, since=None):
+        if since is not None and self.fail:
+            return []
+        return await super().fetch_ohlcv(sym, tf, limit=limit, since=since)
+
+
+def _crash_series():
+    df = make_df(11, n=2800, crashes=((1500, 0.12),))
+    ref, _ = bt.find_events(df, asset="X")
+    assert len(ref) == 1
+    return df, ref[0]
+
+
+def _assert_matches_script(row, r):
+    lad, sg = r["ladder"], r["single"]
+    assert pd.Timestamp(row["t1_cross_ts"]) == r["ts"] and row["status"] == "closed"
+    assert [t["entry_price"] for t in row["tranches"]] == lad["entries"]
+    assert row["exit_price"] == lad["exit_px"] and row["exit_reason"] == lad["reason"]
+    assert row["ret_deployed_net"] == bt.ladder_ret_deployed(lad["entries"], lad["exit_px"], bt.FEE)
+    assert row["ret_alloc_net"] == bt.ladder_ret(lad["entries"], lad["exit_px"], bt.FEE)
+    assert row["single_ret_net"] == bt.single_ret(sg["entry"], sg["exit_px"], bt.FEE)
+    assert row["mae"] == lad["mae"]
+
+
+@pytest.mark.asyncio
+async def test_scenario_a_engine_down_tail_inside_zone_no_ghost():
+    df, r = _crash_series()
+    i1 = r["i1"]
+    k = i1 + 1279 + 5            # ventana 2000: z24 válido desde el índice k-1279 = i1+5: el T1 ya no, la cola sí
+    z = bt.z24(df["close"])
+    assert (z[i1 + 5:i1 + 20] <= -3).any() and np.isnan(sh.e13.z24(df["close"].iloc[k - 1999:k + 1])[i1 - (k - 1999)])
+    md, db = FakeMD(df), FakeDB()
+    for kk in (i1 - 20, i1 - 19):                 # el motor corre antes del evento y cae
+        await go(db, md, kk)
+    await go(db, md, k)                            # vuelve con la ventana 2000 ya deslizada
+    assert db.tables[sh.TABLE] == []
+    gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco de velas")]
+    assert len(gap) == 1 and gap[0]["level"] == "warning" and "se pierden" in gap[0]["message"]
+    assert gap[0]["metadata"]["from"] == _ts_of(df, i1 - 19)
+    await go(db, md, k + 1)
+    await go(db, md, k + 2)
+    assert db.tables[sh.TABLE] == []
+    assert len([a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco de velas")]) == 1   # una sola vez
+
+
+def _ts_of(df, k):
+    return (df.index[k] + pd.Timedelta(hours=1)).isoformat()
+
+
+@pytest.mark.asyncio
+async def test_scenario_b_15_day_outage_short_window_then_real_event():
+    df, r = _crash_series()
+    i1 = r["i1"]
+    md, db = FailSinceMD(df), FakeDB()
+    await go(db, md, i1 - 23)                      # start; luego caída de ~15 días (360 velas) que cubre el evento
+    kb = i1 - 23 + 360
+    md.fail = True
+    res = await go(db, md, kb)                     # 2.º pedido vacío: 1000 velas, ninguna elegible
+    assert db.tables[sh.TABLE] == [] and res["inserted"] == 0
+    assert sh._load_lastbar() == {"BTC/USDT": _ts_of(df, i1 - 23)}   # no avanzó
+    md.fail = False
+    res = await go(db, md, kb + 1)                 # ventana completa: el T1 real tiene 288 velas previas válidas
+    assert len(db.tables[sh.TABLE]) == 1
+    _assert_matches_script(db.tables[sh.TABLE][0], r)
+    assert not [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")]   # prev ya dentro de la zona usable
+    await go(db, md, kb + 2)
+    assert len(db.tables[sh.TABLE]) == 1
+
+
+@pytest.mark.asyncio
+async def test_short_window_with_gap_alerts_once_on_recovery():
+    df, r = _crash_series()
+    i1 = r["i1"]
+    md, db = FailSinceMD(df), FakeDB()
+    await go(db, md, 1100)
+    md.fail = True
+    k = 2700
+    await go(db, md, k)
+    await go(db, md, k + 1)
+    assert [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")] == []
+    md.fail = False
+    await go(db, md, k + 2)
+    await go(db, md, k + 3)
+    gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")]
+    assert len(gap) == 1 and gap[0]["level"] == "warning" and gap[0]["metadata"]["from"] == _ts_of(df, 1100)
+    assert gap[0]["metadata"]["to"] == df.index[k + 2 - 1998 + 720 + sh.MAX_REACH].isoformat()
+    assert db.tables[sh.TABLE] == []
+
+
+# ------------------------------------------------------------------ archivo de estado, L6, pin, trigger
+
+def test_state_file_missing_corrupt_and_atomic(tmp_path):
+    assert sh._load_lastbar() == {}                              # ausente
+    sh._save_lastbar({"BTC/USDT": "2026-01-01T00:00:00+00:00"})   # crea el directorio
+    assert sh.STATE_FILE.parent == tmp_path / "state" and sh._load_lastbar() == {"BTC/USDT": "2026-01-01T00:00:00+00:00"}
+    assert [p.name for p in sh.STATE_FILE.parent.iterdir()] == ["e13_shadow_state.json"]   # sin tmp residual
+    for junk in ("{no json", "[1, 2]", ""):
+        sh.STATE_FILE.write_text(junk)
+        assert sh._load_lastbar() == {}
+
+
+@pytest.mark.asyncio
+async def test_run_with_corrupt_state_no_gap_alert_and_writes_state(tmp_path):
+    df = make_df(5, n=1700, crashes=())
+    sh.STATE_FILE.parent.mkdir(parents=True)
+    sh.STATE_FILE.write_text("garbage")
+    db = FakeDB()
+    await go(db, FakeMD(df), 1650)
+    assert db.tables["alerts"] == [] and not _cfg(db, "e13_shadow_lastbar")
+    assert sh._load_lastbar() == {"BTC/USDT": _ts_of(df, 1650)}
+    assert sh.STATE_FILE.is_relative_to(tmp_path)
+    real = Path(__file__).resolve().parents[2] / "data" / "e13_shadow_state.json"
+    assert sh.STATE_FILE != real
+    ignored = (Path(__file__).resolve().parents[3] / ".gitignore").read_text()
+    assert "engine/data/" in ignored
+
+
+def test_default_state_file_is_in_ignored_engine_data():
+    import importlib
+    mod = importlib.reload(sh)
+    assert mod.STATE_FILE == Path(mod.__file__).resolve().parents[2] / "data" / "e13_shadow_state.json"
+
+
+@pytest.mark.asyncio
+async def test_mismatch_logged_once_per_row(monkeypatch):
+    df = make_df(11, crashes=((1100, 0.07),))
+    md, db = FakeMD(df), FakeDB()
+    await go(db, md, 1080)
+    ev = sh.detect(df, df.index[1080])[0]
+    await go(db, md, ev["i1"] + 150)
+    row = db.tables[sh.TABLE][0]
+    df2 = df.copy()
+    df2.loc[pd.Timestamp(row["exit_ts"]) - pd.Timedelta(hours=1), "close"] *= 1.05
+    calls = []
+    monkeypatch.setattr(sh.log, "warning", lambda *a, **k: calls.append(a[0]))
+    for _ in range(3):
+        r = await go(db, FakeMD(df2), ev["i1"] + 150)
+        assert r["mismatch"] == 1
+    assert calls.count("e13_shadow_mismatch") == 1
+
+
+def test_pin_function_reference_values():
+    assert sh.e13._wavg([100.0, 50.0]) == pytest.approx(200 / 3)
+    assert sh.e13.ladder_ret_deployed([100.0, 50.0], 110.0, 0.002) == pytest.approx(0.648)
+    assert sh.e13.ladder_ret([100.0, 50.0], 110.0, 0.002) == pytest.approx(0.432)
+    assert sh.e13.single_ret(100.0, 110.0, 0.002) == pytest.approx(0.098)
+    assert sh.rules_mismatches() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,fn", [
+    ("_wavg", lambda p: sum(p) / len(p)),
+    ("ladder_ret_deployed", lambda e, x, f: 0.0),
+    ("ladder_ret", lambda e, x, f: 0.0),
+    ("single_ret", lambda e, x, f: x / e - 1),            # sin costo
+])
+async def test_pin_function_behavior_blocks_writes(monkeypatch, name, fn):
+    monkeypatch.setattr(sh.e13, name, fn)
+    assert any(name.lstrip("_") in m.lstrip("_") for m in sh.rules_mismatches())
+    db = FakeDB()
+    assert await go(db, FakeMD(make_df(11, crashes=((1100, 0.07),))), 1200) == {"skipped": "rules_mismatch"}
+    assert all(not v for v in db.tables.values())
+
+
+def test_migration_029_delete_trigger_and_comments():
+    sql = (Path(__file__).resolve().parents[3] / "supabase" / "migrations" / "029_e13_shadow_events.sql").read_text()
+    assert "before update or delete on public.e13_shadow_events" in sql
+    assert "TG_OP = 'DELETE'" in sql and "return OLD" in sql and "raise exception" in sql
+    assert sql.count("drop trigger if exists e13_shadow_events_immutable") == 1
+    assert "CIERRES de vela" in sql and "APERTURAS de vela" in sql
+
+
+def test_max_reach_derived_from_pinned_constants():
+    assert sh.MAX_REACH == len(sh.PIN_THRESHOLDS) * sh.PIN_HOLD + sh.PIN_COOLDOWN == 288

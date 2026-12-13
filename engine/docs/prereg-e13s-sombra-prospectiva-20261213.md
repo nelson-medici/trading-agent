@@ -52,3 +52,13 @@ descubrimiento ≤ W49: 35,9 % n 117; W50: 39,8 % n 98 vs 29,2 % resto). EV neto
   proporciones unilateral α 0,025 y t unilateral de EV > 0 α 0,025 (dos pruebas, Bonferroni). Pasa solo si ambas.
 - Advertencia declarada: el scoring es 100 % bullish desde W48; RSI < 40 en un sesgo único bullish es "comprar
   sobreventa", la misma familia que bounce/E13. Si pasa, no es una mejora del scoring sino otra medición de reversión.
+
+## Enmienda de implementación v1.1 (2026-12-13, antes de desplegar; no cambia reglas)
+- Ventana: ~2000 velas 1h por activo, en dos pedidos de 1000 (z24 necesita 720 velas de historia).
+- Regla MAX_REACH = 288 velas (3·HOLD + COOLDOWN): un evento nuevo solo se registra si las 288 velas previas tienen z24
+  válido, de modo que ningún evento previo no observado pueda haber bloqueado su T1. Tras una caída larga del motor (o
+  una ventana corta) los eventos del hueco se pierden y se avisa con una alerta warning con el rango; nunca se
+  rellenan ni se adivinan.
+- La tabla manda el cooldown (event_end_ts de las filas guardadas); la última vela procesada se guarda en un archivo
+  local del motor, no en la base.
+- Las filas cerradas son inmutables por trigger (update y delete); si una recomputación difiere, gana la fila guardada.

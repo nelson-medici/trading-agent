@@ -1,6 +1,9 @@
 -- E13-S: sombra prospectiva del escalonado en capitulación BTC/ETH (preregistro engine/docs/prereg-e13s-sombra-prospectiva-20261213.md).
 -- Una fila por evento. Capital VIRTUAL (USD 30 por evento y activo, USD 10 por tramo): no toca ledger, pools, savings ni broker.
--- El engine escribe con service_role; una fila 'closed' no se vuelve a modificar. Idempotente (corre al arrancar el engine).
+-- El engine escribe con service_role; una fila 'closed' no se modifica ni se borra (trigger). Idempotente (corre al arrancar el engine).
+-- Convención de tiempos: t1_cross_ts, last_bar_ts, exit_ts y single_exit_ts son CIERRES de vela (apertura + 1 h);
+-- event_end_ts es apertura de la vela del último cruce + 72 h; tranches[].cross_bar_ts y tranches[].entry_ts son APERTURAS de vela
+-- (la del cruce y la de entrada, la siguiente).
 
 create table if not exists public.e13_shadow_events (
   id                  uuid primary key default gen_random_uuid(),
@@ -32,17 +35,20 @@ create table if not exists public.e13_shadow_events (
   constraint e13_shadow_events_uniq unique (symbol, t1_cross_ts)
 );
 
--- Inmutabilidad en la base: una fila 'closed' no se modifica.
+-- Inmutabilidad en la base: una fila 'closed' no se modifica ni se borra.
 create or replace function public.e13_shadow_events_immutable() returns trigger as $$
 begin
   if OLD.status = 'closed' then
-    raise exception 'e13_shadow_events: la fila % esta cerrada y es inmutable', OLD.id;
+    raise exception 'e13_shadow_events: la fila % esta cerrada y es inmutable (% bloqueado)', OLD.id, TG_OP;
+  end if;
+  if TG_OP = 'DELETE' then
+    return OLD;
   end if;
   return NEW;
 end;
 $$ language plpgsql;
 drop trigger if exists e13_shadow_events_immutable on public.e13_shadow_events;
-create trigger e13_shadow_events_immutable before update on public.e13_shadow_events
+create trigger e13_shadow_events_immutable before update or delete on public.e13_shadow_events
   for each row execute function public.e13_shadow_events_immutable();
 
 create index if not exists idx_e13_shadow_events_status on public.e13_shadow_events (status);
