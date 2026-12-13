@@ -9,13 +9,27 @@ Decisiones de interpretación (fijadas aquí):
     key 'e13_shadow_start' (la opción más simple: sobrevive aunque el primer evento tarde meses) y se copia a cada fila.
     Se lee en este orden: mínimo de la tabla > config > se crea. Solo cuentan eventos con t1_cross_ts > start.
   * t1_cross_ts = apertura de la vela del cruce + 1 h. tranches[].cross_bar_ts = apertura de la vela del cruce del
-    tramo; entry_ts = apertura de la vela de entrada (la siguiente). exit_ts = fin (cierre) de la vela de salida.
+    tramo; entry_ts = apertura de la vela de entrada (la siguiente). exit_ts, single_exit_ts y last_bar_ts = CIERRE de
+    la vela correspondiente (apertura + 1 h).
   * Un tramo cuya entrada cae en la vela futura (aún no cerrada) no se cuenta.
   * Un evento está 'closed' cuando cerraron el escalonado Y la base (a). Mientras tanto la fila se actualiza.
-    Una fila 'closed' es inmutable: si la recomputación difiere, log.warning e13_shadow_mismatch y gana la guardada.
-  * Cooldown: 72 h desde el fin del evento anterior (incluido el en curso), como find_events; los eventos con T1 anterior
-    al start no se devuelven pero sí bloquean. Limitación: con 1000 velas z24 existe desde la 745ª, por lo que un evento
-    previo anterior a esa zona no puede bloquear el cooldown (solo afecta a las primeras ~72 h tras el inicio).
+    Una fila 'closed' es inmutable (también por trigger en la base): si la recomputación difiere, log.warning
+    e13_shadow_mismatch y gana la guardada.
+  * Ventana: ~2000 velas 1h (dos pedidos de 1000). z24 necesita 720 velas de historia, así que solo es válido en las
+    últimas ~1280 (~53 días): esa es la zona detectable.
+  * Cooldown: la TABLA es la autoridad. event_end_ts = apertura de la vela del último cruce + HOLD h, que es exactamente
+    `event_end = last_cross + HOLD` (en índices) del backtest: allowed = event_end + COOLDOWN equivale a
+    apertura(i1) >= event_end_ts + COOLDOWN h. run() calcula blocked_until = máx(event_end_ts + COOLDOWN) de las filas
+    guardadas del símbolo y detect() no abre eventos cuya vela de cruce abra antes (además del cooldown interno de la
+    ventana, que cubre a los eventos previos al start, no guardados). Aparte, no se inserta ningún evento nuevo cuyo T1
+    caiga en [t1, event_end_ts + COOLDOWN] de una fila guardada (ni al revés).
+  * Caída larga del motor: una fila 'open' cuyo T1 ya salió de la zona detectable no se puede recomputar: no se toca y
+    se emite UNA alerta research warning (marca stale_alerted_at en la fila). Si entre la última corrida (config
+    e13_shadow_lastbar) y el inicio de la zona detectable quedó un hueco de velas, se emite UNA alerta informativa con
+    el rango no observado (los eventos ahí no se pueden recuperar ni rellenar).
+  * Limitación residual: eventos anteriores a la zona (> ~53 días) no se ven; su cooldown ya venció para entonces.
+  * Pin de reglas: las constantes preregistradas están hardcodeadas aquí; si el script de backtest no coincide
+    (umbrales, HOLD, COOLDOWN, STOP, FEE, σ 720) run() no escribe nada y devuelve {"skipped": "rules_mismatch"}.
 """
 from __future__ import annotations
 
@@ -32,7 +46,11 @@ log = structlog.get_logger()
 CONFIG_KEY = "e13_shadow"
 START_KEY = "e13_shadow_start"
 TABLE = "e13_shadow_events"
-LIMIT = 1000
+LIMIT = 1000          # velas por pedido (máximo de Binance)
+N_REQUESTS = 2        # 2 pedidos -> ~2000 velas 1h
+LASTBAR_KEY = "e13_shadow_lastbar"
+# Reglas preregistradas (prereg E13 v1.1 / E13-S): fijas aquí; el script de backtest debe coincidir.
+PIN_THRESHOLDS, PIN_HOLD, PIN_COOLDOWN, PIN_STOP, PIN_FEE, PIN_SIGMA_WINDOW = (-3.0, -4.5, -6.0), 72, 72, 0.18, 0.002, 720
 DEFAULTS: dict = {"enabled": False, "symbols": ["BTC/USDT", "ETH/USDT"], "alloc_usd": 30.0}
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backtest_e13_ladder.py"
@@ -41,6 +59,34 @@ e13 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(e13)
 
 THRESHOLDS, HOLD, COOLDOWN, STOP, FEE = e13.THRESHOLDS, e13.HOLD, e13.COOLDOWN, e13.STOP, e13.FEE
+
+
+def rules_mismatches() -> list[str]:
+    """Diferencias entre las reglas preregistradas y las del script de backtest importado (lista vacía = ok)."""
+    bad = []
+    for name, pin in (("THRESHOLDS", PIN_THRESHOLDS), ("HOLD", PIN_HOLD), ("COOLDOWN", PIN_COOLDOWN),
+                      ("STOP", PIN_STOP), ("FEE", PIN_FEE)):
+        for where, val in (("script", getattr(e13, name)), ("local", globals()[name])):
+            if (tuple(val) != pin) if isinstance(pin, tuple) else (val != pin):
+                bad.append(f"{name} {where}={val!r} preregistrado={pin!r}")
+    try:  # ventana de σ: se verifica por comportamiento (z24 del script vs referencia con 720)
+        rng = np.random.default_rng(0)
+        close = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 900))))
+        lc = np.log(close)
+        ref = (lc.diff(24) / (lc.diff().rolling(PIN_SIGMA_WINDOW).std() * np.sqrt(24))).to_numpy()
+        got = e13.z24(close)
+        if not np.allclose(ref, got, equal_nan=True) or not np.isnan(got[PIN_SIGMA_WINDOW - 1]) \
+                or np.isnan(got[PIN_SIGMA_WINDOW]):
+            bad.append(f"ventana sigma != {PIN_SIGMA_WINDOW}")
+    except Exception as e:  # noqa: BLE001
+        bad.append(f"z24 no verificable: {e}")
+    return bad
+
+
+_IMPORT_MISMATCH = rules_mismatches()
+if _IMPORT_MISMATCH:
+    log.error("e13_shadow_rules_mismatch", detail=_IMPORT_MISMATCH)
+
 _STATE: dict = {}  # cache en memoria del start (la fuente durable es la tabla/config)
 
 
@@ -100,10 +146,14 @@ def single_progress(o, l, c, i1: int) -> dict:
     return {"status": "open", "entry": p, "exit_px": None, "reason": None, "mae": mae, "exit_idx": None}
 
 
-def detect(df: pd.DataFrame, start_ts) -> list[dict]:
-    """Eventos con T1 (cierre de la vela del cruce) > start_ts. df: velas 1h CERRADAS, índice = apertura UTC."""
+def detect(df: pd.DataFrame, start_ts, blocked_until=None, known=None) -> list[dict]:
+    """Eventos con T1 (cierre de la vela del cruce) > start_ts. df: velas 1h CERRADAS, índice = apertura UTC.
+    blocked_until: no abre eventos cuya vela de cruce abra antes (cooldown de las filas guardadas); `known`: T1 de
+    eventos ya guardados, exentos del bloqueo (se recomputan)."""
     if len(df) == 0:
         return []
+    blk = None if blocked_until is None else _utc(blocked_until)
+    known = {_utc(k) for k in (known or ())}
     start = pd.Timestamp(start_ts)
     start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
     z = e13.z24(df["close"])
@@ -114,9 +164,11 @@ def detect(df: pd.DataFrame, start_ts) -> list[dict]:
         i1 = int(i1)
         if i1 < allowed:
             continue
+        t1 = idx[i1] + hour
+        if blk is not None and idx[i1] < blk and t1 not in known:
+            continue
         lad = ladder_progress(o, l, c, z, i1)
         allowed = lad["event_end"] + COOLDOWN  # bloquea aunque el evento quede antes del start
-        t1 = idx[i1] + hour
         if t1 <= start:
             continue
         sg = single_progress(o, l, c, i1)
@@ -124,7 +176,8 @@ def detect(df: pd.DataFrame, start_ts) -> list[dict]:
                      "entry_price": p} for k, (ei, p) in enumerate(zip(lad["entry_idx"], lad["entries"]))]
         ev = {"i1": i1, "t1_cross_ts": t1, "t1_z": float(z[i1]), "tranches": tranches, "ladder": lad, "single": sg,
               "status": "closed" if lad["status"] == "closed" and sg["status"] == "closed" else "open",
-              "mae": lad["mae"], "last_bar_ts": idx[-1], "exit_ts": None, "exit_price": None, "exit_reason": None,
+              "event_end_ts": idx[lad["last_cross"]] + HOLD * hour, "single_exit_ts": None,
+              "mae": lad["mae"], "last_bar_ts": idx[-1] + hour, "exit_ts": None, "exit_price": None, "exit_reason": None,
               "ret_deployed_net": None, "ret_alloc_net": None, "single_entry_price": sg["entry"],
               "single_exit_price": sg["exit_px"], "single_exit_reason": sg["reason"], "single_ret_net": None}
         if lad["status"] == "closed":
@@ -133,13 +186,19 @@ def detect(df: pd.DataFrame, start_ts) -> list[dict]:
                       ret_alloc_net=e13.ladder_ret(lad["entries"], lad["exit_px"], FEE))
         if sg["status"] == "closed":
             ev["single_ret_net"] = e13.single_ret(sg["entry"], sg["exit_px"], FEE)
+            ev["single_exit_ts"] = idx[sg["exit_idx"]] + hour
         if ev["status"] == "closed":
-            ev["last_bar_ts"] = idx[max(lad["exit_idx"], sg["exit_idx"])]
+            ev["last_bar_ts"] = idx[max(lad["exit_idx"], sg["exit_idx"])] + hour
         out.append(ev)
     return out
 
 
 # ------------------------------------------------------------------ persistencia
+
+def _utc(x) -> pd.Timestamp:
+    t = pd.Timestamp(x)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
 
 def _ts(x) -> str | None:
     return None if x is None else pd.Timestamp(x).isoformat()
@@ -150,7 +209,8 @@ def to_row(ev: dict, alloc_usd: float) -> dict:
     ret = ev["ret_deployed_net"]
     pnl = ret * per_tranche * len(ev["tranches"]) if ret is not None and ev["tranches"] else None
     return {"t1_z": ev["t1_z"], "status": ev["status"], "tranches": ev["tranches"], "last_bar_ts": _ts(ev["last_bar_ts"]),
-            "exit_ts": _ts(ev["exit_ts"]), "exit_price": ev["exit_price"], "exit_reason": ev["exit_reason"],
+            "exit_ts": _ts(ev["exit_ts"]), "single_exit_ts": _ts(ev["single_exit_ts"]),
+            "event_end_ts": _ts(ev["event_end_ts"]), "exit_price": ev["exit_price"], "exit_reason": ev["exit_reason"],
             "mae": ev["mae"], "ret_deployed_net": ret, "ret_alloc_net": ev["ret_alloc_net"],
             "single_entry_price": ev["single_entry_price"], "single_exit_price": ev["single_exit_price"],
             "single_exit_reason": ev["single_exit_reason"], "single_ret_net": ev["single_ret_net"],
@@ -161,9 +221,9 @@ def _pct(x) -> str:
     return "n/d" if x is None else f"{x * 100:+.2f} %"
 
 
-async def _alert(db, title: str, message: str, meta: dict) -> None:
+async def _alert(db, title: str, message: str, meta: dict, level: str = "info") -> None:
     try:
-        await db.insert("alerts", {"level": "info", "category": "research", "title": title, "message": message,
+        await db.insert("alerts", {"level": level, "category": "research", "title": title, "message": message,
                                    "metadata": meta})
     except Exception as e:  # noqa: BLE001  una alerta fallida no rompe el ciclo
         log.error("e13_shadow_alert_failed", error=str(e))
@@ -201,27 +261,94 @@ async def _get_start(db, now: datetime) -> pd.Timestamp:
     return start
 
 
+async def fetch_window(md, sym: str) -> list[dict]:
+    """~N_REQUESTS*LIMIT velas 1h: el último pedido y los anteriores con `since` (sin traslape garantizado; se deduplica)."""
+    rows = list(await md.fetch_ohlcv(sym, "1h", limit=LIMIT))
+    for _ in range(N_REQUESTS - 1):
+        if not rows:
+            break
+        oldest = min(pd.Timestamp(r["ts"]) for r in rows)
+        since = int((_utc(oldest) - pd.Timedelta(hours=LIMIT)).timestamp() * 1000)
+        older = await md.fetch_ohlcv(sym, "1h", limit=LIMIT, since=since)
+        if not older:
+            break
+        rows = list(older) + rows
+    return rows
+
+
+def _blocked_until(rows: list[dict]) -> pd.Timestamp | None:
+    ends = [_utc(r["event_end_ts"]) + COOLDOWN * pd.Timedelta(hours=1) for r in rows if r.get("event_end_ts")]
+    return max(ends) if ends else None
+
+
+def _conflicts(ev: dict, rows: list[dict]) -> bool:
+    """T1 del evento nuevo dentro de [t1, event_end+COOLDOWN] de una fila guardada, o un T1 guardado dentro del suyo."""
+    hour, cd = pd.Timedelta(hours=1), COOLDOWN * pd.Timedelta(hours=1)
+    for r in rows:
+        if not r.get("event_end_ts"):
+            continue
+        t1r, endr = _utc(r["t1_cross_ts"]), _utc(r["event_end_ts"])
+        if t1r <= ev["t1_cross_ts"] and ev["t1_cross_ts"] - hour < endr + cd:
+            return True
+        if ev["t1_cross_ts"] <= t1r and t1r - hour < ev["event_end_ts"] + cd:
+            return True
+    return False
+
+
+async def _load_lastbar(db) -> tuple[dict, bool]:
+    cfg = await db.select("config", filters={"key": LASTBAR_KEY})
+    return ((cfg[0].get("value") or {}), True) if cfg else ({}, False)
+
+
+async def _save_lastbar(db, value: dict, exists: bool) -> None:
+    try:
+        if exists:
+            await db.update("config", {"value": value}, {"key": LASTBAR_KEY})
+        else:
+            await db.insert("config", {"key": LASTBAR_KEY, "value": value, "category": "research",
+                                       "description": "Última vela 1h procesada por la sombra E13-S (detecta huecos); no editar"})
+    except Exception as e:  # noqa: BLE001
+        log.error("e13_shadow_lastbar_failed", error=str(e))
+
+
 async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict:
     from src.sandbox import book  # solo conversión/filtro de velas (lectura)
     cfg = {**DEFAULTS, **(raw_cfg or {})}
     if not cfg.get("enabled"):
         return {"skipped": "disabled"}
+    bad = rules_mismatches()
+    if bad:
+        log.error("e13_shadow_rules_mismatch", detail=bad)
+        return {"skipped": "rules_mismatch"}
     now = now or datetime.now(timezone.utc)
     alloc = float(cfg["alloc_usd"])
     start = await _get_start(db, now)
-    summary: dict = {"start": start.isoformat(), "inserted": 0, "updated": 0, "closed": 0, "mismatch": 0, "symbols": {}}
+    lastbar, lastbar_exists = await _load_lastbar(db)
+    new_lastbar = dict(lastbar)
+    hour = pd.Timedelta(hours=1)
+    summary: dict = {"start": start.isoformat(), "inserted": 0, "updated": 0, "closed": 0, "mismatch": 0, "stale": 0,
+                     "skipped_cooldown": 0, "gap_alerts": 0, "symbols": {}}
     for sym in cfg["symbols"]:
-        df = book.closed(book._df(await md.fetch_ohlcv(sym, "1h", limit=LIMIT)), 60, now)
+        df = book.closed(book._df(await fetch_window(md, sym)), 60, now)
         if df.empty:
             summary["symbols"][sym] = {"bars": 0}
             continue
         df = df.set_index("ts")
-        events = detect(df, start)
-        stored = {pd.Timestamp(r["t1_cross_ts"]): r for r in await db.select(TABLE, filters={"symbol": sym})}
+        z = e13.z24(df["close"])
+        valid = np.nonzero(~np.isnan(z))[0]
+        zone_start = df.index[int(valid[0])] if len(valid) else None  # apertura de la 1ª vela con z válido
+        last_close = df.index[-1] + hour
+        rows = await db.select(TABLE, filters={"symbol": sym})
+        stored = {_utc(r["t1_cross_ts"]): r for r in rows}
+        events = detect(df, start, blocked_until=_blocked_until(rows), known=set(stored))
         for ev in events:
             row = to_row(ev, alloc)
             cur = stored.get(ev["t1_cross_ts"])
             if cur is None:
+                if _conflicts(ev, rows):
+                    summary["skipped_cooldown"] += 1
+                    log.warning("e13_shadow_cooldown_conflict", symbol=sym, t1=_ts(ev["t1_cross_ts"]))
+                    continue
                 await db.insert(TABLE, {"shadow_start_ts": start.isoformat(), "symbol": sym,
                                         "t1_cross_ts": _ts(ev["t1_cross_ts"]), **row})
                 summary["inserted"] += 1
@@ -243,7 +370,29 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
                     log.warning("e13_shadow_mismatch", symbol=sym, t1=_ts(ev["t1_cross_ts"]),
                                 stored_exit=cur.get("exit_price"), new_exit=row["exit_price"],
                                 stored_ret=cur.get("ret_deployed_net"), new_ret=row["ret_deployed_net"])
+        seen = {ev["t1_cross_ts"] for ev in events}
+        for r in rows:  # abiertas que ya no se pueden recomputar (T1 fuera de la zona detectable): no se tocan
+            if r["status"] == "open" and _utc(r["t1_cross_ts"]) not in seen:
+                summary["stale"] += 1
+                if not r.get("stale_alerted_at"):
+                    await _alert(db, "[E13] evento abierto sin datos para cerrarlo",
+                                 f"[E13] evento abierto sin datos para cerrarlo {sym}: T1 {_ts(r['t1_cross_ts'])} ya no está "
+                                 f"en la ventana detectable (motor caído demasiado tiempo); la fila queda abierta, "
+                                 f"sin tocar, para resolución manual", {"experiment": "e13-shadow", "symbol": sym,
+                                                                      "row_id": r["id"], "t1_cross_ts": _ts(r["t1_cross_ts"])},
+                                 level="warning")
+                    await db.update(TABLE, {"stale_alerted_at": now.isoformat()}, {"id": r["id"]})
+        prev = lastbar.get(sym)
+        if prev and zone_start is not None and _utc(prev) < zone_start:
+            summary["gap_alerts"] += 1
+            await _alert(db, f"[E13] hueco de velas sin observar {sym}",
+                         f"[E13] {sym}: no se observaron las velas 1h entre {_ts(_utc(prev))} y {_ts(zone_start)} "
+                         f"(motor caído más que la zona detectable); los eventos ahí no se pueden detectar ni rellenar",
+                         {"experiment": "e13-shadow", "symbol": sym, "from": _ts(_utc(prev)), "to": _ts(zone_start)})
+        new_lastbar[sym] = _ts(last_close)
         summary["symbols"][sym] = {"bars": len(df), "events": len(events)}
+    if new_lastbar != lastbar:
+        await _save_lastbar(db, new_lastbar, lastbar_exists)
     return summary
 
 

@@ -12,8 +12,11 @@ create table if not exists public.e13_shadow_events (
   t1_z                numeric,
   status              text not null check (status in ('open', 'closed')),
   tranches            jsonb not null default '[]'::jsonb,  -- [{level, cross_bar_ts, entry_ts, entry_price}]
-  last_bar_ts         timestamptz,
-  exit_ts             timestamptz,
+  last_bar_ts         timestamptz,            -- CIERRE de la última vela procesada (apertura + 1 h)
+  event_end_ts        timestamptz,            -- apertura de la vela del último cruce + 72 h = `event_end = last_cross + HOLD` del backtest;
+                                              -- un evento nuevo exige apertura(cruce) >= event_end_ts + 72 h (autoridad del cooldown)
+  stale_alerted_at    timestamptz,            -- ya se alertó que esta fila abierta no se puede recomputar (una sola vez)
+  exit_ts             timestamptz,            -- CIERRE de la vela de salida del escalonado
   exit_price          numeric,
   exit_reason         text check (exit_reason in ('tiempo', 'stop')),
   mae                 numeric,
@@ -22,11 +25,25 @@ create table if not exists public.e13_shadow_events (
   single_entry_price  numeric,
   single_exit_price   numeric,
   single_exit_reason  text,
+  single_exit_ts      timestamptz,            -- CIERRE de la vela de salida de la base (a)
   single_ret_net      numeric,                -- base (a): entrada única en T1
   virtual_alloc_usd   numeric not null default 30,
   pnl_usd             numeric,                -- ret_deployed_net x capital desplegado (USD 10 por tramo ejecutado)
   constraint e13_shadow_events_uniq unique (symbol, t1_cross_ts)
 );
+
+-- Inmutabilidad en la base: una fila 'closed' no se modifica.
+create or replace function public.e13_shadow_events_immutable() returns trigger as $$
+begin
+  if OLD.status = 'closed' then
+    raise exception 'e13_shadow_events: la fila % esta cerrada y es inmutable', OLD.id;
+  end if;
+  return NEW;
+end;
+$$ language plpgsql;
+drop trigger if exists e13_shadow_events_immutable on public.e13_shadow_events;
+create trigger e13_shadow_events_immutable before update on public.e13_shadow_events
+  for each row execute function public.e13_shadow_events_immutable();
 
 create index if not exists idx_e13_shadow_events_status on public.e13_shadow_events (status);
 

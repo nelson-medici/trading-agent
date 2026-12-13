@@ -173,7 +173,7 @@ class FakeDB:
 
     async def update(self, table, data, filters):
         for r in self.tables[table]:
-            if r["id"] == filters["id"]:
+            if all(r.get(k) == v for k, v in filters.items()):
                 r.update(data)
         return []
 
@@ -185,11 +185,19 @@ class FakeMD:
         self.df = df
         self.now = None
 
-    async def fetch_ohlcv(self, sym, tf, limit=1000):
-        assert tf == "1h" and limit == 1000
+    async def fetch_ohlcv(self, sym, tf, limit=1000, since=None):
+        assert tf == "1h" and limit <= sh.LIMIT
         d = self.df if self.now is None else self.df[self.df.index <= self.now]
-        return [{"ts": ts.isoformat(), "open": r.open, "high": r.high, "low": r.low, "close": r.close}
-                for ts, r in d.iloc[-limit:].iterrows()]
+        if since is not None:   # como Binance: `limit` velas desde `since`
+            d = d[d.index >= pd.Timestamp(since, unit="ms", tz="UTC")].iloc[:limit]
+        else:
+            d = d.iloc[-limit:]
+        return [{"ts": ts.isoformat(), "open": o, "high": h, "low": l, "close": c}
+                for ts, o, h, l, c in zip(d.index, d["open"], d["high"], d["low"], d["close"])]
+
+
+def _cfg(db, key):
+    return [r for r in db.tables["config"] if r["key"] == key]
 
 
 CFG = {"enabled": True, "symbols": ["BTC/USDT"], "alloc_usd": 30}
@@ -219,8 +227,8 @@ async def test_run_lifecycle_insert_update_close_and_immutable():
     md = FakeMD(df)
     db = FakeDB()
     r0 = await go(db, md, 880)                    # primera corrida: fija el start, sin eventos
-    assert r0["inserted"] == 0 and len(db.tables["config"]) == 1
-    start = pd.Timestamp(db.tables["config"][0]["value"]["start"])
+    assert r0["inserted"] == 0 and len(_cfg(db, sh.START_KEY)) == 1
+    start = pd.Timestamp(_cfg(db, sh.START_KEY)[0]["value"]["start"])
     assert start == df.index[880] + pd.Timedelta(hours=1)
     ev = sh.detect(df, start)
     END = ev[0]["i1"] + 150                                         # el evento ya cerró y sigue en la ventana
@@ -260,7 +268,7 @@ async def test_start_from_table_minimum_when_present():
     db.tables[sh.TABLE].append({"id": "x", "symbol": "ETH/USDT", "t1_cross_ts": "2026-02-01T00:00:00+00:00",
                                 "shadow_start_ts": old.isoformat(), "status": "closed"})
     await go(db, FakeMD(df), 880)
-    assert sh._STATE["start"] == old and db.tables["config"] == []
+    assert sh._STATE["start"] == old and _cfg(db, sh.START_KEY) == []
 
 
 # ------------------------------------------------------------------ stop sobre media armónica
@@ -283,3 +291,152 @@ def test_stop_uses_harmonic_mean_not_arithmetic():
     assert res["status"] == "closed" and res["reason"] == "stop" and res["exit_idx"] == i1 + 6
     assert res["exit_px"] == pytest.approx(harm * 0.82)
     assert res["entries"] == [100.0, 90.0]
+
+
+# ------------------------------------------------------------------ ventana deslizante, caída, cooldown, pin
+
+def _ref_t1s(df, start):
+    ref, _ = bt.find_events(df, asset="X")
+    return {r["ts"] for r in ref if r["ts"] > start}
+
+
+def _no_overlap(rows):
+    rows = sorted(rows, key=lambda r: pd.Timestamp(r["t1_cross_ts"]))
+    for a, b in zip(rows, rows[1:]):
+        assert pd.Timestamp(b["t1_cross_ts"]) - pd.Timedelta(hours=1) >= \
+            pd.Timestamp(a["event_end_ts"]) + pd.Timedelta(hours=sh.COOLDOWN)
+
+
+async def _drive(df, k0, k1, step=1):
+    md, db = FakeMD(df), FakeDB()
+    for k in range(k0, k1 + 1, step):
+        await go(db, md, k)
+    return db
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed,drop", [(11, 0.07), (3, 0.12), (11, 0.12), (3, 0.07)])
+@pytest.mark.parametrize("relapse", [None, 100])
+async def test_sliding_window_matches_script_events(monkeypatch, seed, drop, relapse):
+    """Ventana de 1000 velas (zona z24 de ~280): el T1 sale de la zona antes del fin del cooldown; sin eventos fantasma."""
+    monkeypatch.setattr(sh, "LIMIT", 500)
+    crashes = ((900, drop),) if relapse is None else ((900, drop), (900 + relapse, drop))
+    df = make_df(seed, n=1700, crashes=crashes)
+    k0 = 880
+    start = df.index[k0] + pd.Timedelta(hours=1)
+    expected = _ref_t1s(df, start)
+    assert expected, "la serie debe producir al menos un evento"
+    first = min(expected)
+    k1 = int((first - T0) / pd.Timedelta(hours=1)) + 400
+    db = await _drive(df, k0, min(k1, len(df) - 2))
+    rows = db.tables[sh.TABLE]
+    assert {pd.Timestamp(r["t1_cross_ts"]) for r in rows} == {t for t in expected if t <= df.index[min(k1, len(df) - 2)]}
+    assert all(r["status"] == "closed" for r in rows if pd.Timestamp(r["t1_cross_ts"]) < first + pd.Timedelta(hours=250))
+    _no_overlap(rows)
+
+
+@pytest.mark.asyncio
+async def test_sliding_window_full_size_long_series():
+    df = make_df(11, n=3700, crashes=((1500, 0.07),))
+    start = df.index[1480] + pd.Timedelta(hours=1)
+    expected = _ref_t1s(df, start)
+    db = await _drive(df, 1480, 3000, step=5)
+    assert {pd.Timestamp(r["t1_cross_ts"]) for r in db.tables[sh.TABLE]} == {t for t in expected if t < df.index[3000]}
+    assert len(db.tables[sh.TABLE]) >= 1
+    _no_overlap(db.tables[sh.TABLE])
+
+
+def _old_open_row(df, k=100):
+    t1 = df.index[k] + pd.Timedelta(hours=1)
+    return {"id": "old", "symbol": "BTC/USDT", "t1_cross_ts": t1.isoformat(), "status": "open",
+            "shadow_start_ts": (t1 - pd.Timedelta(hours=5)).isoformat(),
+            "event_end_ts": (df.index[k + 2] + sh.HOLD * pd.Timedelta(hours=1)).isoformat(), "stale_alerted_at": None,
+            "exit_price": None}
+
+
+@pytest.mark.asyncio
+async def test_long_outage_open_row_untouched_single_stale_alert_and_gap_info():
+    df = make_df(5, n=1700, crashes=())
+    db = FakeDB()
+    row = _old_open_row(df)
+    db.tables[sh.TABLE].append(dict(row))
+    prev = (df.index[300] + pd.Timedelta(hours=1)).isoformat()   # última vela observada antes de la caída
+    db.tables["config"].append({"key": sh.LASTBAR_KEY, "value": {"BTC/USDT": prev}})
+    md = FakeMD(df)
+    for k in (1650, 1651, 1652):
+        await go(db, md, k)
+    stored = db.tables[sh.TABLE][0]
+    assert {k: v for k, v in stored.items() if k != "stale_alerted_at"} == {k: v for k, v in row.items() if k != "stale_alerted_at"}
+    assert stored["stale_alerted_at"] is not None and len(db.tables[sh.TABLE]) == 1
+    stale = [a for a in db.tables["alerts"] if a["title"] == "[E13] evento abierto sin datos para cerrarlo"]
+    assert len(stale) == 1 and stale[0]["level"] == "warning" and stale[0]["category"] == "research"
+    gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco de velas")]
+    assert len(gap) == 1 and gap[0]["level"] == "info" and gap[0]["metadata"]["from"] == pd.Timestamp(prev).isoformat()
+    assert len(db.tables["alerts"]) == 2
+
+
+def test_detect_blocked_until_and_known():
+    df = make_df(11, crashes=((900, 0.07),))
+    ev = sh.detect(df, df.index[0])
+    assert len(ev) == 1
+    e = ev[0]
+    far = e["event_end_ts"] + (sh.COOLDOWN + 500) * pd.Timedelta(hours=1)
+    assert sh.detect(df, df.index[0], blocked_until=far) == []
+    assert [x["i1"] for x in sh.detect(df, df.index[0], blocked_until=far, known={e["t1_cross_ts"]})] == [e["i1"]]
+    # equivalencia exacta con event_end = last_cross + HOLD
+    assert e["event_end_ts"] == df.index[e["ladder"]["last_cross"]] + sh.HOLD * pd.Timedelta(hours=1)
+    just = df.index[e["i1"]]  # bloqueo que termina justo en la apertura del cruce: no bloquea
+    assert len(sh.detect(df, df.index[0], blocked_until=just)) == 1
+    assert sh.detect(df, df.index[0], blocked_until=df.index[-1] + pd.Timedelta(hours=1)) == []
+
+
+@pytest.mark.asyncio
+async def test_no_new_row_with_t1_inside_cooldown_of_stored_row():
+    df = make_df(11, crashes=((900, 0.07),))
+    e = sh.detect(df, df.index[0])[0]
+    db = FakeDB()
+    t1r = e["t1_cross_ts"] - pd.Timedelta(hours=30)       # fila guardada previa cuyo cooldown cubre el T1 del evento
+    db.tables[sh.TABLE].append({"id": "p", "symbol": "BTC/USDT", "t1_cross_ts": t1r.isoformat(), "status": "closed",
+                                "shadow_start_ts": df.index[0].isoformat(), "exit_price": 1.0, "ret_deployed_net": 0.0,
+                                "event_end_ts": (e["event_end_ts"] - pd.Timedelta(hours=40)).isoformat()})
+    md = FakeMD(df)
+    await go(db, md, e["i1"] + 5)
+    await go(db, md, e["i1"] + 200)
+    assert len(db.tables[sh.TABLE]) == 1
+    # y el helper directo, también en sentido inverso
+    row = db.tables[sh.TABLE][0]
+    assert sh._conflicts(e, [row])
+    far = dict(row, t1_cross_ts=(e["t1_cross_ts"] + pd.Timedelta(hours=2000)).isoformat(),
+               event_end_ts=(e["t1_cross_ts"] + pd.Timedelta(hours=2072)).isoformat())
+    assert not sh._conflicts(e, [far])
+
+
+@pytest.mark.asyncio
+async def test_rules_pin_blocks_writes(monkeypatch):
+    assert sh.rules_mismatches() == []
+    df = make_df(11, crashes=((900, 0.07),))
+    for name, val in (("HOLD", 48), ("COOLDOWN", 24), ("STOP", 0.2), ("FEE", 0.001), ("THRESHOLDS", (-2.5, -4.5, -6.0))):
+        with monkeypatch.context() as m:
+            m.setattr(sh.e13, name, val)
+            db = FakeDB()
+            res = await go(db, FakeMD(df), 1000)
+            assert res == {"skipped": "rules_mismatch"} and all(not v for v in db.tables.values()), name
+    with monkeypatch.context() as m:   # ventana de sigma distinta
+        orig = sh.e13.z24
+
+        def z600(close):
+            lc = np.log(close)
+            return (lc.diff(24) / (lc.diff().rolling(600).std() * np.sqrt(24))).to_numpy()
+        m.setattr(sh.e13, "z24", z600)
+        db = FakeDB()
+        assert await go(db, FakeMD(df), 1000) == {"skipped": "rules_mismatch"} and all(not v for v in db.tables.values())
+    assert sh.e13.z24 is orig and sh.rules_mismatches() == []
+
+
+def test_migration_029_contract():
+    sql = (Path(__file__).resolve().parents[3] / "supabase" / "migrations" / "029_e13_shadow_events.sql").read_text()
+    from src.core.migrations import _FORBIDDEN
+    assert not _FORBIDDEN.search(sql)
+    for frag in ("event_end_ts", "single_exit_ts", "stale_alerted_at", "before update", "OLD.status = 'closed'",
+                 "create or replace function", "drop trigger if exists"):
+        assert frag in sql
