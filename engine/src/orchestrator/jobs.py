@@ -1446,6 +1446,29 @@ async def run_sandbox_book() -> None:
             await md.close()
 
 
+async def run_e13_shadow() -> None:
+    """Cada hora (minuto :04). Sombra prospectiva E13-S (preregistro engine/docs/prereg-e13s-sombra-prospectiva-20261213.md):
+    solo escribe en e13_shadow_events y alerts. Se apaga con config e13_shadow -> enabled = false (en caliente)."""
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.data.market_crypto import CryptoMarketData
+    from src.research import e13_shadow
+    md = None
+    try:
+        md = CryptoMarketData()
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        res = await e13_shadow.run(db, md, cfg.get(e13_shadow.CONFIG_KEY, {}) or {})
+        if res.get("inserted") or res.get("updated") or res.get("closed"):
+            log.info("e13_shadow", **{k: v for k, v in res.items() if k != "symbols"})
+    except Exception as e:
+        log.error("e13_shadow_failed", error=str(e) or type(e).__name__, exc_info=True)
+    finally:
+        if md is not None:
+            await md.close()
+
+
 async def run_event_scanner() -> None:
     """Cada 5 min (+45 s). Escáner de eventos E31 en sombra: solo escribe en event_shadow_signals y engine/data/.
     Se apaga con config event_scanner -> enabled = false (en caliente). Con tope de tiempo: nunca bloquea al orquestador."""
