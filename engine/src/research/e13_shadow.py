@@ -25,19 +25,22 @@ Decisiones de interpretación (fijadas aquí):
     caiga en [t1, event_end_ts + COOLDOWN] de una fila guardada (ni al revés).
   * Caída larga del motor: una fila 'open' cuyo T1 ya salió de la zona detectable no se puede recomputar: no se toca y
     se emite UNA alerta research warning (marca stale_alerted_at en la fila).
-  * Alcance del cooldown (MAX_REACH): un evento previo cuyo cooldown pudiera cubrir la vela i empezó como mucho
-    MAX_REACH = len(THRESHOLDS)·HOLD + COOLDOWN = 3·72 + 72 = 288 velas antes. Con 3 umbrales, cada cruce posterior al
-    T1 ocurre antes del fin vigente del evento (si no, ya no habría cruce), así que último cruce <= T1 + 2·72, fin de
-    evento (último cruce + HOLD) <= T1 + 216 y fin del cooldown <= T1 + 288. Por eso `detect` solo propone un evento
-    NUEVO (no `known`) en la vela i si z24 es válido (no NaN) en todas las velas [i - MAX_REACH, i] de la ventana: así
-    cualquier evento previo que pudiera bloquearlo cae dentro de la zona observada. Los candidatos descartados por
-    esta regla igual bloquean (cooldown) a los siguientes pero no se emiten: se prefiere perder un evento a inventar
-    un T1 fantasma (cola de un evento real cuyo T1 salió de la zona, o ventana corta si falla el 2.º pedido).
-  * Hueco tras caída: si la última vela procesada (archivo local engine/data/e13_shadow_state.json, NO la tabla
-    config, que tiene trigger de auditoría; ausente/corrupto = sin dato y sin alerta) es anterior al inicio de la zona
-    donde se pueden registrar eventos, se emite UNA alerta research WARNING con el rango exacto: los eventos con T1 ahí
-    se pierden (nunca se rellenan ni se adivinan). Con ventana corta (< 1 + MAX_REACH velas válidas) no se registra
-    nada, se loguea warning y no se avanza la última vela, de modo que el hueco se alerta al recuperar la ventana.
+  * Ancla exacta (reemplaza a MAX_REACH): todo cruce de cualquier tramo exige z <= -3 (los umbrales son -3, -4,5, -6).
+    Si hay una racha de QUIET = HOLD + COOLDOWN = 144 velas consecutivas, todas con z24 válido y > -3, que ocupa las
+    velas s..a-1 (a = s + 144), cualquier evento anterior tuvo su último cruce L <= s-1 (no hay cruces en la racha), su
+    fin es L + HOLD y `allowed = L + HOLD + COOLDOWN = L + 144 <= s + 143 = a - 1`, o sea que bloquea a lo sumo hasta la
+    vela a-2 incluida: ningún evento previo bloquea velas >= a (143 velas bastarían; se usan 144 por margen). Por lo
+    tanto la cadena de cooldowns calculada en la ventana desde `a` es EXACTAMENTE la de la historia completa
+    (find_events), por largos que sean los encadenamientos. `detect` toma la PRIMERA ancla de la ventana, recorre la
+    cadena solo desde ahí y no emite eventos NUEVOS con T1 anterior (vela de cruce < a); sin ancla no emite eventos
+    nuevos. Las filas `known` se recomputan siempre: las de vela de cruce < a, de forma aislada desde su propio T1 (su
+    resultado depende solo de sus velas, no de la cadena) y sin entrar en ella; las filas guardadas siguen siendo
+    autoridad del cooldown (blocked_until / _conflicts).
+  * Hueco tras caída: el rango perdido es [última vela procesada guardada (archivo local engine/data/e13_shadow_state.json,
+    NO la tabla config, que tiene trigger de auditoría; ausente/corrupto = sin dato y sin alerta), ancla a): cualquier
+    evento con vela de cruce ahí se pierde y nunca se rellena ni se adivina. Si hay hueco se emite UNA alerta research
+    'warn' (nivel que cuentan unacked_alerts y el portal) con ese rango exacto. Sin ancla no se registra nada, se
+    loguea warning y no se avanza la última vela, de modo que el hueco se alerta al recuperar un ancla.
   * Pin de reglas: las constantes preregistradas están hardcodeadas aquí; si el script de backtest no coincide
     (umbrales, HOLD, COOLDOWN, STOP, FEE, σ 720) run() no escribe nada y devuelve {"skipped": "rules_mismatch"}.
 """
@@ -71,7 +74,7 @@ e13 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(e13)
 
 THRESHOLDS, HOLD, COOLDOWN, STOP, FEE = e13.THRESHOLDS, e13.HOLD, e13.COOLDOWN, e13.STOP, e13.FEE
-MAX_REACH = len(THRESHOLDS) * HOLD + COOLDOWN  # 288 velas: ver docstring
+QUIET = HOLD + COOLDOWN  # 144 velas quietas (z válido y > THRESHOLDS[0]) forman el ancla: ver docstring
 
 
 def rules_mismatches() -> list[str]:
@@ -170,60 +173,80 @@ def single_progress(o, l, c, i1: int) -> dict:
     return {"status": "open", "entry": p, "exit_px": None, "reason": None, "mae": mae, "exit_idx": None}
 
 
+def find_anchor(z) -> int | None:
+    """Índice `a` de la PRIMERA ancla: fin (exclusivo) de la primera racha de QUIET velas consecutivas con z24 válido y
+    > THRESHOLDS[0]. None si no hay (ver docstring del módulo). a puede ser len(z) (racha al final de la ventana)."""
+    run = 0
+    for i, v in enumerate(z):
+        run = run + 1 if v > THRESHOLDS[0] else 0  # NaN > x es False: z inválido corta la racha
+        if run >= QUIET:
+            return i + 1
+    return None
+
+
+def _build_event(df, z, o, l, c, i1: int) -> dict:
+    idx, hour = df.index, pd.Timedelta(hours=1)
+    lad = ladder_progress(o, l, c, z, i1)
+    sg = single_progress(o, l, c, i1)
+    tranches = [{"level": THRESHOLDS[k], "cross_bar_ts": idx[ei - 1].isoformat(), "entry_ts": idx[ei].isoformat(),
+                 "entry_price": p} for k, (ei, p) in enumerate(zip(lad["entry_idx"], lad["entries"]))]
+    ev = {"i1": i1, "t1_cross_ts": idx[i1] + hour, "t1_z": float(z[i1]), "tranches": tranches, "ladder": lad,
+          "single": sg,
+          "status": "closed" if lad["status"] == "closed" and sg["status"] == "closed" else "open",
+          "event_end_ts": idx[lad["last_cross"]] + HOLD * hour, "single_exit_ts": None,
+          "mae": lad["mae"], "last_bar_ts": idx[-1] + hour, "exit_ts": None, "exit_price": None, "exit_reason": None,
+          "ret_deployed_net": None, "ret_alloc_net": None, "single_entry_price": sg["entry"],
+          "single_exit_price": sg["exit_px"], "single_exit_reason": sg["reason"], "single_ret_net": None}
+    if lad["status"] == "closed":
+        ev.update(exit_ts=idx[lad["exit_idx"]] + hour, exit_price=lad["exit_px"], exit_reason=lad["reason"],
+                  ret_deployed_net=e13.ladder_ret_deployed(lad["entries"], lad["exit_px"], FEE),
+                  ret_alloc_net=e13.ladder_ret(lad["entries"], lad["exit_px"], FEE))
+    if sg["status"] == "closed":
+        ev["single_ret_net"] = e13.single_ret(sg["entry"], sg["exit_px"], FEE)
+        ev["single_exit_ts"] = idx[sg["exit_idx"]] + hour
+    if ev["status"] == "closed":
+        ev["last_bar_ts"] = idx[max(lad["exit_idx"], sg["exit_idx"])] + hour
+    return ev
+
+
 def detect(df: pd.DataFrame, start_ts, blocked_until=None, known=None) -> list[dict]:
     """Eventos con T1 (cierre de la vela del cruce) > start_ts. df: velas 1h CERRADAS, índice = apertura UTC.
     blocked_until: no abre eventos cuya vela de cruce abra antes (cooldown de las filas guardadas); `known`: T1 de
-    eventos ya guardados, exentos del bloqueo y de la regla MAX_REACH (se recomputan).
-    Un evento NUEVO solo se propone si z24 es válido en todas las velas [i - MAX_REACH, i] (ver docstring del módulo);
-    los candidatos que no la cumplen igual bloquean por cooldown pero no se emiten."""
+    eventos ya guardados, exentos del bloqueo y de la regla del ancla (se recomputan).
+    La cadena de cooldowns se recorre solo desde la primera ancla `a` (ver docstring del módulo); no se emiten eventos
+    NUEVOS con vela de cruce < a, y sin ancla no se emite ninguno. Las filas `known` con vela de cruce < a (o sin ancla)
+    se recomputan de forma aislada desde su propio T1, fuera de la cadena."""
     if len(df) == 0:
         return []
     blk = None if blocked_until is None else _utc(blocked_until)
     known = {_utc(k) for k in (known or ())}
-    start = pd.Timestamp(start_ts)
-    start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+    start = _utc(start_ts)
     z = e13.z24(df["close"])
-    nan_cum = np.cumsum(np.isnan(z))
-
-    def reach_ok(i: int) -> bool:
-        lo = i - MAX_REACH
-        return lo >= 0 and nan_cum[i] - (nan_cum[lo - 1] if lo > 0 else 0) == 0
-
     o, l, c = df["open"].to_numpy(float), df["low"].to_numpy(float), df["close"].to_numpy(float)
     idx, hour = df.index, pd.Timedelta(hours=1)
-    out, allowed = [], 0
-    for i1 in np.nonzero(z <= THRESHOLDS[0])[0]:
-        i1 = int(i1)
-        if i1 < allowed:
+    anchor = find_anchor(z)
+    out: list[dict] = []
+    if anchor is not None:
+        allowed = anchor
+        for i1 in np.nonzero(z <= THRESHOLDS[0])[0]:
+            i1 = int(i1)
+            if i1 < allowed:
+                continue
+            t1 = idx[i1] + hour
+            if blk is not None and idx[i1] < blk and t1 not in known:
+                continue
+            lad = ladder_progress(o, l, c, z, i1)
+            allowed = lad["event_end"] + COOLDOWN  # bloquea aunque el evento quede antes del start
+            if t1 <= start:
+                continue
+            out.append(_build_event(df, z, o, l, c, i1))
+    have = {e["t1_cross_ts"] for e in out}
+    for t1 in sorted(known - have):  # filas guardadas fuera de la cadena: recomputo aislado (no depende de la cadena)
+        pos = idx.get_indexer([t1 - hour])[0]
+        if pos < 0 or (anchor is not None and pos >= anchor) or not z[pos] <= THRESHOLDS[0]:
             continue
-        t1 = idx[i1] + hour
-        if blk is not None and idx[i1] < blk and t1 not in known:
-            continue
-        lad = ladder_progress(o, l, c, z, i1)
-        allowed = lad["event_end"] + COOLDOWN  # bloquea aunque el evento quede antes del start
-        if t1 <= start:
-            continue
-        if t1 not in known and not reach_ok(i1):
-            continue  # bloquea (arriba) pero no se emite: no se puede descartar un evento previo no observado
-        sg = single_progress(o, l, c, i1)
-        tranches = [{"level": THRESHOLDS[k], "cross_bar_ts": idx[ei - 1].isoformat(), "entry_ts": idx[ei].isoformat(),
-                     "entry_price": p} for k, (ei, p) in enumerate(zip(lad["entry_idx"], lad["entries"]))]
-        ev = {"i1": i1, "t1_cross_ts": t1, "t1_z": float(z[i1]), "tranches": tranches, "ladder": lad, "single": sg,
-              "status": "closed" if lad["status"] == "closed" and sg["status"] == "closed" else "open",
-              "event_end_ts": idx[lad["last_cross"]] + HOLD * hour, "single_exit_ts": None,
-              "mae": lad["mae"], "last_bar_ts": idx[-1] + hour, "exit_ts": None, "exit_price": None, "exit_reason": None,
-              "ret_deployed_net": None, "ret_alloc_net": None, "single_entry_price": sg["entry"],
-              "single_exit_price": sg["exit_px"], "single_exit_reason": sg["reason"], "single_ret_net": None}
-        if lad["status"] == "closed":
-            ev.update(exit_ts=idx[lad["exit_idx"]] + hour, exit_price=lad["exit_px"], exit_reason=lad["reason"],
-                      ret_deployed_net=e13.ladder_ret_deployed(lad["entries"], lad["exit_px"], FEE),
-                      ret_alloc_net=e13.ladder_ret(lad["entries"], lad["exit_px"], FEE))
-        if sg["status"] == "closed":
-            ev["single_ret_net"] = e13.single_ret(sg["entry"], sg["exit_px"], FEE)
-            ev["single_exit_ts"] = idx[sg["exit_idx"]] + hour
-        if ev["status"] == "closed":
-            ev["last_bar_ts"] = idx[max(lad["exit_idx"], sg["exit_idx"])] + hour
-        out.append(ev)
+        out.append(_build_event(df, z, o, l, c, int(pos)))
+    out.sort(key=lambda e: e["i1"])
     return out
 
 
@@ -373,10 +396,7 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             summary["symbols"][sym] = {"bars": 0}
             continue
         df = df.set_index("ts")
-        z = e13.z24(df["close"])
-        valid = np.nonzero(~np.isnan(z))[0]
-        # apertura de la 1ª vela donde se puede registrar un evento nuevo (z válido en las MAX_REACH previas)
-        usable_start = df.index[int(valid[0]) + MAX_REACH] if len(valid) and int(valid[0]) + MAX_REACH < len(df) else None
+        anchor = find_anchor(e13.z24(df["close"]))
         last_close = df.index[-1] + hour
         rows = await db.select(TABLE, filters={"symbol": sym})
         stored = {_utc(r["t1_cross_ts"]): r for r in rows}
@@ -422,20 +442,23 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
                                  f"en la ventana detectable (motor caído demasiado tiempo); la fila queda abierta, "
                                  f"sin tocar, para resolución manual", {"experiment": "e13-shadow", "symbol": sym,
                                                                       "row_id": r["id"], "t1_cross_ts": _ts(r["t1_cross_ts"])},
-                                 level="warning")
+                                 level="warn")
                     await db.update(TABLE, {"stale_alerted_at": now.isoformat()}, {"id": r["id"]})
-        if usable_start is None:  # ventana corta (p. ej. falló el 2.º pedido): no se registran eventos nuevos
-            log.warning("e13_shadow_short_window", symbol=sym, bars=len(df), needed=PIN_SIGMA_WINDOW + MAX_REACH + 1)
+        if anchor is None:  # sin ancla (ventana corta / sin racha quieta): no se registran eventos nuevos
+            log.warning("e13_shadow_no_anchor", symbol=sym, bars=len(df), needed=PIN_SIGMA_WINDOW + QUIET)
         else:
+            anchor_ts = df.index[anchor] if anchor < len(df) else last_close
             prev = lastbar.get(sym)
-            if prev and _utc(prev) < usable_start:
+            # rango perdido [max(última vela procesada, start), ancla): sin dato previo (primera corrida) arranca en start
+            prev = _ts(max(_utc(prev), start)) if prev else _ts(start)
+            if _utc(prev) < anchor_ts:
                 summary["gap_alerts"] += 1
                 await _alert(db, f"[E13] hueco de velas sin observar {sym}",
-                             f"[E13] {sym}: entre {_ts(_utc(prev))} y {_ts(usable_start)} los eventos NO se registran "
-                             f"(se pierden; motor caído o ventana corta: sin 288 velas previas con z válido). "
+                             f"[E13] {sym}: en el rango [{_ts(_utc(prev))}, {_ts(anchor_ts)}) los eventos NO se registran "
+                             f"(se pierden; motor caído o ventana corta: sin ancla de {QUIET} velas quietas). "
                              f"Nunca se rellenan ni se adivinan",
                              {"experiment": "e13-shadow", "symbol": sym, "from": _ts(_utc(prev)),
-                              "to": _ts(usable_start)}, level="warning")
+                              "to": _ts(anchor_ts)}, level="warn")
             new_lastbar[sym] = _ts(last_close)
         summary["symbols"][sym] = {"bars": len(df), "events": len(events)}
     if new_lastbar != lastbar:

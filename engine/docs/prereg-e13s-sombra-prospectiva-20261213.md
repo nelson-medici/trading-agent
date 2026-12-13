@@ -55,10 +55,13 @@ descubrimiento ≤ W49: 35,9 % n 117; W50: 39,8 % n 98 vs 29,2 % resto). EV neto
 
 ## Enmienda de implementación v1.1 (2026-12-13, antes de desplegar; no cambia reglas)
 - Ventana: ~2000 velas 1h por activo, en dos pedidos de 1000 (z24 necesita 720 velas de historia).
-- Regla MAX_REACH = 288 velas (3·HOLD + COOLDOWN): un evento nuevo solo se registra si las 288 velas previas tienen z24
-  válido, de modo que ningún evento previo no observado pueda haber bloqueado su T1. Tras una caída larga del motor (o
-  una ventana corta) los eventos del hueco se pierden y se avisa con una alerta warning con el rango; nunca se
-  rellenan ni se adivinan.
+- Regla del ancla (reemplaza a MAX_REACH): solo se registran eventos nuevos cuya vela de cruce sea posterior o igual a la
+  primera ANCLA de la ventana, o sea el fin de la primera racha de 144 velas (HOLD + COOLDOWN) consecutivas con z24
+  válido y > −3; como todo cruce de cualquier tramo exige z ≤ −3, ningún evento anterior a la racha puede bloquear
+  velas posteriores a ella, y la cadena de cooldowns calculada desde el ancla es exactamente la de la historia completa.
+  Sin ancla no se registran eventos nuevos. Las filas ya guardadas se recomputan siempre, de forma aislada desde su T1.
+  Tras una caída larga del motor (o una ventana corta) los eventos del rango [última vela procesada, ancla) se pierden
+  y se avisa una vez con una alerta de nivel warn con ese rango exacto; nunca se rellenan ni se adivinan.
 - La tabla manda el cooldown (event_end_ts de las filas guardadas); la última vela procesada se guarda en un archivo
   local del motor, no en la base.
 - Las filas cerradas son inmutables por trigger (update y delete); si una recomputación difiere, gana la fila guardada.

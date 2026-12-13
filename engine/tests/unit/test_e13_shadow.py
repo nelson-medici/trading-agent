@@ -54,9 +54,10 @@ def test_equivalence_with_script_on_closed_events():
     for df in SERIES:
         ref, _ = bt.find_events(df, asset="X")
         got = {e["i1"]: e for e in sh.detect(df, df.index[0] - pd.Timedelta(days=1))}
-        elig = [r for r in ref if r["i1"] - sh.MAX_REACH >= sh.PIN_SIGMA_WINDOW - 1 + 1 - 1]  # z válido desde el índice 720 (719 es NaN)
-        # los eventos sin 288 velas previas con z válido NO se emiten (el primer crash de SERIES cae en i1 < 1008)
-        assert not ({r["i1"] for r in ref} - {r["i1"] for r in elig}) & set(got)
+        anchor = sh.find_anchor(bt.z24(df["close"]))
+        assert anchor >= sh.PIN_SIGMA_WINDOW + sh.QUIET        # z válido desde 720 + racha de 144 velas quietas
+        elig = [r for r in ref if r["i1"] >= anchor]            # lo anterior al ancla no se emite
+        assert set(got) == {r["i1"] for r in elig}
         for r in elig:
             g = got[r["i1"]]
             assert g["status"] == "closed"
@@ -376,11 +377,11 @@ async def test_long_outage_open_row_untouched_single_stale_alert_and_gap_info():
     assert {k: v for k, v in stored.items() if k != "stale_alerted_at"} == {k: v for k, v in row.items() if k != "stale_alerted_at"}
     assert stored["stale_alerted_at"] is not None and len(db.tables[sh.TABLE]) == 1
     stale = [a for a in db.tables["alerts"] if a["title"] == "[E13] evento abierto sin datos para cerrarlo"]
-    assert len(stale) == 1 and stale[0]["level"] == "warning" and stale[0]["category"] == "research"
+    assert len(stale) == 1 and stale[0]["level"] == "warn" and stale[0]["category"] == "research"
     gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco de velas")]
-    assert len(gap) == 1 and gap[0]["level"] == "warning" and gap[0]["metadata"]["from"] == pd.Timestamp(prev).isoformat()
+    assert len(gap) == 1 and gap[0]["level"] == "warn" and gap[0]["metadata"]["from"] == pd.Timestamp(prev).isoformat()
     assert len(db.tables["alerts"]) == 2
-    assert "se pierden" in gap[0]["message"] and gap[0]["metadata"]["to"] == df.index[720 + sh.MAX_REACH].isoformat()
+    assert "se pierden" in gap[0]["message"] and gap[0]["metadata"]["to"] == df.index[720 + sh.QUIET].isoformat()
     assert not _cfg(db, "e13_shadow_lastbar")   # nada de lastbar en config
 
 
@@ -494,7 +495,7 @@ async def test_scenario_a_engine_down_tail_inside_zone_no_ghost():
     await go(db, md, k)                            # vuelve con la ventana 2000 ya deslizada
     assert db.tables[sh.TABLE] == []
     gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco de velas")]
-    assert len(gap) == 1 and gap[0]["level"] == "warning" and "se pierden" in gap[0]["message"]
+    assert len(gap) == 1 and gap[0]["level"] == "warn" and "se pierden" in gap[0]["message"]
     assert gap[0]["metadata"]["from"] == _ts_of(df, i1 - 19)
     await go(db, md, k + 1)
     await go(db, md, k + 2)
@@ -506,6 +507,16 @@ def _ts_of(df, k):
     return (df.index[k] + pd.Timedelta(hours=1)).isoformat()
 
 
+def _anchor_ts(df, k, n):
+    """Apertura de la vela ancla de la ventana de n velas que termina en la vela k (incluida)."""
+    w = df.iloc[k - n + 1:k + 1]
+    return w.index[sh.find_anchor(bt.z24(w["close"]))]
+
+
+def _gaps(db):
+    return [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")]
+
+
 @pytest.mark.asyncio
 async def test_scenario_b_15_day_outage_short_window_then_real_event():
     df, r = _crash_series()
@@ -514,36 +525,93 @@ async def test_scenario_b_15_day_outage_short_window_then_real_event():
     await go(db, md, i1 - 23)                      # start; luego caída de ~15 días (360 velas) que cubre el evento
     kb = i1 - 23 + 360
     md.fail = True
-    res = await go(db, md, kb)                     # 2.º pedido vacío: 1000 velas, ninguna elegible
+    res = await go(db, md, kb)                     # 2.º pedido vacío: 1000 velas; el T1 queda fuera de la zona z válido
     assert db.tables[sh.TABLE] == [] and res["inserted"] == 0
-    assert sh._load_lastbar() == {"BTC/USDT": _ts_of(df, i1 - 23)}   # no avanzó
+    anc = _anchor_ts(df, kb, 999)
+    assert anc > df.index[i1]                      # el evento real cae antes del ancla: no se registra con la ventana corta
+    gap = _gaps(db)
+    assert len(gap) == 1 and gap[0]["metadata"] == {"experiment": "e13-shadow", "symbol": "BTC/USDT",
+                                                    "from": _ts_of(df, i1 - 23), "to": anc.isoformat()}
+    assert sh._load_lastbar() == {"BTC/USDT": _ts_of(df, kb)}
     md.fail = False
-    res = await go(db, md, kb + 1)                 # ventana completa: el T1 real tiene 288 velas previas válidas
+    await go(db, md, kb + 1)                       # ventana completa: la cadena desde su ancla ve el T1 real
     assert len(db.tables[sh.TABLE]) == 1
     _assert_matches_script(db.tables[sh.TABLE][0], r)
-    assert not [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")]   # prev ya dentro de la zona usable
+    assert len(_gaps(db)) == 1                     # una sola vez
     await go(db, md, kb + 2)
-    assert len(db.tables[sh.TABLE]) == 1
+    assert len(db.tables[sh.TABLE]) == 1 and len(_gaps(db)) == 1
 
 
 @pytest.mark.asyncio
-async def test_short_window_with_gap_alerts_once_on_recovery():
+async def test_short_window_with_gap_alerts_once_exact_range():
     df, r = _crash_series()
-    i1 = r["i1"]
     md, db = FailSinceMD(df), FakeDB()
     await go(db, md, 1100)
     md.fail = True
     k = 2700
     await go(db, md, k)
     await go(db, md, k + 1)
-    assert [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")] == []
-    md.fail = False
     await go(db, md, k + 2)
+    md.fail = False
     await go(db, md, k + 3)
-    gap = [a for a in db.tables["alerts"] if a["title"].startswith("[E13] hueco")]
-    assert len(gap) == 1 and gap[0]["level"] == "warning" and gap[0]["metadata"]["from"] == _ts_of(df, 1100)
-    assert gap[0]["metadata"]["to"] == df.index[k + 2 - 1998 + 720 + sh.MAX_REACH].isoformat()
+    gap = _gaps(db)
+    assert len(gap) == 1 and gap[0]["level"] == "warn" and gap[0]["metadata"]["from"] == _ts_of(df, 1100)
+    assert gap[0]["metadata"]["to"] == _anchor_ts(df, k, 999).isoformat()
+    assert "se pierden" in gap[0]["message"] and gap[0]["metadata"]["from"] in gap[0]["message"]
     assert db.tables[sh.TABLE] == []
+
+
+def test_no_anchor_no_new_events():
+    df = make_df(11, crashes=((1100, 0.07),))
+    ev = sh.detect(df, df.index[0])[0]
+    assert ev["i1"] > 0
+    # sin ancla: z válido solo en la racha (cortando la ventana a 720 + 143 velas) -> nada nuevo
+    short = df.iloc[:sh.PIN_SIGMA_WINDOW + sh.QUIET - 1]
+    assert sh.find_anchor(bt.z24(short["close"])) is None and sh.detect(short, df.index[0]) == []
+    assert sh.find_anchor(bt.z24(df.iloc[:sh.PIN_SIGMA_WINDOW + sh.QUIET]["close"])) == sh.PIN_SIGMA_WINDOW + sh.QUIET
+
+
+def _z_quiet(n, quiet_from, quiet_len, nan_head=0):
+    z = np.full(n, -3.5)
+    z[:nan_head] = np.nan
+    z[quiet_from:quiet_from + quiet_len] = -1.0
+    return z
+
+
+def test_anchor_143_vs_144_quiet_bars():
+    assert sh.QUIET == 144
+    for length, want in ((143, None), (144, 100 + 144), (200, 100 + 144)):
+        assert sh.find_anchor(_z_quiet(400, 100, length)) == want
+    z = _z_quiet(400, 100, 144)
+    z[150] = -3.0                       # z == umbral cruza: corta la racha
+    assert sh.find_anchor(z) is None
+    z = _z_quiet(400, 100, 144)
+    z[150] = np.nan                     # z inválido corta la racha
+    assert sh.find_anchor(z) is None
+    z = _z_quiet(500, 100, 143)         # racha corta, luego otra completa: la PRIMERA ancla
+    z[243] = -9.0
+    z[244:388] = 0.0
+    assert sh.find_anchor(z) == 388
+    assert sh.find_anchor(np.full(300, np.nan)) is None and sh.find_anchor(np.zeros(144)) == 144
+
+
+def test_anchor_exactness_143_would_suffice_144_is_margin():
+    """allowed = ultimo_cruce + HOLD + COOLDOWN con ultimo_cruce <= s-1: a lo sumo s+143; la ancla es a = s+144."""
+    s = 1000
+    last_cross = s - 1
+    allowed = last_cross + sh.HOLD + sh.COOLDOWN
+    assert allowed == s + 143 and s + sh.QUIET > allowed - 1   # la vela a ya está libre (incluso a-1)
+
+
+def test_detect_does_not_emit_new_events_before_anchor_but_recomputes_known():
+    # crash a 100 velas del primer instante válido: T1 < ancla (720 + 144)
+    df = make_df(3, n=1400, crashes=((760, 0.10),))
+    ref, _ = bt.find_events(df, asset="X")
+    assert ref and ref[0]["i1"] < sh.PIN_SIGMA_WINDOW + sh.QUIET
+    assert sh.detect(df, df.index[0]) == []
+    got = sh.detect(df, df.index[0], known={ref[0]["ts"]})
+    assert [e["i1"] for e in got] == [ref[0]["i1"]] and got[0]["status"] == "closed"
+    assert got[0]["ret_deployed_net"] == bt.ladder_ret_deployed(ref[0]["ladder"]["entries"], ref[0]["ladder"]["exit_px"], bt.FEE)
 
 
 # ------------------------------------------------------------------ archivo de estado, L6, pin, trigger
@@ -629,5 +697,101 @@ def test_migration_029_delete_trigger_and_comments():
     assert "CIERRES de vela" in sql and "APERTURAS de vela" in sql
 
 
-def test_max_reach_derived_from_pinned_constants():
-    assert sh.MAX_REACH == len(sh.PIN_THRESHOLDS) * sh.PIN_HOLD + sh.PIN_COOLDOWN == 288
+def test_quiet_derived_from_pinned_constants():
+    assert sh.QUIET == sh.PIN_HOLD + sh.PIN_COOLDOWN == 144 and not hasattr(sh, "MAX_REACH")
+
+
+# ------------------------------------------------------------------ barrido: filas de run() ⊆ find_events(historia completa)
+
+def make_dense(seed, n=3300, gaps=False):
+    """Serie sintética con cascadas densas de crashes (separación 25-260 velas, algunas dentro del cooldown) y, con
+    `gaps`, velas faltantes (huecos de datos) repartidas al azar. Los últimos 450 velas quedan quietas (eventos completos)."""
+    rng = np.random.default_rng(1000 + seed)
+    crashes, t = [], 760 + int(rng.integers(0, 150))
+    while t < n - 450:
+        crashes.append((t, float(rng.uniform(0.035, 0.13))))
+        t += int(rng.integers(25, 260))
+    df = make_df(seed, n=n, crashes=tuple(crashes))
+    if gaps:
+        drop = rng.choice(np.arange(10, n - 1), size=int(n * 0.012), replace=False)
+        df = df.drop(df.index[drop])
+    return df
+
+
+class SweepMD(FakeMD):
+    """FakeMD cuyo 2.º pedido (con `since`) falla en los pasos `fail_at` (conjunto de timestamps `now`)."""
+
+    def __init__(self, df, fail_at=()):
+        super().__init__(df)
+        self.fail_at = set(fail_at)
+        self._rows = [{"ts": ts.isoformat(), "open": o, "high": h, "low": l, "close": c}   # filas precalculadas
+                      for ts, o, h, l, c in zip(df.index, df["open"], df["high"], df["low"], df["close"])]
+
+    async def fetch_ohlcv(self, sym, tf, limit=1000, since=None):
+        if since is not None and self.now in self.fail_at:
+            return []
+        hi = int(self.df.index.searchsorted(self.now, side="right"))      # velas con apertura <= now
+        lo = 0 if since is None else int(self.df.index.searchsorted(pd.Timestamp(since, unit="ms", tz="UTC")))
+        return self._rows[lo:min(lo + limit, hi)] if since is not None else self._rows[max(0, hi - limit):hi]
+
+
+def _row_matches(row, r):
+    lad, sg = r["ladder"], r["single"]
+    assert row["status"] == "closed"
+    assert [t["entry_price"] for t in row["tranches"]] == lad["entries"]
+    assert row["exit_price"] == lad["exit_px"] and row["exit_reason"] == lad["reason"] and row["mae"] == lad["mae"]
+    assert row["ret_deployed_net"] == bt.ladder_ret_deployed(lad["entries"], lad["exit_px"], bt.FEE)
+    assert row["ret_alloc_net"] == bt.ladder_ret(lad["entries"], lad["exit_px"], bt.FEE)
+    assert row["single_ret_net"] == bt.single_ret(sg["entry"], sg["exit_px"], bt.FEE)
+
+
+async def sweep_one(df, k0, down=None, fail_frac=0.0, seed=0):
+    """run() hora a hora desde la vela k0 hasta el final; `down=(k_ini, n)` = motor caído n velas desde k_ini;
+    `fail_frac` = fracción de pasos con el 2.º pedido fallido. Devuelve (filas, ref, start, alertas)."""
+    rng = np.random.default_rng(seed)
+    n = len(df)
+    ks = [k for k in range(k0, n - 1) if not (down and down[0] <= k < down[0] + down[1])]
+    fails = {pd.Timestamp(at(df, k)) for k in ks if rng.random() < fail_frac}
+    md, db = SweepMD(df, fails), FakeDB()
+    for k in ks:
+        await go(db, md, k)
+    start = pd.Timestamp(_cfg(db, sh.START_KEY)[0]["value"]["start"])
+    ref, _ = bt.find_events(df, asset="X")
+    ref = {r["ts"]: r for r in ref if r["ts"] > start}
+    return db.tables[sh.TABLE], ref, start, db.tables["alerts"]
+
+
+def check_sweep(rows, ref, alerts, continuous, first_anchor=None):
+    got = {pd.Timestamp(r["t1_cross_ts"]): r for r in rows}
+    assert len(got) == len(rows)                                       # sin duplicados
+    assert set(got) <= set(ref), sorted(set(got) - set(ref))           # ningún evento fantasma
+    for t, row in got.items():
+        if row["status"] == "open":   # fila abierta cuyo T1 salió de la ventana tras la caída: sin tocar y avisada
+            assert row["stale_alerted_at"] and row["exit_price"] is None
+            assert [x["entry_price"] for x in row["tranches"]] == ref[t]["ladder"]["entries"][:len(row["tranches"])]
+        else:
+            _row_matches(row, ref[t])
+    _no_overlap(rows)
+    ranges = [(pd.Timestamp(a["metadata"]["from"]), pd.Timestamp(a["metadata"]["to"]))
+              for a in alerts if a["title"].startswith("[E13] hueco")]
+    lost = set(ref) - set(got)
+    # todo evento perdido cae en un rango [última vela procesada, ancla) avisado (apertura de su vela de cruce)
+    unalerted = [t for t in lost if not any(f <= t - pd.Timedelta(hours=1) < e for f, e in ranges)]
+    assert not unalerted, unalerted
+    if continuous:   # operación continua: ningún evento posterior a la 1.ª ancla de la serie se pierde
+        assert all(ref[t]["i1"] < first_anchor for t in lost), sorted(lost)
+    return len(got), len(ref)
+
+
+SWEEP_SUITE = [(2, True, 0, 0.0, 2300), (2, True, 1100, 0.0, 3300), (5, False, 700, 0.03, 2900)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed,gaps,down_h,fail_frac,n", SWEEP_SUITE)
+async def test_sweep_subset_rows_subset_of_full_history(seed, gaps, down_h, fail_frac, n):
+    df = make_dense(seed, n=n, gaps=gaps)
+    down = (1300, down_h) if down_h else None
+    rows, ref, start, alerts = await sweep_one(df, 1000, down, fail_frac, seed)
+    got, want = check_sweep(rows, ref, alerts, continuous=not down and not fail_frac,
+                         first_anchor=sh.find_anchor(bt.z24(df["close"])))
+    assert want >= 1 and got >= 1
