@@ -12,3 +12,6 @@ lo que llegue después. Aceptación para proponerla como regla de Core vía comp
 período O DD máx ≤ 60 % del DD de buy&hold, y EV neto ≥ 0. Rechazo: DD del libro > DD de buy&hold, o 3 operaciones seguidas
 con pérdida mayor a 10 % cada una. Muestra chica por diseño (estrategia de baja frecuencia): el resultado prospectivo es
 complementario a la validación histórica, no la reemplaza.
+
+Nota de ejecución (validador): tras un reinicio del motor o más de 3 días caído sin posición, el libro entra al cierre actual
+si el régimen está activo, no donde habría entrado el backtest. Diferencia de precio de entrada aceptada y reportada en la evaluación.

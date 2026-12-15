@@ -158,4 +158,4 @@ for name,fn,rb in ST:
         n_op=res["n"],acierto=round(res["wr"]*100,1) if res["n"] else None,EV_usd=round(res["ev"],2) if res["n"] else None,PF=round(res["pf"],2),
         expo=round(res["expo"],2),media_d_bp=round(r.mean()*1e4,2),IC95_bp=f"[{ci[0]*1e4:.1f},{ci[1]*1e4:.1f}]",p=round(p,4)))
     print(out[-1],flush=True)
-pd.DataFrame(out).to_csv(f"/home/user/e33/res_{WIN}.csv",index=False)
+pd.DataFrame(out).to_csv(os.path.join(os.environ.get("E33_OUT","."),f"res_{WIN}.csv"),index=False)

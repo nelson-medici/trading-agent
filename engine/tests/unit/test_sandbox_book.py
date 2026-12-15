@@ -507,7 +507,7 @@ def test_advance_regime_exits_at_first_close_not_above_sma():
     t = {"side": 1, "status": "open", "entry_price": 12.0, "last_bar_ts": df["ts"].iloc[5], "bars_held": 0,
          "notional_usd": 100.0}
     nt = book.advance_regime(t, df, 5)
-    # vela 6: 13 > media(10,10,12,13,...)? media de [10,10,12,13] con n=5 -> [10,10,10,12,13]=11 -> sigue
+    # vela 6: 13 > media(10,10,10,12,13)=11 -> sigue
     # vela 7: 11 vs media [10,10,12,13,11]=11.2 -> sale al cierre 11
     assert nt["status"] == "closed" and nt["exit_reason"] == "regime" and nt["exit_price"] == 11.0
     assert nt["exit_ts"] == df["ts"].iloc[7] and nt["bars_held"] == 2
