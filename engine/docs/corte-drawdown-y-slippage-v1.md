@@ -20,10 +20,17 @@
   valúa los SHORT como tales (`position_value`); antes un short ganador figuraba como pérdida y podía disparar el corte.
 - El guard no corre si un pool con saldo de capital falta en el snapshot (evita disparos falsos por datos parciales).
 
+## v1.1 · Lado explícito (2026-12-15)
+- `positions.side` es la fuente de verdad (`src/execution/position_side.py`). El executor escribe SHORT en entradas cortas.
+  watch_positions, _close_paper_position, position_value y execute_sell usan el lado; la regla `stop > entry` queda solo
+  para filas sin lado. Antes un LONG con trailing por encima de la entrada se cerraba y registraba como SHORT (PnL invertido).
+
 ## Pendiente conocido
 - El take-profit parcial de SHORT en `watch_positions` calcula el cierre sin pasar por el executor (sin slippage).
-- Con broker externo, una decisión SELL se envía como orden BUY y la posición se registra LONG (legado; hoy las entradas
-  por score están en sombra).
+- Con broker externo, una decisión SELL se envía como orden BUY (orders.side siempre BUY) aunque la posición ahora se
+  registra SHORT (legado; hoy las entradas por score están en sombra).
+- El trailing stop no corre: tras el TP parcial el stop queda en la entrada y `risk = |entry − stop|` da 0. Guardar el 1R
+  inicial en la posición.
 
 ## Política sin cambios
 Umbral 12 % desde el HWM, sin reanudación automática (cli/portal). Ojo: si se desactiva a mano con el DD todavía

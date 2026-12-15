@@ -198,8 +198,8 @@ def test_position_value_long_and_short():
     from src.orchestrator.jobs import position_value
     long_ = {"size_units": 2, "entry_price": 100, "current_price": 90, "stop_price": 95, "side": "LONG"}
     assert position_value(long_) == 180
-    short = {"size_units": 2, "entry_price": 100, "current_price": 90, "stop_price": 105, "side": "LONG"}
-    assert position_value(short) == 220          # short ganador: 200 de base + 20 de ganancia
+    short = {"size_units": 2, "entry_price": 100, "current_price": 90, "stop_price": 105, "side": None}
+    assert position_value(short) == 220          # fila sin lado: respaldo por stop; short ganador 200 + 20
     short2 = {"size_units": 2, "entry_price": 100, "current_price": 110, "stop_price": 0, "side": "SHORT"}
     assert position_value(short2) == 180
     nostop = {"size_units": 1, "entry_price": 100, "current_price": None, "stop_price": None}
