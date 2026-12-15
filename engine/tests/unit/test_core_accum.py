@@ -314,7 +314,7 @@ async def test_execute_add_averages_entry(monkeypatch):
     d = {"id": "d1", "symbol": "BTC/USDT", "size_units": 1.0, "entry_price": 30.0, "notional_usd": 30.0,
          "stop_price": 3e-5, "target_price": 3e7}
     pos = {"symbol": "BTC/USDT", "pool": "core", "size_units": 1.0, "entry_price": 40.0}
-    order = await executor.execute_add(d, pos, "core", db_config={})
+    order = await executor.execute_add(d, pos, "core", db_config={"execution.broker": {"slippage_pct": 0}})  # promedio sin slippage
     assert order["commission_paid"] == pytest.approx(0.03)
     upd = [u for u in edb.upd if u[0] == "positions"][0]
     assert upd[1]["size_units"] == pytest.approx(2.0)
