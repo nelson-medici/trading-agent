@@ -44,6 +44,7 @@ TABLE = "sandbox_trades"
 DAILY_VIEW = "v_sandbox_daily"        # P&L y savings por (día UTC, estrategia): sin el tope de 1000 filas
 LAST_END_VIEW = "v_sandbox_last_end"  # última vela procesada de operaciones terminadas por (estrategia, símbolo)
 CONFIG_KEY = "sandbox.book"
+EXTERNAL_BOOKS = frozenset({"ai_discretionary"})
 
 MAKER = 0.0002
 TAKER = 0.0005
@@ -389,6 +390,8 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
         return {"skipped": "disabled"}
     now = now or datetime.now(timezone.utc)
     live = await db.select(TABLE, filters={"status": "pending"}) + await db.select(TABLE, filters={"status": "open"})
+    # Libros que avanza otro módulo (p. ej. ai_discretionary, src/sandbox/discretionary.py): este ciclo no los toca.
+    live = [t for t in live if t.get("strategy_id") not in EXTERNAL_BOOKS]
     daily = await db.select(DAILY_VIEW, columns=["day", "strategy_id", "pnl_usd", "savings_usd"])
     last_end = {(r["strategy_id"], r["symbol"]): pd.Timestamp(r["last_bar_ts"])
                 for r in await db.select(LAST_END_VIEW) if r.get("last_bar_ts")}
