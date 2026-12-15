@@ -102,3 +102,29 @@ def test_testnet_fill_price_untouched(env):
                                      ({"execution.broker": {"slippage_pct": "x"}}, 0.0005)])
 def test_paper_slippage_from_config(cfg, exp):
     assert ex.paper_slippage(cfg) == exp
+
+
+def test_paper_short_entry_receives_less(env):
+    d = {**DEC, "action": "SELL", "stop_price": 105.0, "target_price": 90.0}
+    order = asyncio.run(ex.execute_decision(d, "tactical", CFG))
+    assert order["avg_fill_price"] == pytest.approx(99.95)
+
+
+def test_paper_short_detected_by_stop_without_action(env):
+    d = {**DEC, "stop_price": 105.0, "target_price": 90.0}
+    order = asyncio.run(ex.execute_decision(d, "tactical", CFG))
+    assert order["avg_fill_price"] == pytest.approx(99.95)
+
+
+def test_paper_short_exit_pays_more(env):
+    pos = {"symbol": "BTC/USDT", "size_units": 0.1, "entry_price": 100.0, "stop_price": 105.0}
+    fill = asyncio.run(ex.execute_sell(pos, 95.0, "target", "tactical", CFG))
+    assert fill["avg_fill_price"] == pytest.approx(95.0 * 1.0005)
+
+
+def test_short_round_trip_pays_slippage_twice(env):
+    d = {**DEC, "action": "SELL", "stop_price": 105.0, "target_price": 90.0}
+    entry = asyncio.run(ex.execute_decision(d, "tactical", CFG))["avg_fill_price"]
+    pos = {"symbol": "BTC/USDT", "size_units": 0.1, "entry_price": entry, "stop_price": 105.0}
+    exit_px = asyncio.run(ex.execute_sell(pos, 100.0, "time", "tactical", CFG))["avg_fill_price"]
+    assert (entry - exit_px) / 100.0 == pytest.approx(-0.001, rel=1e-6)   # sin movimiento: pierde 2 × 5 bps

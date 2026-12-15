@@ -53,6 +53,17 @@ def external_capital(events: Iterable[dict]) -> float:
     return total
 
 
+def missing_pools(events: Iterable[dict], pool_equities: dict) -> list[str]:
+    """Pools con saldo de capital (≥ 1 centavo) que no están en el snapshot: sumar su capital sin su
+    equity dispararía el corte en falso."""
+    bal: dict[str, float] = {}
+    for e in events:
+        amt = float(e.get("amount_usd") or 0)
+        sign = 1 if e.get("event_type") == "deposit" else -1 if e.get("event_type") == "withdrawal" else 0
+        bal[e.get("pool")] = bal.get(e.get("pool"), 0.0) + sign * amt
+    return sorted(str(p) for p, b in bal.items() if abs(b) >= 0.01 and p not in pool_equities)
+
+
 def evaluate(equity: float, ext_capital: float, state: Optional[dict], kill_pct: float) -> GuardResult:
     """Función pura: HWM consolidado ajustado por flujo externo, DD y si se cruza el umbral."""
     prev_hwm = prev_ext = None
@@ -101,7 +112,11 @@ async def run_guard(db, pool_equities: dict[str, float], kill_switch=None) -> Op
         log.warning("drawdown_guard_skip", reason="equities incompletas")
         return None
     equity = float(sum(pool_equities.values()))
-    events = await fetch_all(db, "capital_events", "id,amount_usd,event_type")
+    events = await fetch_all(db, "capital_events", "id,pool,amount_usd,event_type")
+    missing = missing_pools(events, pool_equities)
+    if missing:
+        log.warning("drawdown_guard_skip", reason="pools con capital sin snapshot", pools=missing)
+        return None
     ext = external_capital(events)
     if ext <= 0 or equity <= 0:
         log.warning("drawdown_guard_skip", reason="capital o equity no positivos", ext=ext, equity=equity)

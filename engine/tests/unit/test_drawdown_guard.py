@@ -144,7 +144,8 @@ class FakeKS:
         self.calls.append(reason)
 
 
-EVENTS = [{"event_type": "deposit", "amount_usd": 100, "id": i} for i in range(4)]
+EVENTS = [{"event_type": "deposit", "amount_usd": 100, "id": i, "pool": p}
+          for i, p in enumerate(["core", "tactical", "scalper", "equities"])]
 
 
 def test_run_guard_no_breach_persists_hwm_once():
@@ -174,3 +175,32 @@ def test_run_guard_no_capital_skips():
     db, ks = FakeDB([]), FakeKS()
     assert run(dg.run_guard(db, {"core": 10}, ks)) is None
     assert ks.calls == []
+
+
+def test_run_guard_skips_when_pool_with_capital_missing():
+    db, ks = FakeDB(EVENTS), FakeKS()
+    # falta equities (100 de capital): sin el guard daría DD 25 % y dispararía en falso
+    assert run(dg.run_guard(db, {"core": 100, "tactical": 100, "scalper": 100}, ks)) is None
+    assert ks.calls == []
+
+
+def test_missing_pools_ignores_zero_balance_and_transfers():
+    ev = EVENTS + [{"event_type": "withdrawal", "amount_usd": 0.5, "pool": "core"},
+                   {"event_type": "deposit", "amount_usd": 0.5, "pool": "savings"},
+                   {"event_type": "deposit", "amount_usd": 10, "pool": "viejo"},
+                   {"event_type": "withdrawal", "amount_usd": 10, "pool": "viejo"}]
+    have = {"core": 1, "tactical": 1, "scalper": 1, "equities": 1}
+    assert dg.missing_pools(ev, have) == ["savings"]
+    assert dg.missing_pools(ev, {**have, "savings": 0.5}) == []
+
+
+def test_position_value_long_and_short():
+    from src.orchestrator.jobs import position_value
+    long_ = {"size_units": 2, "entry_price": 100, "current_price": 90, "stop_price": 95, "side": "LONG"}
+    assert position_value(long_) == 180
+    short = {"size_units": 2, "entry_price": 100, "current_price": 90, "stop_price": 105, "side": "LONG"}
+    assert position_value(short) == 220          # short ganador: 200 de base + 20 de ganancia
+    short2 = {"size_units": 2, "entry_price": 100, "current_price": 110, "stop_price": 0, "side": "SHORT"}
+    assert position_value(short2) == 180
+    nostop = {"size_units": 1, "entry_price": 100, "current_price": None, "stop_price": None}
+    assert position_value(nostop) == 100

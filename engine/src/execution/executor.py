@@ -40,6 +40,14 @@ def paper_fill_price(price: float, side: str, slippage: float) -> float:
     return price * (1 + slippage) if side == "BUY" else price * (1 - slippage)
 
 
+def _is_short(entry, stop) -> bool:
+    """Misma regla que _close_paper_position en jobs: stop por encima de la entrada = SHORT."""
+    try:
+        return float(stop or 0) > float(entry or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 async def _kill_active(db) -> bool:
     """El kill switch bloquea entradas en TODOS los modos (paper, testnet y real). Antes solo en real."""
     kill = await db.select("kill_switch", filters={"id": 1})
@@ -86,7 +94,9 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
         order_id = str(uuid.uuid4())
 
         if is_paper(ac):
-            fill_px = paper_fill_price(price, "BUY", paper_slippage(cfg))
+            # Un SHORT (action SELL, o stop sobre la entrada como lo detecta jobs) entra vendiendo: cobra menos.
+            short = decision.get("action") == "SELL" or _is_short(price, decision.get("stop_price"))
+            fill_px = paper_fill_price(price, "SELL" if short else "BUY", paper_slippage(cfg))
             commission = size * fill_px * 0.001
             fill_result = {
                 "broker_id": f"paper_{uuid.uuid4().hex[:12]}",
@@ -244,7 +254,9 @@ async def execute_sell(position: dict, exit_price: float, exit_reason: str,
         if is_paper(ac) or born_paper:
             if born_paper:
                 mode = "paper (posición nacida en simulador)"
-            fill_px = paper_fill_price(float(exit_price), "SELL", paper_slippage(cfg))
+            # Cerrar un SHORT es comprar: paga más.
+            short = _is_short(position.get("entry_price"), position.get("stop_price"))
+            fill_px = paper_fill_price(float(exit_price), "BUY" if short else "SELL", paper_slippage(cfg))
             fill_result = {
                 "broker_id": f"paper_{uuid.uuid4().hex[:12]}", "state": "FILLED",
                 "filled_units": size, "avg_fill_price": fill_px, "commission": size * fill_px * 0.001,
