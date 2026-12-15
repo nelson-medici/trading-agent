@@ -1087,8 +1087,16 @@ async def snapshot_equity() -> None:
     except Exception:
         pass
 
+    equities: dict[str, float] = {}
     for pool_name in pools:
-        await _snapshot_pool(pool_name)
+        equities[pool_name] = await _snapshot_pool(pool_name)
+
+    # Corte por drawdown consolidado (risk.drawdown.total_kill_pct). Solo con TODOS los pools snapshoteados.
+    try:
+        from src.risk.drawdown_guard import run_guard
+        await run_guard(db, equities)
+    except Exception as e:
+        log.error("drawdown_guard_failed", error=str(e), exc_info=True)
 
 
 HWM_FLOW_KEY = "accounting.hwm_flow_adjusted_v1"
@@ -1140,7 +1148,7 @@ async def _mark_rebaselined(db, pool_name: str, done: dict, hwm: float) -> None:
         log.warning("hwm_rebaseline_mark_failed", pool=pool_name, error=str(e))
 
 
-async def _snapshot_pool(pool_name: str) -> None:
+async def _snapshot_pool(pool_name: str) -> float:
     from src.core.db import get_db
     from src.portfolio.savings import adjusted_hwm, flow_adjusted_daily_pnl, fetch_all
     db = get_db()
@@ -1207,6 +1215,7 @@ async def _snapshot_pool(pool_name: str) -> None:
         await _mark_rebaselined(db, pool_name, rb[1], rb[0])
 
     log.info("equity_snapshot", pool=pool_name, total=round(total_equity, 2), cash=round(cash, 2), dd=round(dd * 100, 2))
+    return total_equity
 
 
 # ============================================================

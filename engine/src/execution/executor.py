@@ -22,6 +22,30 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+DEFAULT_PAPER_SLIPPAGE = 0.0005   # config execution.broker.slippage_pct (5 bps por lado)
+
+
+def paper_slippage(cfg) -> float:
+    """Slippage por lado del simulador interno, de `execution.broker.slippage_pct`. Acotado a [0, 1 %]."""
+    try:
+        bc = cfg.get("execution.broker", {}) if cfg is not None else {}
+        v = float((bc or {}).get("slippage_pct", DEFAULT_PAPER_SLIPPAGE))
+    except (TypeError, ValueError, AttributeError):
+        return DEFAULT_PAPER_SLIPPAGE
+    return min(max(v, 0.0), 0.01)
+
+
+def paper_fill_price(price: float, side: str, slippage: float) -> float:
+    """Precio de llenado simulado: la compra paga más y la venta cobra menos."""
+    return price * (1 + slippage) if side == "BUY" else price * (1 - slippage)
+
+
+async def _kill_active(db) -> bool:
+    """El kill switch bloquea entradas en TODOS los modos (paper, testnet y real). Antes solo en real."""
+    kill = await db.select("kill_switch", filters={"id": 1})
+    return bool(kill and kill[0].get("active"))
+
+
 async def _config(db_config):
     """Config de ejecución: la que pasen, o la de Supabase (se lee una vez y se refresca por llamada)."""
     if db_config is not None:
@@ -42,7 +66,8 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
     db = get_db()
     symbol = decision["symbol"]
     ac = asset_class_of(symbol)
-    broker = await get_broker(await _config(db_config), asset_class=ac)
+    cfg = await _config(db_config)
+    broker = await get_broker(cfg, asset_class=ac)
     mode = current_mode(ac)
 
     size = float(decision["size_units"])
@@ -53,20 +78,19 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
              size=size, price=price, notional=notional)
 
     try:
-        if is_live(ac):
-            kill = await db.select("kill_switch", filters={"id": 1})
-            if kill and kill[0].get("active"):
-                log.warning("execution_blocked_kill_switch", symbol=symbol)
-                await db.update("decisions", {"status": "blocked", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
-                return None
+        if await _kill_active(db):
+            log.warning("execution_blocked_kill_switch", symbol=symbol, mode=mode)
+            await db.update("decisions", {"status": "blocked", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
+            return None
 
         order_id = str(uuid.uuid4())
 
         if is_paper(ac):
-            commission = notional * 0.001
+            fill_px = paper_fill_price(price, "BUY", paper_slippage(cfg))
+            commission = size * fill_px * 0.001
             fill_result = {
                 "broker_id": f"paper_{uuid.uuid4().hex[:12]}",
-                "state": "FILLED", "filled_units": size, "avg_fill_price": price, "commission": commission,
+                "state": "FILLED", "filled_units": size, "avg_fill_price": fill_px, "commission": commission,
             }
         else:
             fill_result = await broker.place_order(
@@ -128,21 +152,21 @@ async def execute_add(decision: dict, position: dict | None, pool_name: str, db_
     db = get_db()
     symbol = decision["symbol"]
     ac = asset_class_of(symbol)
-    broker = await get_broker(await _config(db_config), asset_class=ac)
+    cfg = await _config(db_config)
+    broker = await get_broker(cfg, asset_class=ac)
     mode = current_mode(ac)
     size = float(decision["size_units"])
     price = float(decision["entry_price"])
-    notional = float(decision["notional_usd"])
     try:
-        if is_live(ac):
-            kill = await db.select("kill_switch", filters={"id": 1})
-            if kill and kill[0].get("active"):
-                await db.update("decisions", {"status": "blocked", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
-                return None
+        if await _kill_active(db):
+            log.warning("add_blocked_kill_switch", symbol=symbol, mode=mode)
+            await db.update("decisions", {"status": "blocked", "executed_at": _utc_now_iso()}, {"id": decision["id"]})
+            return None
         order_id = str(uuid.uuid4())
         if is_paper(ac):
+            fill_px = paper_fill_price(price, "BUY", paper_slippage(cfg))
             fill = {"broker_id": f"paper_{uuid.uuid4().hex[:12]}", "state": "FILLED", "filled_units": size,
-                    "avg_fill_price": price, "commission": notional * 0.001}
+                    "avg_fill_price": fill_px, "commission": size * fill_px * 0.001}
         else:
             fill = await broker.place_order(client_order_id=order_id, symbol=symbol, side="BUY", size=size,
                                             limit_price=None)
@@ -200,7 +224,8 @@ async def execute_sell(position: dict, exit_price: float, exit_reason: str,
     """Vende una posición (o la parte indicada en position["size_units"]). None si el broker no llenó."""
     symbol = position["symbol"]
     ac = asset_class_of(symbol)
-    broker = await get_broker(await _config(db_config), asset_class=ac)
+    cfg = await _config(db_config)
+    broker = await get_broker(cfg, asset_class=ac)
     mode = current_mode(ac)
     size = float(position["size_units"])
 
@@ -219,9 +244,10 @@ async def execute_sell(position: dict, exit_price: float, exit_reason: str,
         if is_paper(ac) or born_paper:
             if born_paper:
                 mode = "paper (posición nacida en simulador)"
+            fill_px = paper_fill_price(float(exit_price), "SELL", paper_slippage(cfg))
             fill_result = {
                 "broker_id": f"paper_{uuid.uuid4().hex[:12]}", "state": "FILLED",
-                "filled_units": size, "avg_fill_price": exit_price, "commission": size * exit_price * 0.001,
+                "filled_units": size, "avg_fill_price": fill_px, "commission": size * fill_px * 0.001,
             }
         else:
             fill_result = await broker.place_order(client_order_id=str(uuid.uuid4()), symbol=symbol, side="SELL", size=size)
