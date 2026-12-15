@@ -18,6 +18,10 @@ E30 "atrapa-mechas" (trig = "W1", preregistro engine/docs/prereg-e28-e29-bots-fu
 pasó desarrollo y holdout el 2026-12-10): compra límite resting a d (def. 5 %) bajo el cierre de hace 12 velas 5m; si la
 última vela cerrada abrió por encima del nivel y su mínimo lo atravesó, la operación queda abierta AL NIVEL en esa vela.
 Sin TP ni SL: sale a mercado por time stop a las 48 velas (4 h), costo maker + taker + slippage + funding. Solo largos.
+E33 "régimen" (trig = "SMA", tf = "1d", preregistro engine/docs/prereg-e33-sandbox-regimen-btc-20261215.md, validado en
+holdout 2023-07→2026-12): largo SPOT mientras el cierre diario > SMA(n) (def. 100); sale a mercado al primer cierre diario
+que no está por encima de la SMA. Entra al cierre de la vela que cumple la condición. Costo spot taker 0,10 % + slippage
+0,02 % por lado; sin TP, SL, time stop ni funding.
 Cada estrategia es un libro aparte con su propio capital virtual (`capital_usd` de la estrategia, o el global):
 una no frena ni financia a otra. Controles diarios por libro (día UTC): sin entradas nuevas si el P&L realizado del
 día ≤ −daily_loss_limit_pct o ≥ +daily_profit_lock_pct del capital de trading al inicio del día, o con max_open
@@ -47,7 +51,10 @@ SLIP = 0.0002
 FUND = 0.00005
 FILL_BARS = 3
 TIME_STOP_BARS = 48
-TF_MINUTES = {"5m": 5, "1h": 60}
+TF_MINUTES = {"5m": 5, "1h": 60, "4h": 240, "1d": 1440}
+SPOT_TAKER = 0.001
+SPOT_SLIP = 0.0002
+REGIME_SMA_DEFAULT = 100
 
 DEFAULTS: dict = {
     "enabled": False,
@@ -173,10 +180,49 @@ def new_wick_trade(strategy: dict, symbol: str, bar: pd.Series, price: float, no
     }
 
 
+def regime_on(closes: pd.Series, n: int) -> bool:
+    """E33: True si el ÚLTIMO cierre (vela cerrada) está por encima de la media de los últimos n cierres. Sin n velas: False."""
+    if len(closes) < n:
+        return False
+    c = closes.astype(float)
+    return float(c.iloc[-1]) > float(c.iloc[-n:].mean())
+
+
+def new_regime_trade(strategy: dict, symbol: str, bar: pd.Series, notional: float) -> dict:
+    """Operación E33 abierta al cierre de la vela de señal; sin TP/SL efectivos (sale por régimen)."""
+    px = float(bar["close"])
+    return {
+        "strategy_id": strategy["id"], "tf": strategy["tf"], "symbol": symbol, "side": 1, "status": "open",
+        "signal_ts": bar["ts"], "last_bar_ts": bar["ts"], "limit_price": px, "entry_price": px,
+        "entry_ts": bar["ts"], "tp": px * 1000.0, "sl": 0.0, "atr": None, "notional_usd": notional,
+        "bars_waited": 0, "bars_held": 0,
+    }
+
+
+def advance_regime(t: dict, df: pd.DataFrame, n: int) -> dict:
+    """Avanza una operación E33 con el historial de velas CERRADAS `df` (incluye las anteriores para la SMA). Recorre
+    las velas posteriores a t['last_bar_ts'] en orden; cierra al cierre de la primera cuyo cierre no supera la SMA(n)
+    calculada hasta esa vela inclusive. Con menos de n velas de historia no sale (no hay régimen medible). Puro."""
+    t = dict(t)
+    c = df["close"].astype(float).reset_index(drop=True)
+    last = pd.Timestamp(t["last_bar_ts"])
+    for j in range(len(df)):
+        ts = df["ts"].iloc[j]
+        if pd.Timestamp(ts) <= last:
+            continue
+        t["last_bar_ts"] = ts
+        t["bars_held"] = int(t.get("bars_held") or 0) + 1
+        if j + 1 >= n and not regime_on(c.iloc[: j + 1], n):
+            return _close(t, float(c.iloc[j]), "regime", ts)
+    return t
+
+
 # ------------------------------------------------------------------ ciclo de vida (puro)
 
 def exit_cost(kind: str) -> float:
     """Costo total ida y vuelta (fracción del nocional) según cómo salió."""
+    if kind == "regime":
+        return 2 * (SPOT_TAKER + SPOT_SLIP)
     return MAKER + (MAKER if kind == "tp" else TAKER + SLIP) + FUND
 
 
@@ -360,6 +406,7 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
     summary: dict = {"advanced": 0, "closed": 0, "opened": 0, "books": {}}
     busy: set[tuple[str, str]] = set()          # (estrategia, símbolo) que no abren en este ciclo
     still_live: set[tuple[str, str]] = set()    # pendientes/abiertas tras avanzar (cuentan para max_open)
+    strat_by_id = {s.get("id"): s for s in cfg["strategies"]}
     for t in live:
         df = await bars(t["symbol"], t["tf"], 300)
         after = df[df["ts"] > pd.Timestamp(t["last_bar_ts"])]
@@ -367,7 +414,11 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
             busy.add((t["strategy_id"], t["symbol"]))
             still_live.add((t["strategy_id"], t["symbol"]))
             continue
-        nt = advance(t, after)
+        st_cfg = strat_by_id.get(t["strategy_id"]) or {}
+        if st_cfg.get("trig") == "SMA" or (not st_cfg and t["tf"] == "1d"):
+            nt = advance_regime(t, df, int(st_cfg.get("n", REGIME_SMA_DEFAULT)))
+        else:
+            nt = advance(t, after)
         if nt["status"] == "closed":
             pnl, sav = settle(float(nt["net_ret"]), float(nt["notional_usd"]), float(cfg["savings_pct"]))
             nt.update(pnl_usd=pnl, savings_usd=sav)
@@ -415,7 +466,12 @@ async def run(db, md, raw_cfg: dict | None, now: datetime | None = None) -> dict
                     continue
                 sub = df.iloc[: j + 1]
                 notional = round(float(scfg["notional_pct"]) * st.trading_equity, 4)
-                if strat["trig"] == "W1":
+                if strat["trig"] == "SMA":
+                    if not regime_on(sub["close"], int(strat.get("n", REGIME_SMA_DEFAULT))):
+                        continue
+                    nt = new_regime_trade(strat, sym, sub.iloc[-1], notional)
+                    nt["regime"] = 1
+                elif strat["trig"] == "W1":
                     px = wick_fill(sub, float(strat.get("d", 0.05)))
                     if px is None:
                         continue

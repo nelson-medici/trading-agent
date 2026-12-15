@@ -483,3 +483,107 @@ def test_sandbox_status_for_heartbeat():
     st = sandbox_status({"opened": 1, "closed": 0, "books": {"w": {"equity": 100.0, "blocked": "", "day_pnl": 0}}})
     assert st["ok"] is True and st["opened"] == 1 and st["books"] == {"w": {"equity": 100.0, "blocked": ""}}
     assert sandbox_status({"skipped": "disabled"})["skipped"] == "disabled"
+
+
+# ------------------------------------------------------------------ E33 régimen BTC > SMA(n) (spot, diario)
+
+def daily(closes):
+    return pd.DataFrame([{"ts": T0 + pd.Timedelta(days=i), "open": c, "high": c, "low": c, "close": c}
+                         for i, c in enumerate(closes)])
+
+
+def test_regime_exit_cost_is_spot_taker_both_sides():
+    assert book.exit_cost("regime") == pytest.approx(2 * (0.001 + 0.0002))
+
+
+def test_regime_on_needs_history_and_strict_above():
+    assert not book.regime_on(pd.Series([1.0] * 9), 10)
+    assert not book.regime_on(pd.Series([1.0] * 10), 10)            # igual a la media: no está por encima
+    assert book.regime_on(pd.Series([1.0] * 9 + [2.0]), 10)
+
+
+def test_advance_regime_exits_at_first_close_not_above_sma():
+    df = daily([10.0] * 5 + [12.0, 13.0, 11.0, 9.0, 20.0])
+    t = {"side": 1, "status": "open", "entry_price": 12.0, "last_bar_ts": df["ts"].iloc[5], "bars_held": 0,
+         "notional_usd": 100.0}
+    nt = book.advance_regime(t, df, 5)
+    # vela 6: 13 > media(10,10,12,13,...)? media de [10,10,12,13] con n=5 -> [10,10,10,12,13]=11 -> sigue
+    # vela 7: 11 vs media [10,10,12,13,11]=11.2 -> sale al cierre 11
+    assert nt["status"] == "closed" and nt["exit_reason"] == "regime" and nt["exit_price"] == 11.0
+    assert nt["exit_ts"] == df["ts"].iloc[7] and nt["bars_held"] == 2
+    assert nt["net_ret"] == pytest.approx((11 - 12) / 12 - 0.0024)
+
+
+def test_advance_regime_is_causal():
+    """Cambiar velas posteriores a la salida no cambia la salida."""
+    a = daily([10.0] * 5 + [12.0, 13.0, 11.0, 9.0, 20.0])
+    b = daily([10.0] * 5 + [12.0, 13.0, 11.0, 50.0, 60.0])
+    t = {"side": 1, "status": "open", "entry_price": 12.0, "last_bar_ts": a["ts"].iloc[5], "bars_held": 0}
+    ra, rb = book.advance_regime(t, a, 5), book.advance_regime(t, b, 5)
+    assert ra["exit_ts"] == rb["exit_ts"] and ra["exit_price"] == rb["exit_price"]
+
+
+RCFG = {"enabled": True, "strategies": [{"id": "r", "tf": "1d", "rmode": "R0", "trig": "SMA", "n": 5,
+                                          "capital_usd": 100, "notional_pct": 1.0, "max_open": 1,
+                                          "daily_loss_limit_pct": 1.0, "daily_profit_lock_pct": 1.0,
+                                          "universe": ["BTC/USDT"]}]}
+
+
+def at_close(i):
+    """Momento justo después del cierre de la vela diaria i (FakeMD 1d: vela i abre en T0 + i días)."""
+    return (T0 + pd.Timedelta(days=i + 1, minutes=1)).to_pydatetime()
+
+
+@pytest.mark.asyncio
+async def test_run_regime_opens_full_notional_and_no_duplicate():
+    closes = [100.0] * 60 + [110.0]
+    db = FakeDB()
+    res = await book.run(db, FakeMD(closes), RCFG, now=at_close(60))
+    assert res["opened"] == 1
+    t = db.rows[0]
+    assert t["status"] == "open" and t["entry_price"] == 110.0 and t["notional_usd"] == pytest.approx(100)
+    assert (await book.run(db, FakeMD(closes), RCFG, now=at_close(60)))["opened"] == 0 and len(db.rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_regime_does_not_open_below_sma():
+    db = FakeDB()
+    res = await book.run(db, FakeMD([100.0] * 60 + [90.0]), RCFG, now=at_close(60))
+    assert res["opened"] == 0 and db.rows == []
+
+
+def reference_trades(closes, n, start):
+    """Regla del backtest E33 S5b (research/e33/bt.py): en cada cierre t >= start, largo si close > SMA(n) hasta t; si
+    no, afuera (el libro arranca en `start`: si ese día está arriba, entra ese día)."""
+    s = pd.Series(closes)
+    on = s > s.rolling(n).mean()
+    out, cur = [], None
+    for i, v in enumerate(on):
+        if i < start:
+            continue
+        if v and cur is None:
+            cur = i
+        elif not v and cur is not None:
+            out.append((cur, i))
+            cur = None
+    return out, cur
+
+
+@pytest.mark.asyncio
+async def test_regime_parity_with_backtest_rule_day_by_day():
+    import numpy as np
+    rng = np.random.default_rng(7)
+    closes = list(100 * np.cumprod(1 + rng.normal(0, 0.03, 220)))
+    db = FakeDB()
+    for i in range(60, len(closes)):
+        book._STATE.clear()
+        await book.run(db, FakeMD(closes), RCFG, now=at_close(i))
+    ref, ref_open = reference_trades(closes, 5, 60)
+    day = lambda ts: (pd.Timestamp(ts) - T0).days
+    got = [(day(r["entry_ts"]), day(r["exit_ts"])) for r in db.rows if r["status"] == "closed"]
+    assert got == ref and len(got) > 5
+    opn = [day(r["entry_ts"]) for r in db.rows if r["status"] == "open"]
+    assert opn == ([ref_open] if ref_open is not None else [])
+    for r in db.rows:
+        if r["status"] == "closed":
+            assert r["net_ret"] == pytest.approx((r["exit_price"] - r["entry_price"]) / r["entry_price"] - 0.0024)
