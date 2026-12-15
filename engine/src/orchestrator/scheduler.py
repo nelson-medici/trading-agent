@@ -101,6 +101,10 @@ def setup_jobs() -> None:
     scheduler.add_job(jobs.run_sandbox_book, CronTrigger(minute="*/5", second=30), id="sandbox_book",
                       max_instances=1, coalesce=True, misfire_grace_time=60)
 
+    # D1: libro discrecional de IA (decisiones de Claude en predictions, resueltas por código), 40 s tras el cierre de 5m
+    scheduler.add_job(jobs.run_sandbox_discretionary, CronTrigger(minute="*/5", second=40), id="sandbox_discretionary",
+                      max_instances=1, coalesce=True, misfire_grace_time=60)
+
     # E13-S: sombra prospectiva del escalonado en capitulación BTC/ETH (preregistro
     # engine/docs/prereg-e13s-sombra-prospectiva-20261213.md); velas 1h cerradas, minuto :04
     scheduler.add_job(jobs.run_e13_shadow, CronTrigger(minute=4), id="e13_shadow",

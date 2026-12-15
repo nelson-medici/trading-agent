@@ -1466,6 +1466,32 @@ async def run_sandbox_book() -> None:
             await md.close()
 
 
+async def run_sandbox_discretionary() -> None:
+    """Cada 5 min (+45 s). Libro discrecional de IA (D1): resuelve con código las decisiones que Claude registró en
+    predictions (source discretionary_claude) y guarda velas 1d/1w una vez por día. Capital virtual; solo escribe en
+    sandbox_trades y ohlcv. Se apaga con config sandbox.discretionary -> enabled = false (en caliente)."""
+    from src.core.db import get_db
+    from src.core.config import DBConfig
+    from src.data.market_crypto import CryptoMarketData
+    from src.sandbox import discretionary
+    md = None
+    try:
+        md = CryptoMarketData()
+        db = get_db()
+        cfg = DBConfig(db)
+        await cfg.refresh()
+        res = await discretionary.run(db, md, cfg.get(discretionary.CONFIG_KEY, {}) or {})
+        RUNTIME["sandbox_discretionary"] = {"at": _utc_now_iso(), "ok": True, **res}
+        if res.get("created") or res.get("closed") or res.get("rejected"):
+            log.info("sandbox_discretionary", **res)
+    except Exception as e:
+        RUNTIME["sandbox_discretionary"] = {"at": _utc_now_iso(), "ok": False, "error": str(e)[:200]}
+        log.error("sandbox_discretionary_failed", error=str(e), exc_info=True)
+    finally:
+        if md is not None:
+            await md.close()
+
+
 async def run_e13_shadow() -> None:
     """Cada hora (minuto :04). Sombra prospectiva E13-S (preregistro engine/docs/prereg-e13s-sombra-prospectiva-20261213.md):
     solo escribe en e13_shadow_events y alerts. Se apaga con config e13_shadow -> enabled = false (en caliente)."""
