@@ -16,8 +16,19 @@
 - Simulador interno (`is_paper` o posición nacida paper): compra a precio × (1 + slippage), venta a precio × (1 − slippage),
   comisión 0,1 % sobre el precio llenado. Testnet/Alpaca no cambian (el broker fija el precio).
 
+- SHORT: la entrada simulada vende (precio × (1 − s)) y el cierre compra (precio × (1 + s)). La equity del snapshot
+  valúa los SHORT como tales (`position_value`); antes un short ganador figuraba como pérdida y podía disparar el corte.
+- El guard no corre si un pool con saldo de capital falta en el snapshot (evita disparos falsos por datos parciales).
+
+## Pendiente conocido
+- El take-profit parcial de SHORT en `watch_positions` calcula el cierre sin pasar por el executor (sin slippage).
+- Con broker externo, una decisión SELL se envía como orden BUY y la posición se registra LONG (legado; hoy las entradas
+  por score están en sombra).
+
 ## Política sin cambios
-Umbral 12 % desde el HWM, sin reanudación automática (cli/portal). daily_pause_pct y weekly_conservative_pct siguen sin
+Umbral 12 % desde el HWM, sin reanudación automática (cli/portal). Ojo: si se desactiva a mano con el DD todavía
+≥ 12 %, el guard lo vuelve a activar en el siguiente snapshot (15 min). Reanudar de verdad exige decidir un nuevo HWM
+(editar `risk.drawdown_consolidated`) o subir el umbral: es una decisión de política de Nelson. daily_pause_pct y weekly_conservative_pct siguen sin
 implementar. Al activarse bloquea también los tramos de core_accum.
 
 ## Re-baseline
