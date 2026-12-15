@@ -3,6 +3,7 @@ Jobs del scheduler.
 Cada job es idempotente y loggea su estado.
 Soporta múltiples pools (core, tactical) con config aislada.
 """
+from src.execution.position_side import position_is_short
 import uuid
 from typing import Optional
 import structlog
@@ -745,8 +746,8 @@ async def watch_positions() -> None:
                 stop = float(pos["stop_price"])
                 target = float(pos["target_price"])
 
-                # Detect SHORT: stop is ABOVE entry for shorts
-                is_short = stop > entry
+                # Lado explícito de la posición (no deducirlo del stop: el trailing lo cruza)
+                is_short = position_is_short(pos)
                 if is_short:
                     pnl_usd = (entry - current_price) * size
                     pnl_pct = (entry - current_price) / entry
@@ -970,8 +971,8 @@ async def _close_paper_position(position: dict, exit_price: float, reason: str) 
     # La comisión de entrada solo vive en orders.commission_paid: se suma al ledger (ambas puntas)
     commission += entry_commission_from_exit(commission, entry, exit_price)
 
-    # Detect SHORT: stop above entry means it was a short position
-    is_short = stop > entry
+    # Lado explícito de la posición (no deducirlo del stop: el trailing lo cruza)
+    is_short = position_is_short(position)
     if is_short:
         pnl_usd = (entry - exit_price) * size
         pnl_pct = (entry - exit_price) / entry
@@ -1151,12 +1152,11 @@ async def _mark_rebaselined(db, pool_name: str, done: dict, hwm: float) -> None:
 def position_value(p: dict) -> float:
     """Valor de la posición para la equity. cash ya descontó size × entry, así que un SHORT vale
     size × entry + (entry − actual) × size (antes se valuaba como LONG: un short ganador restaba equity).
-    SHORT = side SHORT o stop por encima de la entrada (misma regla que _close_paper_position)."""
+    Lado: positions.side (respaldo: stop sobre la entrada si no hay lado)."""
     size = float(p["size_units"])
     entry = float(p["entry_price"])
     current = float(p.get("current_price") or entry)
-    stop = float(p.get("stop_price") or 0)
-    is_short = str(p.get("side") or "").upper() == "SHORT" or stop > entry > 0
+    is_short = position_is_short(p)
     return size * (2 * entry - current) if is_short else size * current
 
 

@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 import structlog
 from src.core.db import get_db
+from src.execution.position_side import position_is_short, stop_heuristic_short
 from src.execution.factory import get_broker, is_live, is_paper, current_mode, asset_class_of
 
 log = structlog.get_logger()
@@ -41,11 +42,8 @@ def paper_fill_price(price: float, side: str, slippage: float) -> float:
 
 
 def _is_short(entry, stop) -> bool:
-    """Misma regla que _close_paper_position en jobs: stop por encima de la entrada = SHORT."""
-    try:
-        return float(stop or 0) > float(entry or 0) > 0
-    except (TypeError, ValueError):
-        return False
+    """Al ENTRAR (todavía sin trailing) un stop por encima de la entrada indica SHORT."""
+    return stop_heuristic_short(entry, stop)
 
 
 async def _kill_active(db) -> bool:
@@ -93,9 +91,9 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
 
         order_id = str(uuid.uuid4())
 
+        # Un SHORT (action SELL, o stop sobre la entrada al entrar) entra vendiendo: cobra menos.
+        short = decision.get("action") == "SELL" or _is_short(price, decision.get("stop_price"))
         if is_paper(ac):
-            # Un SHORT (action SELL, o stop sobre la entrada como lo detecta jobs) entra vendiendo: cobra menos.
-            short = decision.get("action") == "SELL" or _is_short(price, decision.get("stop_price"))
             fill_px = paper_fill_price(price, "SELL" if short else "BUY", paper_slippage(cfg))
             commission = size * fill_px * 0.001
             fill_result = {
@@ -132,7 +130,7 @@ async def execute_decision(decision: dict, pool_name: str, db_config: dict | Non
 
         if fill_result.get("state") == "FILLED":
             await db.insert("positions", {
-                "symbol": symbol, "side": "LONG", "size_units": filled_units,
+                "symbol": symbol, "side": "SHORT" if short else "LONG", "size_units": filled_units,
                 "entry_price": actual_price, "current_price": actual_price,
                 "stop_price": decision["stop_price"], "target_price": decision["target_price"],
                 "unrealized_pnl_usd": 0.0, "unrealized_pnl_pct": 0.0,
@@ -255,7 +253,7 @@ async def execute_sell(position: dict, exit_price: float, exit_reason: str,
             if born_paper:
                 mode = "paper (posición nacida en simulador)"
             # Cerrar un SHORT es comprar: paga más.
-            short = _is_short(position.get("entry_price"), position.get("stop_price"))
+            short = position_is_short(position)
             fill_px = paper_fill_price(float(exit_price), "BUY" if short else "SELL", paper_slippage(cfg))
             fill_result = {
                 "broker_id": f"paper_{uuid.uuid4().hex[:12]}", "state": "FILLED",

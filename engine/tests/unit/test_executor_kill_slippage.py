@@ -128,3 +128,22 @@ def test_short_round_trip_pays_slippage_twice(env):
     pos = {"symbol": "BTC/USDT", "size_units": 0.1, "entry_price": entry, "stop_price": 105.0}
     exit_px = asyncio.run(ex.execute_sell(pos, 100.0, "time", "tactical", CFG))["avg_fill_price"]
     assert (entry - exit_px) / 100.0 == pytest.approx(-0.001, rel=1e-6)   # sin movimiento: pierde 2 × 5 bps
+
+
+def test_short_entry_writes_side_short(env):
+    d = {**DEC, "action": "SELL", "stop_price": 105.0, "target_price": 90.0}
+    asyncio.run(ex.execute_decision(d, "tactical", CFG))
+    pos = [x for t, x in env["db"].inserts if t == "positions"][0]
+    assert pos["side"] == "SHORT"
+
+
+def test_long_entry_writes_side_long(env):
+    asyncio.run(ex.execute_decision(dict(DEC), "tactical", CFG))
+    pos = [x for t, x in env["db"].inserts if t == "positions"][0]
+    assert pos["side"] == "LONG"
+
+
+def test_trailed_long_exit_sells_with_long_slippage(env):
+    pos = {"symbol": "BTC/USDT", "size_units": 0.1, "entry_price": 100.0, "stop_price": 106.0, "side": "LONG"}
+    fill = asyncio.run(ex.execute_sell(pos, 106.0, "stop", "tactical", CFG))
+    assert fill["avg_fill_price"] == pytest.approx(106.0 * 0.9995)
