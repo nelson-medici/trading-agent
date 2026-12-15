@@ -27,8 +27,10 @@
 
 ## Pendiente conocido
 - El take-profit parcial de SHORT en `watch_positions` calcula el cierre sin pasar por el executor (sin slippage).
-- Con broker externo, una decisión SELL se envía como orden BUY y la posición se registra LONG (legado; hoy las entradas
-  por score están en sombra).
+- Con broker externo, una decisión SELL se envía como orden BUY (orders.side siempre BUY) aunque la posición ahora se
+  registra SHORT (legado; hoy las entradas por score están en sombra).
+- El trailing stop no corre: tras el TP parcial el stop queda en la entrada y `risk = |entry − stop|` da 0. Guardar el 1R
+  inicial en la posición.
 
 ## Política sin cambios
 Umbral 12 % desde el HWM, sin reanudación automática (cli/portal). Ojo: si se desactiva a mano con el DD todavía
