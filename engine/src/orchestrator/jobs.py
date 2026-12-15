@@ -1087,8 +1087,16 @@ async def snapshot_equity() -> None:
     except Exception:
         pass
 
+    equities: dict[str, float] = {}
     for pool_name in pools:
-        await _snapshot_pool(pool_name)
+        equities[pool_name] = await _snapshot_pool(pool_name)
+
+    # Corte por drawdown consolidado (risk.drawdown.total_kill_pct). Solo con TODOS los pools snapshoteados.
+    try:
+        from src.risk.drawdown_guard import run_guard
+        await run_guard(db, equities)
+    except Exception as e:
+        log.error("drawdown_guard_failed", error=str(e), exc_info=True)
 
 
 HWM_FLOW_KEY = "accounting.hwm_flow_adjusted_v1"
@@ -1140,7 +1148,19 @@ async def _mark_rebaselined(db, pool_name: str, done: dict, hwm: float) -> None:
         log.warning("hwm_rebaseline_mark_failed", pool=pool_name, error=str(e))
 
 
-async def _snapshot_pool(pool_name: str) -> None:
+def position_value(p: dict) -> float:
+    """Valor de la posición para la equity. cash ya descontó size × entry, así que un SHORT vale
+    size × entry + (entry − actual) × size (antes se valuaba como LONG: un short ganador restaba equity).
+    SHORT = side SHORT o stop por encima de la entrada (misma regla que _close_paper_position)."""
+    size = float(p["size_units"])
+    entry = float(p["entry_price"])
+    current = float(p.get("current_price") or entry)
+    stop = float(p.get("stop_price") or 0)
+    is_short = str(p.get("side") or "").upper() == "SHORT" or stop > entry > 0
+    return size * (2 * entry - current) if is_short else size * current
+
+
+async def _snapshot_pool(pool_name: str) -> float:
     from src.core.db import get_db
     from src.portfolio.savings import adjusted_hwm, flow_adjusted_daily_pnl, fetch_all
     db = get_db()
@@ -1168,8 +1188,7 @@ async def _snapshot_pool(pool_name: str) -> None:
     positions_value = 0.0
     unrealized = 0.0
     for p in positions:
-        current = float(p.get("current_price") or p["entry_price"])
-        positions_value += float(p["size_units"]) * current
+        positions_value += position_value(p)
         unrealized += float(p.get("unrealized_pnl_usd") or 0)
 
     trades = await fetch_all(db, "trades", "id,pnl_usd", eq=("pool", pool_name))
@@ -1207,6 +1226,7 @@ async def _snapshot_pool(pool_name: str) -> None:
         await _mark_rebaselined(db, pool_name, rb[1], rb[0])
 
     log.info("equity_snapshot", pool=pool_name, total=round(total_equity, 2), cash=round(cash, 2), dd=round(dd * 100, 2))
+    return total_equity
 
 
 # ============================================================
