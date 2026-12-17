@@ -1,0 +1,63 @@
+name: E37 auditoría de canales de señales
+
+# Lee la vista pública t.me/s/<canal> (sin login), registra append-only en la rama e37-data
+# y resuelve las señales con velas de Binance (data.binance.vision). Solo lectura de fuentes
+# externas; no hay credenciales ni órdenes. Preregistro: engine/docs/prereg-e37-auditoria-canales-20261217.md
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # recolección
+    - cron: "23 4 * * *"     # resolución diaria (los archivos de Binance salen a T+1)
+  workflow_dispatch:
+    inputs:
+      resolve:
+        description: "Resolver también"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: e37-data
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: code
+      - name: Checkout rama de datos
+        run: |
+          git clone --depth 1 --branch e37-data "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data \
+            || (mkdir data && cd data && git init -b e37-data && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git")
+          cd data && git config user.name "e37-bot" && git config user.email "e37-bot@users.noreply.github.com"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Tests del recolector y resolvedor
+        run: pip install -q pytest && python -m pytest -q code/research/e37/tests
+      - name: Recolectar
+        run: python code/research/e37/collect.py data/e37
+      - uses: actions/cache@v4
+        if: github.event.schedule == '23 4 * * *' || (github.event_name == 'workflow_dispatch' && inputs.resolve)
+        with:
+          path: kcache
+          key: e37-klines-${{ github.run_id }}
+          restore-keys: e37-klines-
+      - name: Resolver
+        if: github.event.schedule == '23 4 * * *' || (github.event_name == 'workflow_dispatch' && inputs.resolve)
+        run: python code/research/e37/resolve.py data/e37 kcache
+      - name: Reporte
+        if: github.event.schedule == '23 4 * * *' || github.event_name == 'workflow_dispatch'
+        run: python code/research/e37/report.py data/e37 > /dev/null
+      - name: Commit append-only
+        run: |
+          cd data
+          git add -A e37
+          if git diff --cached --quiet; then echo "sin cambios"; exit 0; fi
+          git commit -q -m "e37: corrida $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push -q origin HEAD:e37-data

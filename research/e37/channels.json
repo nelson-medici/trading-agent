@@ -1,0 +1,11 @@
+{
+  "_note": "E37: canales fijados en el preregistro (2026-12-17). Agregar o quitar canales exige una entrada en 'Cambios posteriores' del preregistro.",
+  "channels": [
+    {"handle": "binancekillers", "name": "Binance Killers", "subs_20261217": "218K", "format": "conditional"},
+    {"handle": "wallstreetqueenofficial", "name": "Wall Street Queen", "subs_20261217": "137K", "format": "fixed"},
+    {"handle": "wolfoftrading", "name": "Wolf of Trading", "subs_20261217": "111K", "format": "mixed"},
+    {"handle": "CryptoClassics", "name": "Crypto Classics", "subs_20261217": "109K", "format": "results_only"},
+    {"handle": "coin_signals", "name": "Coin Signals", "subs_20261217": "70.7K", "format": "fixed"},
+    {"handle": "mycryptopedia", "name": "MYC Signals", "subs_20261217": "13.9K", "format": "fixed"}
+  ]
+}
