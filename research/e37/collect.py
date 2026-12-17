@@ -79,7 +79,7 @@ def collect_channel(handle: str, st: dict, seen_at: str, backfill: bool, fetch=t
             p = signals.parse(m["text"])
             if p["status"] != "not_signal":
                 sig.append(dict(p, channel=handle, id=m["id"], posted_at=m["posted_at"], seen_at=seen_at,
-                                msg_ev=kind, sha=sha, backfill=row["backfill"]))
+                                msg_ev=kind, sha=sha, backfill=row["backfill"], edited_flag=m["edited"]))
     for (c, i), s in st.items():
         if c == handle and lo <= i <= hi and i not in present and not s["gone"]:
             ev.append({"ev": "gone", "channel": handle, "id": i, "seen_at": seen_at, "posted_at": s.get("posted_at")})

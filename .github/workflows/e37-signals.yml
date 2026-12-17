@@ -39,6 +39,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Tests del recolector y resolvedor
+        if: github.event.schedule == '23 4 * * *' || github.event_name == 'workflow_dispatch'
         run: pip install -q pytest && python -m pytest -q code/research/e37/tests
       - name: Recolectar
         run: python code/research/e37/collect.py data/e37
@@ -49,12 +50,15 @@ jobs:
           key: e37-klines-${{ github.run_id }}
           restore-keys: e37-klines-
       - name: Resolver
+        continue-on-error: true
         if: github.event.schedule == '23 4 * * *' || (github.event_name == 'workflow_dispatch' && inputs.resolve)
         run: python code/research/e37/resolve.py data/e37 kcache
       - name: Reporte
+        continue-on-error: true
         if: github.event.schedule == '23 4 * * *' || github.event_name == 'workflow_dispatch'
         run: python code/research/e37/report.py data/e37 > /dev/null
       - name: Commit append-only
+        if: always()
         run: |
           cd data
           git add -A e37

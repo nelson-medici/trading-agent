@@ -94,3 +94,27 @@ def test_week_boundary():
     from datetime import datetime, timezone
     t = int(datetime(2026, 12, 21, tzinfo=timezone.utc).timestamp() * 1000)
     assert sim.tf_boundary(t, "1w") and not sim.tf_boundary(t + 86400_000, "1w")
+
+
+def test_data_gap_invalidates():
+    rows = [(T0 + i * 60_000, 10.0, 10.0, 10.0, 10.0) for i in range(5)] + [(T0 + (5 + 600) * 60_000, 10.0, 10.0, 10.0, 10.0)]
+    from klines import Candles
+    r = sim.simulate_fixed(LONG, Candles(rows), T0, "P1")
+    assert r["status"] == "data_gap"
+
+
+def test_entry_raw_and_fee_reported():
+    cd = mk(flat(10.0, 2) + [(10.0, 10.6, 9.9, 10.5)] + flat(10.5, 5))
+    r = sim.simulate_fixed(LONG, cd, T0, "P1")
+    assert abs(r["entry_raw"] - 10.0) < 1e-12 and r["fee_in"] == sim.TAKER
+
+
+def test_prospective_rules():
+    import resolve
+    base = {"msg_ev": "new", "posted_at": "2026-12-18T10:00:00+00:00", "seen_at": "2026-12-18T10:09:00+00:00"}
+    st = "2026-12-17T15:00:00+00:00"
+    assert resolve.prospective(base, st) == (True, "")
+    assert resolve.prospective(dict(base, edited_flag=True), st)[0] is False
+    assert resolve.prospective(dict(base, seen_at="2026-12-18T12:30:00+00:00"), st)[1] == "capturada tarde"
+    assert resolve.prospective(dict(base, backfill=True), st)[1] == "backfill"
+    assert resolve.prospective(dict(base, posted_at=None), st)[1] == "sin fecha"

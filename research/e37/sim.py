@@ -8,10 +8,11 @@ FILL_THROUGH = 0.001        # la orden límite llena solo si el precio la atravi
 FILL_WINDOW_MIN = 24 * 60   # validez de la orden límite de entrada
 TRIGGER_WINDOW_H = 7 * 24   # validez del gatillo condicional
 HORIZON_MIN = 14 * 24 * 60  # cierre forzado
+MAX_GAP_MS = 6 * 3600_000   # hueco de datos que invalida la simulación
 MIN = 60_000
 def tf_ms(tf: str) -> int:
     n, u = int(tf[:-1]), tf[-1].lower()
-    return n * (3600_000 if u == "h" else 86400_000)
+    return n * {"h": 3600_000, "d": 86400_000, "w": 7 * 86400_000}[u]
 
 
 def slip(symbol: str) -> float:
@@ -20,6 +21,8 @@ def slip(symbol: str) -> float:
 
 def tf_boundary(t_close_ms: int, tf: str) -> bool:
     """¿El minuto que cierra en t_close_ms cierra también una vela de la temporalidad tf (UTC)?"""
+    if tf.endswith("w") and tf != "1w":
+        return (t_close_ms - 4 * 86400_000) % tf_ms(tf) == 0
     if tf == "1w":  # semana Binance: lunes 00:00 UTC; 1970-01-01 fue jueves
         return (t_close_ms - 4 * 86400_000) % (7 * 86400_000) == 0
     if tf == "1M":
@@ -44,6 +47,8 @@ def run_position(cd, symbol: str, side: int, fill_idx: int, entry_px: float, fee
     exits: dict[int, tuple] = {}
     k = fill_idx
     while k < len(cd) and open_tr:
+        if k > fill_idx and cd.t[k] - cd.t[k - 1] > MAX_GAP_MS:
+            return {"status": "data_gap", "why": "hueco en velas durante la posición"}
         # 1) stop primero (conservador)
         hit_stop = False
         if stop is not None:
@@ -83,7 +88,8 @@ def run_position(cd, symbol: str, side: int, fill_idx: int, entry_px: float, fee
         ret += weights[j] * r
     tp1_hit = exits[0][3] == "tp"
     return {"status": "closed", "ret": ret, "tp1_hit": tp1_hit, "exit_t": cd.t[last_k] + MIN,
-            "fill_t": cd.t[fill_idx], "entry_px": entry_px,
+            "fill_t": cd.t[fill_idx], "entry_px": entry_px, "fee_in": fee_in,
+            "entry_raw": entry_px if fee_in == MAKER else entry_px / (1 + side * slip(symbol)),
             "reasons": sorted({e[3] for e in exits.values()})}
 
 
@@ -157,8 +163,8 @@ def simulate_conditional(sig: dict, cd, t0_ms: int) -> dict:
     return run_position(cd, sym, side, entry_idx, o * (1 + side * sl), TAKER, tps, w, stop, tf, True)
 
 
-def placebo(sig: dict, cd, entry_raw: float, start_idx: int, policy: str) -> dict:
-    """Entrada a mercado en start_idx con los mismos niveles relativos que la señal."""
+def placebo(sig: dict, cd, entry_raw: float, start_idx: int, policy: str, maker_entry: bool = False) -> dict:
+    """Entrada en start_idx (a la apertura) con los mismos niveles relativos y el mismo tipo de costo de entrada que la señal."""
     side = 1 if sig["side"] == "long" else -1
     o = cd.o[start_idx]
     f = o / entry_raw
@@ -167,4 +173,6 @@ def placebo(sig: dict, cd, entry_raw: float, start_idx: int, policy: str) -> dic
     stop = sig.get("stop")
     stop = stop * f if stop is not None else None
     tf = sig.get("stop_tf") if sig["kind"] == "conditional" else None
+    if maker_entry:
+        return run_position(cd, sig["symbol"], side, start_idx, o, MAKER, tps, w, stop, tf, True)
     return run_position(cd, sig["symbol"], side, start_idx, o * (1 + side * slip(sig["symbol"])), TAKER, tps, w, stop, tf, True)

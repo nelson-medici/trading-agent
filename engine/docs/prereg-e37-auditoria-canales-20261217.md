@@ -23,8 +23,8 @@ GitHub Actions (`.github/workflows/e37-signals.yml`) lee cada canal cada 10 min 
 (`e37/messages.jsonl`, `signals.jsonl`, `resolutions.jsonl`, `runs.jsonl`): eventos new / edit / gone con texto,
 sha256, hora de publicación (Telegram) y hora de captura. Cada línea encadena el hash de la anterior (`ledger.verify`)
 y cada commit queda fechado en GitHub. Nada se reescribe.
-Señal PROSPECTIVA = publicada desde 2026-12-17 15:00 UTC, primera versión (las ediciones se cuentan aparte) y capturada
-≤ 2 h después de publicarse. Lo capturado en la primera lectura (backfill) no cuenta. Se reportan mensajes editados,
+Señal PROSPECTIVA = publicada desde 2026-12-17 15:00 UTC, primera versión (las ediciones se cuentan aparte; si ya
+figuraba como editada en la primera captura, queda fuera) y capturada ≤ 2 h después de publicarse. Lo capturado en la primera lectura (backfill) no cuenta. Se reportan mensajes editados,
 borrados (y cuántos eran señales) y demora de captura.
 
 ## Extracción (código, `research/e37/signals.py`, versión e37-p1)
@@ -42,7 +42,7 @@ parsear" (se cuenta y se revisa a mano en el reporte; no se re-interpreta a favo
   zona, vigente 24 h, llena solo si el precio la atraviesa 0,1 % (maker). Si toca el objetivo 1 sin llenar, o el precio ya
   pasó el stop → "no llenada" (se reporta la tasa de llenado).
 - Condicional: gatillo por cierre (1h o la temporalidad que diga el canal) más allá de R dentro de 7 días; se cancela si
-  antes un cierre de esa vela pasa I o el precio toca T. Entrada a mercado en la apertura siguiente.
+  antes un cierre de la vela del gatillo (1h o la que diga el canal) pasa I, o el precio toca T. Entrada a mercado en la apertura siguiente.
 - Salidas: objetivo = límite maker; stop = taker + slippage (fijas: al tocar; condicionales: al cierre de la temporalidad
   que dice el canal, UTC, semana desde el lunes). Si en la misma vela se tocan objetivo y stop, cuenta stop. Cierre forzado
   a los 14 días. Sin stop publicado: solo objetivo u horizonte (marcado).
@@ -53,7 +53,9 @@ parsear" (se cuenta y se revisa a mano en el reporte; no se re-interpreta a favo
 
 ## Línea de base
 Por señal llenada, 20 entradas a mercado en minutos al azar (semilla = hash de la señal) entre 21 y 7 días antes de la
-publicación, misma moneda, mismo lado, mismos niveles relativos, mismas reglas de salida. Exceso = retorno − media azar.
+publicación, misma moneda, mismo lado, mismos niveles relativos, mismas reglas de salida (con datos completos hasta su
+horizonte: la resolución espera esa ventana) y el mismo tipo de costo de entrada (maker si la señal llenó con límite).
+Exceso = retorno − media azar. Un hueco de velas > 6 h durante una posición la invalida ("data_gap", se reporta).
 
 ## Métricas, duración y aceptación
 Por canal y política: n, llenado, acierto TP1 (IC Wilson 95 %), EV neto %/trade, PF, drawdown máximo (suma de retornos en

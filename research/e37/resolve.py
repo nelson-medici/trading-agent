@@ -28,10 +28,14 @@ def ts_ms(iso: str) -> int:
 
 
 def prospective(sig: dict, start_iso: str) -> tuple[bool, str]:
+    if not sig.get("posted_at") or not sig.get("seen_at"):
+        return False, "sin fecha"
     if sig.get("backfill"):
         return False, "backfill"
     if sig.get("msg_ev") != "new":
         return False, "edicion"  # las ediciones se reportan, se simula solo la primera versión
+    if sig.get("edited_flag"):
+        return False, "ya editada al capturarla"
     if ts_ms(sig["posted_at"]) < ts_ms(start_iso):
         return False, "anterior al inicio"
     lag = (ts_ms(sig["seen_at"]) - ts_ms(sig["posted_at"])) / 1000
@@ -88,20 +92,25 @@ def resolve_one(sig: dict, cache: str, today) -> dict | None:
         seed = int(hashlib.sha256(f'{sig["channel"]}/{sig["id"]}/{sig["sha"]}'.encode()).hexdigest()[:12], 16)
         rng = random.Random(seed)
         p_from = d0 - timedelta(days=PLACEBO_FROM_D)
-        pcd, _ = klines.load(market, bsym, p_from, d0, cache, scale)
+        # las entradas al azar terminan a más tardar en t0 - 7 d + 14 d: hacen falta velas hasta d0 + 8
+        p_to = d0 + timedelta(days=sim.HORIZON_MIN // 1440 - PLACEBO_TO_D + 1)
+        if p_to > today - timedelta(days=1):
+            return None  # se espera a tener la ventana completa de la línea de base
+        pcd, _ = klines.load(market, bsym, p_from, p_to, cache, scale)
         lo_t, hi_t = t0 - PLACEBO_FROM_D * 86400_000, t0 - PLACEBO_TO_D * 86400_000
         idxs = [i for i in range(len(pcd)) if lo_t <= pcd.t[i] < hi_t]
-        entry_raw = first["entry_px"] / (1 + (1 if sig["side"] == "long" else -1) * sim.slip(sig["symbol"])) \
-            if first.get("entry_px") else None
+        entry_raw = first.get("entry_raw")
+        maker_entry = first.get("fee_in") == sim.MAKER
         for pol in policies:
             vals = []
             if idxs and entry_raw:
                 for _ in range(N_PLACEBO):
                     i = rng.choice(idxs)
-                    pr = sim.placebo(sig, pcd, entry_raw, i, pol)
+                    pr = sim.placebo(sig, pcd, entry_raw, i, pol, maker_entry)
                     if pr["status"] == "closed":
                         vals.append(pr["ret"])
             out["policies"][pol]["placebo_n"] = len(vals)
+            out["policies"][pol]["placebo_censored"] = N_PLACEBO - len(vals) if idxs and entry_raw else None
             out["policies"][pol]["placebo_mean"] = sum(vals) / len(vals) if vals else None
     out["status"] = "resolved"
     out["resolved_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
