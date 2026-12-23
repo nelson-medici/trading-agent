@@ -1,8 +1,8 @@
 {
- "generated_at": "2026-12-22T11:50:04+00:00",
+ "generated_at": "2026-12-23T11:39:45+00:00",
  "start": "2026-12-17T15:00:00+00:00",
- "runs": 30,
- "last_run": "2026-12-22T11:49:50+00:00",
+ "runs": 35,
+ "last_run": "2026-12-23T11:39:30+00:00",
  "chains_ok": {
   "messages.jsonl": true,
   "signals.jsonl": true,
@@ -12,26 +12,26 @@
  "channels": {
   "binancekillers": {
    "name": "Binance Killers",
-   "messages": 61,
-   "capture_lag_median_min": 123.7,
+   "messages": 78,
+   "capture_lag_median_min": 145.925,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
    "parse": {
-    "ok": 16,
-    "result_claim": 20,
-    "untradeable": 1,
+    "ok": 19,
+    "result_claim": 25,
+    "untradeable": 4,
     "hidden_signal": 4
    },
    "prospective_signals": 5,
-   "late_captured": 10,
+   "late_captured": 13,
    "no_data": 0,
    "policies": {}
   },
   "wallstreetqueenofficial": {
    "name": "Wall Street Queen",
-   "messages": 3,
-   "capture_lag_median_min": 114.45,
+   "messages": 6,
+   "capture_lag_median_min": 143.71666666666667,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
@@ -43,8 +43,8 @@
   },
   "wolfoftrading": {
    "name": "Wolf of Trading",
-   "messages": 9,
-   "capture_lag_median_min": 196.08333333333334,
+   "messages": 10,
+   "capture_lag_median_min": 197.0,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
@@ -56,8 +56,8 @@
   },
   "CryptoClassics": {
    "name": "Crypto Classics",
-   "messages": 44,
-   "capture_lag_median_min": 102.74166666666667,
+   "messages": 57,
+   "capture_lag_median_min": 125.81666666666666,
    "edits": 0,
    "deleted": 2,
    "deleted_signals": 0,
@@ -72,15 +72,16 @@
   },
   "coin_signals": {
    "name": "Coin Signals",
-   "messages": 10,
-   "capture_lag_median_min": 122.375,
+   "messages": 14,
+   "capture_lag_median_min": 98.90833333333333,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
    "parse": {
-    "result_claim": 2
+    "result_claim": 3,
+    "ok": 1
    },
-   "prospective_signals": 0,
+   "prospective_signals": 1,
    "late_captured": 0,
    "no_data": 0,
    "policies": {}
