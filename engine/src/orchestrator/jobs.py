@@ -208,7 +208,7 @@ async def _score_pool(pool_name: str, cfg) -> None:
     from src.scoring.aggregator import aggregate
     from src.scoring.state_machine import transition
     from src.scoring.confidence import evaluate_high_confidence
-    from src.risk.stops import compute_stop_target, compute_rr_ratio
+    from src.risk.stops import LEVELS_VERSION, compute_stop_target, compute_rr_ratio
     from src.data.market_crypto import CryptoMarketData
 
     db = get_db()
@@ -416,6 +416,7 @@ async def _score_pool(pool_name: str, cfg) -> None:
                             "fear_greed": features.get("fear_greed"),
                             "price_above_sma200": features.get("price_above_sma200"),
                             "state": state,
+                            "levels_version": LEVELS_VERSION,
                         },
                     )
                 except Exception as e:
