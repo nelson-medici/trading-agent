@@ -1,8 +1,8 @@
 {
- "generated_at": "2026-12-24T11:43:51+00:00",
+ "generated_at": "2026-12-25T11:39:58+00:00",
  "start": "2026-12-17T15:00:00+00:00",
- "runs": 40,
- "last_run": "2026-12-24T11:43:38+00:00",
+ "runs": 45,
+ "last_run": "2026-12-25T11:39:41+00:00",
  "chains_ok": {
   "messages.jsonl": true,
   "signals.jsonl": true,
@@ -12,30 +12,32 @@
  "channels": {
   "binancekillers": {
    "name": "Binance Killers",
-   "messages": 89,
-   "capture_lag_median_min": 147.05,
+   "messages": 101,
+   "capture_lag_median_min": 149.68333333333334,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
    "parse": {
-    "ok": 21,
-    "result_claim": 28,
-    "untradeable": 5,
-    "hidden_signal": 5
+    "ok": 23,
+    "result_claim": 30,
+    "untradeable": 6,
+    "hidden_signal": 6
    },
-   "prospective_signals": 5,
-   "late_captured": 15,
+   "prospective_signals": 6,
+   "late_captured": 16,
    "no_data": 0,
    "policies": {}
   },
   "wallstreetqueenofficial": {
    "name": "Wall Street Queen",
-   "messages": 6,
-   "capture_lag_median_min": 143.71666666666667,
+   "messages": 11,
+   "capture_lag_median_min": 140.13333333333333,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
-   "parse": {},
+   "parse": {
+    "result_claim": 1
+   },
    "prospective_signals": 0,
    "late_captured": 0,
    "no_data": 0,
@@ -56,13 +58,13 @@
   },
   "CryptoClassics": {
    "name": "Crypto Classics",
-   "messages": 65,
-   "capture_lag_median_min": 126.41666666666667,
+   "messages": 72,
+   "capture_lag_median_min": 126.29166666666666,
    "edits": 0,
    "deleted": 2,
    "deleted_signals": 0,
    "parse": {
-    "result_claim": 4,
+    "result_claim": 6,
     "unparsed": 1
    },
    "prospective_signals": 0,
@@ -72,8 +74,8 @@
   },
   "coin_signals": {
    "name": "Coin Signals",
-   "messages": 16,
-   "capture_lag_median_min": 98.90833333333333,
+   "messages": 17,
+   "capture_lag_median_min": 94.0,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
