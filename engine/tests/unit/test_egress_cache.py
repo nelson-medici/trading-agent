@@ -95,6 +95,7 @@ class _Query:
             out = sorted(out, key=lambda r: r[self.order_col], reverse=self.desc)
         if self.lim:
             out = out[: self.lim]
+        out = out[: self.c.max_rows]
         if self.cols != "*":
             cs = self.cols.split(",")
             out = [{c: r.get(c) for c in cs} for r in out]
@@ -107,6 +108,7 @@ class _Query:
 class _Client:
     def __init__(self):
         self.tables, self.calls, self.rows_out = {}, [], 0
+        self.max_rows = 10 ** 9
 
     def table(self, name):
         return _Query(self, name)
@@ -322,3 +324,16 @@ def test_ohlcv_unchanged_window_rewrite_costs_only_delta(clock):
     clock["now"] += 1
     assert run(db.select("ohlcv", limit=500, **base)) == _direct(db, "BTC/USDT", "1h", 500)
     assert db.client.rows_out - before == 2
+
+
+def test_ohlcv_respects_server_max_rows(clock):
+    # validador ronda 3: el servidor corta en 1000 filas; limit 1200/2000 debe dar lo mismo que la consulta directa
+    db = _db()
+    db.client.max_rows = 1000
+    db.client.tables["ohlcv"] = [_candle("BTC/USDT", "1h", i) for i in range(1500)]
+    base = dict(filters={"symbol": "BTC/USDT", "timeframe": "1h"}, order_by="-ts")
+    for h in range(4):
+        got = run(db.select("ohlcv", limit=1200, **base))
+        assert got == _direct(db, "BTC/USDT", "1h", 1000)
+        db.client.tables["ohlcv"].append(_candle("BTC/USDT", "1h", 1500 + h))
+        clock["now"] += 3600

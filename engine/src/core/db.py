@@ -26,6 +26,9 @@ OHLCV_MIN_POLL_SEC = 15.0
 OHLCV_RESYNC_SEC = 6 * 3600.0
 OHLCV_MAX_CACHED = 5000
 OHLCV_DELTA_PAGE = 1000
+# PostgREST de Supabase corta toda respuesta en 1000 filas (max_rows): la consulta directa con limit > 1000
+# devuelve 1000, y la caché debe devolver exactamente lo mismo.
+OHLCV_SERVER_MAX_ROWS = 1000
 
 
 class DB:
@@ -160,6 +163,7 @@ class DB:
     def _ohlcv_recent(self, symbol: str, timeframe: str, limit: int,
                       columns: Optional[list[str]]) -> list[dict]:
         """Últimas `limit` velas, más nuevas primero (igual que order_by='-ts'), desde la caché."""
+        limit = min(limit, OHLCV_SERVER_MAX_ROWS)
         now = time.monotonic()
         key = (symbol, timeframe)
         e = self._ohlcv_cache.get(key)
@@ -182,7 +186,7 @@ class DB:
                 if len(rows) < limit and not e["complete"]:
                     full = True
         if full:
-            cap = min(OHLCV_MAX_CACHED, max(limit, e["cap"] if e else 0))
+            cap = min(OHLCV_MAX_CACHED, OHLCV_SERVER_MAX_ROWS, max(limit, e["cap"] if e else 0))
             rows = self._ohlcv_fetch_latest(symbol, timeframe, cap)
             e = {"rows": rows, "complete": len(rows) < cap, "synced": now, "polled": now, "cap": cap}
             self._ohlcv_cache[key] = e
@@ -208,8 +212,9 @@ class DB:
                 if t >= _ts(e["rows"][-1]["ts"]):
                     continue  # la última conocida (vela abierta) o más nueva: la trae el delta (gte)
                 if t < _ts(e["rows"][0]["ts"]):
-                    e["synced"] = float("-inf")  # relleno hacia atrás
-                    continue
+                    if e["complete"]:
+                        e["synced"] = float("-inf")  # relleno hacia atrás dentro de lo que se pidió
+                    continue  # si no, queda fuera de las `cap` más nuevas y no cambia lo servido
                 idx = e.get("_idx")
                 if idx is None or idx[0] is not e["rows"]:
                     idx = (e["rows"], {_ts(c["ts"]): c for c in e["rows"]})
