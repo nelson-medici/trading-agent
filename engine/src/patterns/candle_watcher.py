@@ -639,7 +639,7 @@ async def run_candle_watcher() -> None:
                     cutoff = (datetime.now(timezone.utc) - pd.Timedelta(hours=6))
                     all_recent = (db.client.table("pattern_triggers").select("id,created_at")
                                   .eq("symbol", symbol).eq("pattern_name", signal.pattern)
-                                  .gte("created_at", cutoff.isoformat()).limit(1).execute().data) or []
+                                  .gt("created_at", cutoff.isoformat()).limit(1).execute().data) or []
                     recent_triggers = [
                         t for t in (all_recent or [])
                         if pd.to_datetime(t.get("created_at", "2000-01-01"), utc=True).to_pydatetime() > cutoff

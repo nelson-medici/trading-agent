@@ -32,6 +32,9 @@ class _Query:
     def gte(self, k, v):
         self.flt.append((k, "gte", v)); return self
 
+    def gt(self, k, v):
+        self.flt.append((k, "gt", v)); return self
+
     def in_(self, k, v):
         self.flt.append((k, "in", list(v))); return self
 
@@ -55,6 +58,8 @@ class _Query:
             if op == "eq" and r.get(k) != v:
                 return False
             if op == "gte" and not (r.get(k) >= v):
+                return False
+            if op == "gt" and not (r.get(k) > v):
                 return False
             if op == "in" and r.get(k) not in v:
                 return False
@@ -258,3 +263,29 @@ def test_watching_triggers_fetches_only_new_ids(monkeypatch):
     assert db.client.rows_out - before == 5 + 1  # 5 ids + 1 fila completa nueva
     assert next(r for r in second if r["id"] == 9)["big"] == "y"
     tm._watching_cache.update(rows={}, synced=0.0)
+
+
+def test_ohlcv_complete_key_growing_past_cap_returns_full_limit(clock):
+    # caso del validador: clave "completa" con menos filas que cap, luego limit mayor y el delta supera cap
+    db = _db()
+    db.client.tables["ohlcv"] = [_candle("AAPL", "1d", i) for i in range(40)]
+    base = dict(filters={"symbol": "AAPL", "timeframe": "1d"}, order_by="-ts")
+    run(db.select("ohlcv", limit=50, **base))
+    db.client.tables["ohlcv"] += [_candle("AAPL", "1d", i) for i in range(40, 78)]
+    clock["now"] += 60
+    assert run(db.select("ohlcv", limit=100, **base)) == _direct(db, "AAPL", "1d", 100)
+
+
+def test_ohlcv_backward_backfill_write_forces_full_reload(clock):
+    db = _db()
+    db.client.tables["ohlcv"] = [_candle("BTC/USDT", "1h", i) for i in range(100, 150)]
+    base = dict(filters={"symbol": "BTC/USDT", "timeframe": "1h"}, order_by="-ts")
+    run(db.select("ohlcv", limit=200, **base))
+    older = [_candle("BTC/USDT", "1h", i) for i in range(0, 100)]
+    for r in older:
+        r["ts"] = r["ts"].replace("+00:00", "Z")  # formato de la ingesta
+    run(db.upsert("ohlcv", older, on_conflict="symbol,timeframe,ts"))
+    for r in db.client.tables["ohlcv"]:
+        r["ts"] = r["ts"].replace("Z", "+00:00")
+    clock["now"] += 1
+    assert run(db.select("ohlcv", limit=200, **base)) == _direct(db, "BTC/USDT", "1h", 200)

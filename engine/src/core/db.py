@@ -7,6 +7,7 @@ Wrapper simple sobre supabase-py que:
 - Maneja errores de red con retries
 """
 import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 from postgrest import ReturnMethod
 from supabase import create_client, Client
@@ -172,11 +173,14 @@ class DB:
             else:
                 # la última vela conocida puede haber cambiado (vela abierta): el delta la trae de nuevo
                 rows = e["rows"][:-1] + delta
+                e["cap"] = max(e["cap"], limit)
                 if len(rows) > e["cap"]:
                     rows = rows[-e["cap"]:]
                     e["complete"] = False
                 e["rows"] = rows
                 e["polled"] = now
+                if len(rows) < limit and not e["complete"]:
+                    full = True
         if full:
             cap = min(OHLCV_MAX_CACHED, max(limit, e["cap"] if e else 0))
             rows = self._ohlcv_fetch_latest(symbol, timeframe, cap)
@@ -190,11 +194,26 @@ class DB:
         return out
 
     def _ohlcv_mark_written(self, data: dict | list[dict]) -> None:
-        """Tras escribir velas, la próxima lectura de ese (symbol, timeframe) consulta la base ya."""
+        """Tras escribir velas, la próxima lectura de ese (symbol, timeframe) consulta la base ya. Si se
+        escribió una vela anterior a la primera en caché (relleno hacia atrás), se relee la ventana entera."""
         for r in ([data] if isinstance(data, dict) else data):
             e = self._ohlcv_cache.get((r.get("symbol"), r.get("timeframe")))
-            if e is not None:
-                e["polled"] = float("-inf")
+            if e is None:
+                continue
+            e["polled"] = float("-inf")
+            try:
+                if e["rows"] and _ts(r["ts"]) < _ts(e["rows"][0]["ts"]):
+                    e["synced"] = float("-inf")
+            except (KeyError, TypeError, ValueError):
+                e["synced"] = float("-inf")
+
+
+def _ts(v) -> datetime:
+    if isinstance(v, datetime):
+        d = v
+    else:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
 def _ohlcv_cacheable(columns: Optional[list[str]], filters: Optional[dict],
