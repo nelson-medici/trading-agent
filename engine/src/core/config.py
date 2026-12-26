@@ -6,7 +6,7 @@ Combina:
 - Config en Supabase (parámetros de estrategia, editables en vivo desde el portal)
 """
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -63,6 +63,18 @@ def get_env() -> EnvSettings:
     return EnvSettings()
 
 
+# Copia de la tabla config compartida por todas las instancias de DBConfig del proceso (ver refresh).
+CONFIG_RECHECK_SEC = 30.0
+CONFIG_MAX_AGE_SEC = 600.0
+_SHARED_CONFIG: Optional[dict] = None
+
+
+def invalidate_shared_config() -> None:
+    """Fuerza que el próximo refresh relea la tabla completa (tests, o tras escribir config)."""
+    global _SHARED_CONFIG
+    _SHARED_CONFIG = None
+
+
 class DBConfig:
     """
     Config leída de Supabase (tabla `config`).
@@ -75,10 +87,35 @@ class DBConfig:
         self._last_refresh = None
 
     async def refresh(self) -> None:
-        """Recarga toda la config desde la DB."""
-        result = await self.db.select("config", ["key", "value"])
-        self._cache = {row["key"]: row["value"] for row in result}
+        """Recarga la config desde la DB.
+
+        Egress: cada job hacía su propio refresh (~2.500 lecturas/día de toda la tabla, ~17 KB c/u).
+        Ahora la tabla se comparte entre instancias del proceso: primero se lee solo (key, updated_at)
+        y la tabla completa se relee si algo cambió (el trigger de config pone updated_at en cada UPDATE),
+        si cambió la cantidad de filas, o si la copia tiene más de CONFIG_MAX_AGE_SEC."""
+        import time
         from datetime import datetime
+        global _SHARED_CONFIG
+        now = time.monotonic()
+        shared = _SHARED_CONFIG
+        if shared is not None and now - shared["checked"] < CONFIG_RECHECK_SEC:
+            self._cache = dict(shared["values"])
+        else:
+            stamp = None
+            if shared is not None and now - shared["loaded"] < CONFIG_MAX_AGE_SEC:
+                rows = await self.db.select("config", ["key", "updated_at"])
+                stamp = sorted((r["key"], str(r.get("updated_at"))) for r in rows)
+            if stamp is not None and stamp == shared["stamp"]:
+                shared["checked"] = now
+            else:
+                result = await self.db.select("config", ["key", "value", "updated_at"])
+                shared = {
+                    "values": {row["key"]: row["value"] for row in result},
+                    "stamp": sorted((r["key"], str(r.get("updated_at"))) for r in result),
+                    "loaded": now, "checked": now,
+                }
+                _SHARED_CONFIG = shared
+            self._cache = dict(shared["values"])
         self._last_refresh = datetime.utcnow()
 
     def get(self, key: str, default: Any = None) -> Any:

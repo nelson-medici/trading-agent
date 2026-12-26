@@ -635,13 +635,11 @@ async def run_candle_watcher() -> None:
 
                     # Verificar que no existe trigger RECIENTE para este patrón+símbolo
                     # (any status — watching, triggered, expired — within last 6h)
-                    all_recent = await db.select(
-                        "pattern_triggers",
-                        ["id", "created_at"],
-                        {"symbol": symbol, "pattern_name": signal.pattern},
-                    )
-                    # Filter to last 6 hours
+                    # Filter to last 6 hours (en la base: antes se traía todo el historial del patrón)
                     cutoff = (datetime.now(timezone.utc) - pd.Timedelta(hours=6))
+                    all_recent = (db.client.table("pattern_triggers").select("id,created_at")
+                                  .eq("symbol", symbol).eq("pattern_name", signal.pattern)
+                                  .gt("created_at", cutoff.isoformat()).limit(1).execute().data) or []
                     recent_triggers = [
                         t for t in (all_recent or [])
                         if pd.to_datetime(t.get("created_at", "2000-01-01"), utc=True).to_pydatetime() > cutoff
