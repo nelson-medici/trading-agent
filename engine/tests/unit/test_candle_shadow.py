@@ -744,9 +744,11 @@ def _fake_db():
 def test_db_upsert_default_behavior_unchanged_and_ignore_duplicates_opt_in():
     import asyncio
     db, calls = _fake_db()
+    from postgrest import ReturnMethod
+    # sin ignore_duplicates: mismo on_conflict, pero sin eco de filas (return=minimal, egress 2026-12-26)
     asyncio.run(db.upsert("t", {"a": 1}, on_conflict="a"))
-    assert calls[-1] == {"on_conflict": "a"}                        # sin ignore_duplicates: igual que antes
+    assert calls[-1] == {"on_conflict": "a", "returning": ReturnMethod.minimal}
     asyncio.run(db.upsert("t", {"a": 1}))
-    assert calls[-1] == {"on_conflict": None}
+    assert calls[-1] == {"on_conflict": None, "returning": ReturnMethod.minimal}
     asyncio.run(db.upsert("t", [{"a": 1}], on_conflict="a", ignore_duplicates=True))
     assert calls[-1] == {"on_conflict": "a", "ignore_duplicates": True}

@@ -56,7 +56,7 @@ async def run_trigger_monitor() -> None:
 
     try:
         # Obtener triggers activos
-        triggers = await db.select("pattern_triggers", filters={"status": "watching"})
+        triggers = await _watching_triggers(db)
         if not triggers:
             return
 
@@ -69,6 +69,35 @@ async def run_trigger_monitor() -> None:
 
     except Exception as e:
         log.error("trigger_monitor_failed", error=str(e))
+
+
+# Egress: leer todas las columnas de ~200 triggers 'watching' cada minuto eran ~0,2 GB/día. Un trigger
+# 'watching' no se edita (solo cambia de estado al expirar o dispararse), así que cada minuto se piden
+# solo los id y las filas completas únicamente de los id nuevos. Cada _WATCHING_RESYNC_SEC se relee todo.
+_WATCHING_RESYNC_SEC = 3600
+_watching_cache: dict = {"rows": {}, "synced": 0.0}
+
+
+async def _watching_triggers(db) -> list[dict]:
+    import time
+    now = time.monotonic()
+    cache = _watching_cache
+    if not cache["synced"] or now - cache["synced"] >= _WATCHING_RESYNC_SEC:
+        rows = await db.select("pattern_triggers", filters={"status": "watching"})
+        cache["rows"] = {r["id"]: r for r in rows}
+        cache["synced"] = now
+        return list(cache["rows"].values())
+    ids = [r["id"] for r in await db.select("pattern_triggers", ["id"], {"status": "watching"})]
+    known = cache["rows"]
+    new_ids = [i for i in ids if i not in known]
+    for k in range(0, len(new_ids), 100):
+        chunk = new_ids[k:k + 100]
+        res = db.client.table("pattern_triggers").select("*").in_("id", chunk).eq("status", "watching").execute()
+        for r in res.data or []:
+            known[r["id"]] = r
+    live = set(ids)
+    cache["rows"] = {i: known[i] for i in ids if i in known and i in live}
+    return list(cache["rows"].values())
 
 
 _CANDLE_TTL_SEC = 300

@@ -104,7 +104,7 @@ async def run_auto_analyzer() -> None:
         return
 
     # Triggers activos actuales (para evitar duplicados)
-    active_triggers = await db.select("pattern_triggers", filters={"status": "watching"})
+    active_triggers = await db.select("pattern_triggers", ["symbol", "pattern_name"], {"status": "watching"})
     active_set = {(t["symbol"], t["pattern_name"]) for t in (active_triggers or [])}
 
     created_count = 0
