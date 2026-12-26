@@ -289,3 +289,36 @@ def test_ohlcv_backward_backfill_write_forces_full_reload(clock):
         r["ts"] = r["ts"].replace("Z", "+00:00")
     clock["now"] += 1
     assert run(db.select("ohlcv", limit=200, **base)) == _direct(db, "BTC/USDT", "1h", 200)
+
+
+def test_ohlcv_same_process_write_inside_window_is_seen(clock):
+    # validador ronda 2: corrección de una vela intermedia o hueco rellenado por la propia ingesta
+    db = _db()
+    rows = [_candle("AAPL", "1d", i) for i in range(30) if i != 7]
+    db.client.tables["ohlcv"] = rows
+    base = dict(filters={"symbol": "AAPL", "timeframe": "1d"}, order_by="-ts")
+    run(db.select("ohlcv", limit=50, **base))
+    fix = _candle("AAPL", "1d", 5, close=555.0)
+    fix["ts"] = fix["ts"].replace("+00:00", "Z")
+    run(db.upsert("ohlcv", [fix], on_conflict="symbol,timeframe,ts"))
+    db.client.tables["ohlcv"][5]["ts"] = db.client.tables["ohlcv"][5]["ts"].replace("Z", "+00:00")
+    clock["now"] += 1
+    assert run(db.select("ohlcv", limit=50, **base)) == _direct(db, "AAPL", "1d", 50)
+    clock["now"] += 100
+    run(db.upsert("ohlcv", [_candle("AAPL", "1d", 7)], on_conflict="symbol,timeframe,ts"))
+    clock["now"] += 1
+    assert run(db.select("ohlcv", limit=50, **base)) == _direct(db, "AAPL", "1d", 50)
+
+
+def test_ohlcv_unchanged_window_rewrite_costs_only_delta(clock):
+    db = _db()
+    db.client.tables["ohlcv"] = [_candle("BTC/USDT", "1h", i) for i in range(500)]
+    base = dict(filters={"symbol": "BTC/USDT", "timeframe": "1h"}, order_by="-ts")
+    run(db.select("ohlcv", limit=500, **base))
+    window = [dict(r) for r in db.client.tables["ohlcv"][-200:]] + [_candle("BTC/USDT", "1h", 500)]
+    window[-2]["close"] = 7777.0  # la vela abierta cambió: no debe forzar relectura completa
+    run(db.upsert("ohlcv", window, on_conflict="symbol,timeframe,ts"))
+    before = db.client.rows_out
+    clock["now"] += 1
+    assert run(db.select("ohlcv", limit=500, **base)) == _direct(db, "BTC/USDT", "1h", 500)
+    assert db.client.rows_out - before == 2

@@ -201,8 +201,23 @@ class DB:
             if e is None:
                 continue
             e["polled"] = float("-inf")
+            if not e["rows"] or e["synced"] == float("-inf"):
+                continue
             try:
-                if e["rows"] and _ts(r["ts"]) < _ts(e["rows"][0]["ts"]):
+                t = _ts(r["ts"])
+                if t >= _ts(e["rows"][-1]["ts"]):
+                    continue  # la última conocida (vela abierta) o más nueva: la trae el delta (gte)
+                if t < _ts(e["rows"][0]["ts"]):
+                    e["synced"] = float("-inf")  # relleno hacia atrás
+                    continue
+                idx = e.get("_idx")
+                if idx is None or idx[0] is not e["rows"]:
+                    idx = (e["rows"], {_ts(c["ts"]): c for c in e["rows"]})
+                    e["_idx"] = idx
+                cached = idx[1].get(t)
+                # dentro de la ventana: hueco rellenado o vela corregida (Yahoo/Alpaca) → releer
+                if cached is None or any(float(cached[k]) != float(r[k])
+                                         for k in ("open", "high", "low", "close", "volume")):
                     e["synced"] = float("-inf")
             except (KeyError, TypeError, ValueError):
                 e["synced"] = float("-inf")
