@@ -158,7 +158,7 @@ async def ingest_market_data() -> None:
                 runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
             else:
                 log.error("crypto_ingest_empty", symbols=len(crypto_symbols))
-            RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
+            record_clock_offset(md)
         finally:
             await md.close()
 
@@ -1297,7 +1297,7 @@ async def run_capitulation_bounce() -> None:
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
-        await capitulation_bounce.run(db, md, cfg.get("strategies.bounce", {}) or {})
+        await capitulation_bounce.run(db, md, cfg.get("strategies.bounce", {}) or {}, now=market_now())
     except Exception as e:
         log.error("capitulation_bounce_failed", error=str(e), exc_info=True)
     finally:
@@ -1440,6 +1440,13 @@ def sandbox_status(res: dict) -> dict:
             "closed": res.get("closed", 0),
             "books": {k: {"equity": v.get("equity"), "blocked": v.get("blocked")}
                       for k, v in (res.get("books") or {}).items()}}
+
+
+def record_clock_offset(md) -> None:
+    """Guarda el desfase del reloj solo si la sincronización con Binance salió bien. ccxt arranca con timeDifference 0:
+    sin este control, un corte de red durante la ingesta borraría una medición válida."""
+    if getattr(md, "_time_synced", False):
+        RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
 
 
 def market_now() -> datetime:
