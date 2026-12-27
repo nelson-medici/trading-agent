@@ -7,7 +7,7 @@ from src.execution.position_side import position_is_short
 import uuid
 from typing import Optional
 import structlog
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 from src.portfolio.savings import entry_commission_from_exit
@@ -1442,6 +1442,16 @@ def sandbox_status(res: dict) -> dict:
                       for k, v in (res.get("books") or {}).items()}}
 
 
+def market_now() -> datetime:
+    """Hora UTC para decidir si una vela ya cerró. Si el reloj de la máquina adelanta respecto de Binance
+    (clock_offset_ms = local − servidor, medido en cada ingesta), se descuenta el adelanto: sin esto, con más de 30 s de
+    adelanto los libros del sandbox tomarían una vela en curso como cerrada (look-ahead). Si atrasa o no hay medición, se
+    usa la hora local: una vela se vería cerrada más tarde, nunca antes."""
+    off = RUNTIME.get("clock_offset_ms")
+    ahead = max(0.0, float(off)) if isinstance(off, (int, float)) and not isinstance(off, bool) else 0.0
+    return datetime.now(timezone.utc) - timedelta(milliseconds=ahead)
+
+
 async def run_sandbox_book() -> None:
     """Cada 5 min (+30 s). Sandbox de perps E27 con capital virtual: solo escribe en sandbox_trades.
     Se apaga con config sandbox.book -> enabled = false (en caliente)."""
@@ -1455,7 +1465,7 @@ async def run_sandbox_book() -> None:
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
-        res = await book.run(db, md, cfg.get(book.CONFIG_KEY, {}) or {})
+        res = await book.run(db, md, cfg.get(book.CONFIG_KEY, {}) or {}, now=market_now())
         RUNTIME["sandbox"] = sandbox_status(res)
         if res.get("opened") or res.get("closed"):
             log.info("sandbox_book", **res)
@@ -1481,7 +1491,7 @@ async def run_sandbox_discretionary() -> None:
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
-        res = await discretionary.run(db, md, cfg.get(discretionary.CONFIG_KEY, {}) or {})
+        res = await discretionary.run(db, md, cfg.get(discretionary.CONFIG_KEY, {}) or {}, now=market_now())
         RUNTIME["sandbox_discretionary"] = {"at": _utc_now_iso(), "ok": True, **res}
         if res.get("created") or res.get("closed") or res.get("rejected"):
             log.info("sandbox_discretionary", **res)
@@ -1528,7 +1538,7 @@ async def run_event_scanner() -> None:
         cfg = DBConfig(db)
         await cfg.refresh()
         res = await asyncio.wait_for(
-            event_scanner.run(db, event_scanner.Http(), cfg.get(event_scanner.CONFIG_KEY, {}) or {}), timeout=240)
+            event_scanner.run(db, event_scanner.Http(), cfg.get(event_scanner.CONFIG_KEY, {}) or {}, now=market_now()), timeout=240)
         if res.get("events") or res.get("resolved") or res.get("backoff"):
             log.info("event_scanner", **res)
     except Exception as e:

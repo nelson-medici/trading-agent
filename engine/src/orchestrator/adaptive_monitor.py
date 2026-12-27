@@ -48,27 +48,14 @@ async def evaluate_attention_level(db, symbol: str, pool: str) -> dict:
     Evalúa qué nivel de atención merece un símbolo basado en:
     1. ¿Hay un patrón en formación? (watching)
     2. ¿Hay un trigger activo confirmándose? (active)
-    3. ¿Tiene oportunidad de scalp? (escalate a scalping)
+    3. ¿Volatilidad y volumen altos, o posición abierta? (watching)
     4. Si nada → idle
+
+    El modo "scalping" no se asigna acá: leía la tabla scalper_radar, que nunca existió (404 en cada consulta).
 
     Returns: {"mode": str, "timeframe": str, "reason": str}
     """
-    # 1. Check scalper radar: si hay puntuación alta, el scalper ya lo vigila
-    try:
-        radar = await db.select(
-            "scalper_radar", ["symbol", "score"],
-            {"symbol": symbol}, order_by="-updated_at", limit=1
-        )
-        if radar and float(radar[0].get("score", 0)) >= 70:
-            return {
-                "mode": "scalping",
-                "timeframe": "1m",
-                "reason": f"Scalper score {radar[0]['score']}",
-            }
-    except Exception:
-        pass
-
-    # 2. Check triggers activos confirmándose
+    # 1. Check triggers activos confirmándose
     try:
         watching_triggers = await db.select(
             "pattern_triggers", ["pattern_name", "trigger_type"],
@@ -90,7 +77,7 @@ async def evaluate_attention_level(db, symbol: str, pool: str) -> dict:
     except Exception:
         pass
 
-    # 3. Check volatility spike: si ATR actual > 2× promedio, aumentar atención
+    # 2. Check volatility spike: si ATR actual > 2× promedio, aumentar atención
     try:
         features = await db.select(
             "features", ["atr", "volume_ratio", "adx"],
@@ -110,7 +97,7 @@ async def evaluate_attention_level(db, symbol: str, pool: str) -> dict:
     except Exception:
         pass
 
-    # 4. Check if there's an open position → at least watching
+    # 3. Check if there's an open position → at least watching
     try:
         positions = await db.select("positions", ["symbol"], {"symbol": symbol, "pool": pool})
         if positions:
