@@ -1,6 +1,6 @@
 """Seguimiento prospectivo de E39-B y S5b desde el lunes 2026-12-28, con la regla congelada (engine/docs/resultados-e39-*.md).
 Uso: python prospectivo.py DATOS SALIDA.csv [FIN AAAA-MM-DD]. Baja velas 1d de BTC y ETH (S3 de Binance) y simula con el mismo
-simulador de E33 (bt.py) y la misma señal; no guarda estado: cada corrida recalcula todo desde el inicio."""
+simulador de E33 (bt_neto.py) y la misma señal; DATOS debe ser una carpeta propia (sobrescribe BTC/ETH). No guarda estado: cada corrida recalcula todo desde el inicio."""
 import io, os, re, sys, time, zipfile, urllib.request
 from datetime import date, timedelta
 import numpy as np, pandas as pd
@@ -53,6 +53,7 @@ def main():
     data, out = sys.argv[1:3]
     end = date.fromisoformat(sys.argv[3]) if len(sys.argv) > 3 else date.today() - timedelta(days=1)
     download(data, end); last = last_common(data)
+    if (end - last.date()).days > 2: sys.exit(f"DATOS VIEJOS: último cierre {last.date()}, pedido {end}")
     src = open(f"{HERE}/bt_neto.py").read(); src = src[:src.index("\nST=[")]
     for a, b in ((re.search(r'coins="[^"]+"', src).group(0), 'coins="BTC ETH"'),
                  ('"hold":("2023-07-01","2026-12-14")', f'"hold":("{START}","{last.date()}")'),

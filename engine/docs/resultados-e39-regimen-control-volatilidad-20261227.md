@@ -1,6 +1,7 @@
 # E39 · Resultados (2026-12-27) · prereg: prereg-e39-regimen-control-volatilidad-20261227.md (commit 5afe162)
 Código: `research/e39/` (e39.py sobre el simulador de E33 con la corrección de abajo). Datos: 7.087 archivos de Binance
-(S3), 0 fallidos, sin huecos. Reproduce E33 en desarrollo (S3a 9.537,6 y S5d 862,6 contra 9.537,5 y 862,6).
+(S3), 0 fallidos, sin huecos. Reproduce E33 en desarrollo (S3a ≈ 9.537 y S5d 862,6 contra 9.537,5 y 862,6; S3a varía
+≤ 0,1 % entre corridas por el orden de recorrido de las posiciones).
 
 ## Conclusión
 - **E39-B (rotación BTC/ETH/efectivo con control de volatilidad) PASA el holdout, por margen mínimo** (p 0,047 contra 0,05).
@@ -8,7 +9,7 @@ Código: `research/e39/` (e39.py sobre el simulador de E33 con la corrección de
 - E39-B no demuestra superar al Champion S5b: exceso +0,90 pb/día, IC95 [−5,9; +8,0], p 0,40. Es evidencia moderada.
 
 ## Números (netos, USD 100 iniciales)
-| Período | Id | CAGR | Sharpe | DD | n | acierto | EV USD/op | PF | cobertura (días) | media pb/día [IC95] | p | ¿pasa? |
+| Período | Id | CAGR | Sharpe | DD | n | acierto | EV USD/op | PF | días con P&L o costo | media pb/día [IC95] | p | ¿pasa? |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Desarrollo | BTC | 51,0 % | 0,95 | −76,6 % | 1 | | | | 100 % | 18,41 | | baseline |
 | Desarrollo | S5b | 61,0 % | 1,22 | −38,7 % | 24 | 33,3 % | 17,88 | 2,64 | 58,9 % | 16,27 [1,1; 32,0] | 0,022 | Champion |
@@ -28,15 +29,19 @@ S5b holdout p 0,057 → 0,067 (exigía < 0,10), Sharpe 0,92 → 0,87, DD −35 �
 En desarrollo S5b, S3b y S4 siguen pasando; S1b p 0,037 y S1a p 0,055, ambas afuera por DD como antes.
 
 ## Intentos de refutar E39-B
-- Azar del bootstrap (`seeds.py`, 8 semillas × 5.000 réplicas): p entre 0,040 y 0,049, media 0,044. Siempre bajo 0,05, siempre cerca.
-- Ejecución un día tarde: PF 2,30, V 279 (no depende de operar justo al cierre). Comisión doble: PF 2,12, V 246.
-- Por año (bruto): 2023 +37 %, 2024 +22 %, 2025 +32 %, 2026 +24 %. Sin su mejor tramo conserva la mitad del log-retorno.
+- Azar del bootstrap (`seeds.py`, 8 semillas × 5.000 réplicas): p entre 0,040 y 0,049, media 0,044. No es robusto a otras
+  decisiones de cálculo: con menos réplicas (2.000) algunas semillas dan 0,052, y con bloques de 20–30 días da 0,053–0,055.
+- Ejecución un día tarde: PF 2,30, V 279 (no depende de operar justo al cierre). Con comisión doble PF 2,12 y V 246, pero
+  **p 0,052: no pasaría**.
+- Por año (neto): 2023 +36,0 %, 2024 +18,8 % (S5b +64,4 %), 2025 +29,9 %, 2026 +22,9 %. Sin su mejor tramo conserva la mitad del log-retorno.
 - Explicación alternativa vigente: buena parte es el filtro de tendencia, ya visto en este período (correlación 0,77 con S5b).
 - Múltiples pruebas: sobre este holdout ya se abrieron 5 candidatos (3 de E33 y 2 de E39). Con Bonferroni por 5
   (0,10/5 = 0,02) NO pasaría. El criterio preregistrado era por 2.
 
 ## Decisión
-1. No va a capital operativo ni reemplaza a S5b.
+1. No va a capital operativo ni reemplaza a S5b. Cumple el criterio del prereg para un libro en sandbox (Sharpe 1,07
+   contra 0,87), pero se elige el seguimiento prospectivo del punto 2: mide lo mismo sin depender de la notebook.
+   Exposición real: 51,7 % de los días en holdout.
 2. Seguimiento prospectivo con regla congelada desde el lunes 2026-12-28: `research/e39/prospectivo.py`, corrido por la
    sesión semanal en la nube (no depende de que la notebook esté encendida). Informa E39-B, S5b y BTC juntos.
 3. Evaluación única: 2027-12-27 o 10 operaciones cerradas, lo primero. Pasa si EV neto > 0, PF > 1, DD > −40 % y capital
