@@ -7,7 +7,7 @@ from src.execution.position_side import position_is_short
 import uuid
 from typing import Optional
 import structlog
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 from src.portfolio.savings import entry_commission_from_exit
@@ -158,7 +158,7 @@ async def ingest_market_data() -> None:
                 runtime_set("ingest", "binance", {"at": _utc_now_iso(), "rows": total, "symbols": len(crypto_symbols)})
             else:
                 log.error("crypto_ingest_empty", symbols=len(crypto_symbols))
-            RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
+            record_clock_offset(md)
         finally:
             await md.close()
 
@@ -1297,7 +1297,7 @@ async def run_capitulation_bounce() -> None:
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
-        await capitulation_bounce.run(db, md, cfg.get("strategies.bounce", {}) or {})
+        await capitulation_bounce.run(db, md, cfg.get("strategies.bounce", {}) or {}, now=market_now())
     except Exception as e:
         log.error("capitulation_bounce_failed", error=str(e), exc_info=True)
     finally:
@@ -1442,6 +1442,23 @@ def sandbox_status(res: dict) -> dict:
                       for k, v in (res.get("books") or {}).items()}}
 
 
+def record_clock_offset(md) -> None:
+    """Guarda el desfase del reloj solo si la sincronización con Binance salió bien. ccxt arranca con timeDifference 0:
+    sin este control, un corte de red durante la ingesta borraría una medición válida."""
+    if getattr(md, "_time_synced", False):
+        RUNTIME["clock_offset_ms"] = getattr(md.exchange, "options", {}).get("timeDifference")
+
+
+def market_now() -> datetime:
+    """Hora UTC para decidir si una vela ya cerró. Si el reloj de la máquina adelanta respecto de Binance
+    (clock_offset_ms = local − servidor, medido en cada ingesta), se descuenta el adelanto: sin esto, con más de 30 s de
+    adelanto los libros del sandbox tomarían una vela en curso como cerrada (look-ahead). Si atrasa o no hay medición, se
+    usa la hora local: una vela se vería cerrada más tarde, nunca antes."""
+    off = RUNTIME.get("clock_offset_ms")
+    ahead = max(0.0, float(off)) if isinstance(off, (int, float)) and not isinstance(off, bool) else 0.0
+    return datetime.now(timezone.utc) - timedelta(milliseconds=ahead)
+
+
 async def run_sandbox_book() -> None:
     """Cada 5 min (+30 s). Sandbox de perps E27 con capital virtual: solo escribe en sandbox_trades.
     Se apaga con config sandbox.book -> enabled = false (en caliente)."""
@@ -1455,7 +1472,7 @@ async def run_sandbox_book() -> None:
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
-        res = await book.run(db, md, cfg.get(book.CONFIG_KEY, {}) or {})
+        res = await book.run(db, md, cfg.get(book.CONFIG_KEY, {}) or {}, now=market_now())
         RUNTIME["sandbox"] = sandbox_status(res)
         if res.get("opened") or res.get("closed"):
             log.info("sandbox_book", **res)
@@ -1481,7 +1498,7 @@ async def run_sandbox_discretionary() -> None:
         db = get_db()
         cfg = DBConfig(db)
         await cfg.refresh()
-        res = await discretionary.run(db, md, cfg.get(discretionary.CONFIG_KEY, {}) or {})
+        res = await discretionary.run(db, md, cfg.get(discretionary.CONFIG_KEY, {}) or {}, now=market_now())
         RUNTIME["sandbox_discretionary"] = {"at": _utc_now_iso(), "ok": True, **res}
         if res.get("created") or res.get("closed") or res.get("rejected"):
             log.info("sandbox_discretionary", **res)
@@ -1528,7 +1545,7 @@ async def run_event_scanner() -> None:
         cfg = DBConfig(db)
         await cfg.refresh()
         res = await asyncio.wait_for(
-            event_scanner.run(db, event_scanner.Http(), cfg.get(event_scanner.CONFIG_KEY, {}) or {}), timeout=240)
+            event_scanner.run(db, event_scanner.Http(), cfg.get(event_scanner.CONFIG_KEY, {}) or {}, now=market_now()), timeout=240)
         if res.get("events") or res.get("resolved") or res.get("backoff"):
             log.info("event_scanner", **res)
     except Exception as e:
