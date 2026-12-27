@@ -1,8 +1,8 @@
 {
- "generated_at": "2026-12-26T11:07:57+00:00",
+ "generated_at": "2026-12-27T11:17:36+00:00",
  "start": "2026-12-17T15:00:00+00:00",
- "runs": 50,
- "last_run": "2026-12-26T11:07:43+00:00",
+ "runs": 56,
+ "last_run": "2026-12-27T11:17:11+00:00",
  "chains_ok": {
   "messages.jsonl": true,
   "signals.jsonl": true,
@@ -12,26 +12,45 @@
  "channels": {
   "binancekillers": {
    "name": "Binance Killers",
-   "messages": 110,
-   "capture_lag_median_min": 147.08333333333334,
+   "messages": 118,
+   "capture_lag_median_min": 137.98333333333335,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
    "parse": {
     "ok": 26,
-    "result_claim": 30,
+    "result_claim": 31,
     "untradeable": 6,
-    "hidden_signal": 7
+    "hidden_signal": 8
    },
    "prospective_signals": 7,
    "late_captured": 18,
    "no_data": 0,
-   "policies": {}
+   "policies": {
+    "C": {
+     "n": 1,
+     "attempted": 2,
+     "fill_rate": 0.5,
+     "hit_tp1": 1.0,
+     "hit_ci": [
+      0.20654329147389294,
+      1.0
+     ],
+     "ev_net_pct": 9.774638726213302,
+     "pf": Infinity,
+     "max_dd_pct_units": 0.0,
+     "placebo_ev_pct": -5.46534285409266,
+     "excess_pct": 15.239981580305962,
+     "p_ev": null,
+     "p_excess": null,
+     "verdict": "inconcluso (n<30)"
+    }
+   }
   },
   "wallstreetqueenofficial": {
    "name": "Wall Street Queen",
-   "messages": 11,
-   "capture_lag_median_min": 140.13333333333333,
+   "messages": 13,
+   "capture_lag_median_min": 168.2,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
@@ -58,8 +77,8 @@
   },
   "CryptoClassics": {
    "name": "Crypto Classics",
-   "messages": 77,
-   "capture_lag_median_min": 126.33333333333333,
+   "messages": 96,
+   "capture_lag_median_min": 130.0,
    "edits": 0,
    "deleted": 3,
    "deleted_signals": 0,
@@ -74,8 +93,8 @@
   },
   "coin_signals": {
    "name": "Coin Signals",
-   "messages": 18,
-   "capture_lag_median_min": 98.90833333333333,
+   "messages": 19,
+   "capture_lag_median_min": 94.0,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
