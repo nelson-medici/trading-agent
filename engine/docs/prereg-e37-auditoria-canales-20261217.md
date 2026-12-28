@@ -71,4 +71,10 @@ viejos que salen de la primera página no se re-chequean. GitHub puede atrasar e
 pocas señales públicas: se espera n ≥ 30 solo en Binance Killers.
 
 ## Cambios posteriores
-(ninguno)
+Ningún criterio, ventana (2 h), costo ni regla de simulación cambia. Las filas ya registradas no se tocan ni se re-interpretan.
+- 2026-12-28 · Recolección: GitHub ejecutó el cron de 10 min cada ~4 h (62 corridas en 11 días, hueco mediano 4,1 h, máximo 7,7 h),
+  así que 21 de 32 señales extraídas de Binance Killers se capturaron después de las 2 h y quedan excluidas para siempre. Desde ahora cada
+  corrida programada sigue recolectando cada 10 min durante 4 h (`research/e37/loop.sh`). La pérdida depende del horario de
+  GitHub, no del resultado de la señal. La resolución diaria también corre si el reporte tiene más de 20 h.
+- 2026-12-28 · Parser `e37-p2` (solo mensajes nuevos): los setups con niveles que no se pueden extraer pasan de "no señal" a
+  "sin parsear", y los índices $ALTCOINS / $CRYPTOMCAP pasan a "no operables". No agrega señales operables a ningún canal.

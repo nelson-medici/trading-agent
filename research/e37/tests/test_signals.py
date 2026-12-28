@@ -106,3 +106,20 @@ def test_bk_dxy_and_vip_and_results():
     assert parse(BK_DXY)["status"] == "untradeable"
     assert parse(BK_VIP)["status"] == "hidden_signal"
     assert parse(BK_RES)["status"] == "result_claim"
+
+
+def test_p2_missed_setups_are_counted_not_traded():
+    eth = ("VIP MARKET UPDATE: $ETH\nHold 1,500 and a monthly close above it pushes toward 2,000. "
+           "A monthly close below 1,250 would invalidate this.")
+    bnb = ("VIP MARKET UPDATE: $BNB\nHold 445 and reclaim 470 and this pushes toward 500. "
+           "Losing the rising trendline near 445 would invalidate this.")
+    btc = ("VIP MARKET UPDATE: $BTC\nHold 47,000 into the close and this pushes toward 58,000, the open of the 6M candle. "
+           "A 6M close below 47,000 would invalidate this.")
+    for t in (eth, bnb, btc):
+        assert parse(t)["status"] == "unparsed"
+
+
+def test_p2_market_indices_untradeable():
+    assert parse(BK_LONG.replace("$ARB", "$ALTCOINS"))["status"] == "untradeable"
+    assert parse("$CRYPTOMCAP\nHold 1.68T and break 1.80T and this pushes toward 1.9T. "
+                 "An 8h close below 1.65T would invalidate this.")["status"] == "untradeable"

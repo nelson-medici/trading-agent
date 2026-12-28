@@ -2,7 +2,9 @@ name: E37 auditoría de canales de señales
 
 # Lee la vista pública t.me/s/<canal> (sin login), registra append-only en la rama e37-data
 # y resuelve las señales con velas de Binance (data.binance.vision). Solo lectura de fuentes
-# externas; no hay credenciales ni órdenes. Preregistro: engine/docs/prereg-e37-auditoria-canales-20261217.md
+# externas; no hay credenciales ni órdenes. GitHub atrasa el cron de 10 min a ~4 h, así que cada
+# corrida programada sigue recolectando cada 10 min durante 4 h (research/e37/loop.sh).
+# Preregistro: engine/docs/prereg-e37-auditoria-canales-20261217.md
 
 on:
   schedule:
@@ -25,7 +27,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,24 +40,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: ¿Toca resolver?
+        id: due
+        # La corrida diaria puede quedar reemplazada en la cola: también se resuelve si el reporte tiene más de 20 h.
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import datetime as d, json, os
+          due = os.environ["SCHEDULE"] == "23 4 * * *" or os.environ["RESOLVE_INPUT"] == "true"
+          if os.environ["EVENT"] == "schedule":
+              try:
+                  t = d.datetime.fromisoformat(json.load(open("data/e37/report.json"))["generated_at"])
+                  due = due or d.datetime.now(d.timezone.utc) - t > d.timedelta(hours=20)
+              except (OSError, ValueError, KeyError):
+                  due = True
+          print("resolve=" + str(due).lower())
+          PY
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          RESOLVE_INPUT: ${{ inputs.resolve }}
       - name: Tests del recolector y resolvedor
-        if: github.event.schedule == '23 4 * * *' || github.event_name == 'workflow_dispatch'
+        if: steps.due.outputs.resolve == 'true' || github.event_name == 'workflow_dispatch'
         run: pip install -q pytest && python -m pytest -q code/research/e37/tests
       - name: Recolectar
         run: python code/research/e37/collect.py data/e37
       - uses: actions/cache@v4
-        if: github.event.schedule == '23 4 * * *' || (github.event_name == 'workflow_dispatch' && inputs.resolve)
+        if: steps.due.outputs.resolve == 'true'
         with:
           path: kcache
           key: e37-klines-${{ github.run_id }}
           restore-keys: e37-klines-
       - name: Resolver
         continue-on-error: true
-        if: github.event.schedule == '23 4 * * *' || (github.event_name == 'workflow_dispatch' && inputs.resolve)
+        if: steps.due.outputs.resolve == 'true'
         run: python code/research/e37/resolve.py data/e37 kcache
       - name: Reporte
         continue-on-error: true
-        if: github.event.schedule == '23 4 * * *' || github.event_name == 'workflow_dispatch'
+        if: steps.due.outputs.resolve == 'true' || github.event_name == 'workflow_dispatch'
         run: python code/research/e37/report.py data/e37 > /dev/null
       - name: Commit append-only
         if: always()
@@ -65,3 +86,6 @@ jobs:
           if git diff --cached --quiet; then echo "sin cambios"; exit 0; fi
           git commit -q -m "e37: corrida $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git push -q origin HEAD:e37-data
+      - name: Seguir recolectando cada 10 min
+        if: github.event_name == 'schedule'
+        run: bash code/research/e37/loop.sh code data 14400 600

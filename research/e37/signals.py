@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-PARSER_VERSION = "e37-p1"
+PARSER_VERSION = "e37-p2"
 
 NUM = r"(?<![A-Za-z\d.])(\d+(?:\.\d+)?)(?![\d.]*\s*%)(?!\s*\))(?!\s*:)(?![\d.]*\s*[xX]\b)"
 _num_re = re.compile(NUM)
@@ -20,7 +20,8 @@ TP_KW = r"(?<!entry )(?<!stop )(?:take\s*-?\s*profit\s+targets?|targets?|\bTPs?\
 ENTRY_KW = r"(?:entry\s+(?:targets?|zone|price)|entry|buy\s+zone)"
 
 RESULT_RE = re.compile(r"(target\s*\d*\s*:?\s*[\d.]+\s*\$?\s*✅|\d+(?:\.\d+)?\s*%\s*profit|all\s+take-?profit\s+targets?\s+achieved|target\s*\d?\s*(hit|reached|done|achieved)|profit:\s*\d|✅.*profit|booked)", re.I)
-UNTRADEABLE_SYMS = {"BTC.D", "USDT.D", "TOTAL", "TOTAL2", "TOTAL3", "OTHERS", "DXY", "SPX", "GOLD", "XAU", "XAUUSD"}
+UNTRADEABLE_SYMS = {"BTC.D", "USDT.D", "TOTAL", "TOTAL2", "TOTAL3", "OTHERS", "DXY", "SPX", "GOLD", "XAU", "XAUUSD",
+                    "ALTCOINS", "ALTCOIN", "CRYPTOMCAP"}
 
 
 def _nums(s: str) -> list[float]:
@@ -167,6 +168,21 @@ def parse_conditional(text: str) -> dict:
             "price_ref": float(near.group(1)) if near else None}
 
 
+SETUP_HINT = re.compile(r"\b(?:hold|stay (?:above|below)|reclaim)\b[^\n]*\btowards?\s+\d", re.I)
+
+
+def _missed_setup(text: str) -> dict | None:
+    """Setup condicional con niveles que no se pudo extraer: se cuenta, nunca se opera."""
+    t = _norm(text)
+    msym = re.search(r"\$([A-Z0-9]{2,15}(?:\.[A-Z])?(?:/[A-Z]{3,4})?)", t)
+    if not msym or not SETUP_HINT.search(t):
+        return None
+    sym = msym.group(1)
+    if "/" in sym or sym in UNTRADEABLE_SYMS or sym.endswith(".D"):
+        return {"status": "untradeable", "symbol_raw": sym}
+    return {"status": "unparsed", "why": "setup condicional sin invalidacion o gatillo reconocible"}
+
+
 def parse(text: str) -> dict:
     if not text:
         return {"status": "not_signal", "parser": PARSER_VERSION}
@@ -182,5 +198,7 @@ def parse(text: str) -> dict:
     elif f["status"] in ("ok", "unparsed") and RESULT_RE.search(text) and re.search(r"(achieved|reached|hit|booked)", text, re.I):
         # anuncio de resultado que repite niveles: no es señal nueva
         f = {"status": "result_claim"}
+    if f["status"] == "not_signal":
+        f = _missed_setup(text) or f
     f["parser"] = PARSER_VERSION
     return f
