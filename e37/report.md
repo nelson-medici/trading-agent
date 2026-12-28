@@ -1,6 +1,6 @@
-# E37 · auditoría prospectiva de canales · 2026-12-28T13:27:06+00:00
+# E37 · auditoría prospectiva de canales · 2026-12-28T13:48:46+00:00
 
-Inicio del registro: 2026-12-17T15:00:00+00:00 · corridas del recolector: 62 (última 2026-12-28T13:26:48+00:00) · cadenas de hash íntegras: True
+Inicio del registro: 2026-12-17T15:00:00+00:00 · corridas del recolector: 63 (última 2026-12-28T13:48:25+00:00) · cadenas de hash íntegras: True
 
 | canal | msgs | demora captura (min, mediana) | editados | borrados (señales) | señales ok / sin parsear / no operables / anuncios de resultado / señales ocultas VIP | prospectivas | sin datos |
 |---|---|---|---|---|---|---|---|
