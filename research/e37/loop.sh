@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # E37 · recolección repetida dentro de una misma corrida de Actions.
-# GitHub dispara el cron de 10 min cada ~4 h; este bucle mantiene la cadencia preregistrada.
+# GitHub dispara el cron de 10 min cada ~4 h; este bucle acorta los huecos (pueden quedar algunos entre corridas).
 # Uso: loop.sh <dir_codigo> <dir_repo_datos> <duracion_s> <intervalo_s>
 set -uo pipefail
 code=$1; data=$2; duration=$3; interval=$4

@@ -33,6 +33,7 @@ jobs:
         with:
           path: code
       - name: Checkout rama de datos
+        id: data
         run: |
           git clone --depth 1 --branch e37-data "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data \
             || (mkdir data && cd data && git init -b e37-data && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git")
@@ -59,11 +60,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           RESOLVE_INPUT: ${{ inputs.resolve }}
+      - name: Recolectar
+        run: python code/research/e37/collect.py data/e37
       - name: Tests del recolector y resolvedor
         if: steps.due.outputs.resolve == 'true' || github.event_name == 'workflow_dispatch'
         run: pip install -q pytest && python -m pytest -q code/research/e37/tests
-      - name: Recolectar
-        run: python code/research/e37/collect.py data/e37
       - uses: actions/cache@v4
         if: steps.due.outputs.resolve == 'true'
         with:
@@ -87,5 +88,6 @@ jobs:
           git commit -q -m "e37: corrida $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git push -q origin HEAD:e37-data
       - name: Seguir recolectando cada 10 min
-        if: github.event_name == 'schedule'
+        # aunque fallen los tests o un push: eso frena la resolución, no la recolección
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.data.outcome == 'success' }}
         run: bash code/research/e37/loop.sh code data 14400 600
