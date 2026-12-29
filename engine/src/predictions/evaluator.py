@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 
 log = structlog.get_logger()
 
+PENDING_SCAN = 1000  # tope de filas por consulta de PostgREST
+EVAL_BATCH = 200
+
 
 async def evaluate_predictions() -> int:
     """
@@ -20,15 +23,8 @@ async def evaluate_predictions() -> int:
     db = get_db()
     now = datetime.now(timezone.utc)
 
-    # Get pending predictions whose eval window has passed
     try:
-        pending = await db.select(
-            "predictions",
-            ["*"],
-            {"status": "pending"},
-            order_by="predicted_at",
-            limit=200,
-        )
+        pending = await _due_predictions(db, now)
     except Exception as e:
         log.error("prediction_eval_fetch_failed", error=str(e))
         return 0
@@ -47,6 +43,30 @@ async def evaluate_predictions() -> int:
     if evaluated:
         log.info("predictions_evaluated", count=evaluated)
     return evaluated
+
+
+async def _due_predictions(db, now) -> list[dict]:
+    """Pendientes ya vencidas, primero las que vencieron antes (hasta EVAL_BATCH).
+
+    Antes se leían las 200 pendientes MÁS VIEJAS, vencidas o no: los pronósticos de 30/90/365 días se
+    acumulan y, al llegar a 200, ninguna predicción nueva se habría evaluado. Ahora se listan todas con
+    columnas livianas (ventana corta primero, así las largas nunca desplazan a las cortas) y solo se lee
+    completa la fila vencida. No cambia cómo se califica cada predicción."""
+    rows = await db.select("predictions", ["id", "predicted_at", "eval_window_hours"], {"status": "pending"},
+                           order_by="eval_window_hours", limit=PENDING_SCAN)
+    if len(rows) >= PENDING_SCAN:
+        log.warning("prediction_eval_scan_full", limit=PENDING_SCAN)
+    due = []
+    for r in rows:
+        window = r.get("eval_window_hours")
+        end = pd.to_datetime(r["predicted_at"], utc=True) + pd.Timedelta(hours=float(4 if window is None else window))
+        if end <= now:
+            due.append((end, r["id"]))
+    due.sort(key=lambda x: x[0])
+    out: list[dict] = []
+    for _, pid in due[:EVAL_BATCH]:
+        out.extend(await db.select("predictions", None, {"id": pid, "status": "pending"}, limit=1))
+    return out
 
 
 async def _evaluate_one(db, pred: dict, now) -> int:
