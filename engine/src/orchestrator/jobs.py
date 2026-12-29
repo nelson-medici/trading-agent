@@ -1332,7 +1332,7 @@ async def run_equities_intraday() -> None:
 
 
 async def run_horizon_forecast() -> None:
-    """Diario (y al arrancar). Pronóstico de 7/30/90/365 días por activo, registrado en predictions."""
+    """Cada hora (y al arrancar); registra una vez por día UTC. Pronóstico de 7/30/90/365 días por activo, registrado en predictions."""
     try:
         from src.forecast.horizon_job import run
         n = await run()

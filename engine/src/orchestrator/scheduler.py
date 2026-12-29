@@ -149,8 +149,9 @@ def setup_jobs() -> None:
                       max_instances=1, coalesce=True, misfire_grace_time=3600)
 
     # Rollovers y reports
-    # Pronóstico de horizonte (7/30/90/365 d) una vez por día, tras el cierre diario UTC
-    scheduler.add_job(jobs.run_horizon_forecast, CronTrigger(hour=0, minute=40), id="horizon_forecast",
+    # Pronóstico de horizonte (7/30/90/365 d): intenta cada hora y registra una sola vez por día UTC (el job
+    # es idempotente). Con una única hora fija, una notebook suspendida a esa hora perdía el día entero.
+    scheduler.add_job(jobs.run_horizon_forecast, CronTrigger(minute=40), id="horizon_forecast",
                       max_instances=1, coalesce=True, misfire_grace_time=3600)
     # Investigación: diario de Yahoo → data/daily + backtest económico de pivotes (una sola vez, solo desarrollo)
     scheduler.add_job(jobs.run_daily_history, CronTrigger(hour=0, minute=50), id="daily_history",

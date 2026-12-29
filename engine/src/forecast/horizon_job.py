@@ -26,7 +26,15 @@ def _daily_closes(yahoo_symbol: str) -> np.ndarray:
     return df["Close"].to_numpy(dtype=float)
 
 
+_lock = asyncio.Lock()  # el job horario y el del arranque no deben leer "falta hoy" a la vez
+
+
 async def run(now: datetime | None = None) -> int:
+    async with _lock:
+        return await _run(now)
+
+
+async def _run(now: datetime | None) -> int:
     from src.core.db import get_db
     from src.core.config import DBConfig
     now = now or datetime.now(timezone.utc)
@@ -50,10 +58,11 @@ async def run(now: datetime | None = None) -> int:
                 log.warning("horizon_forecast_insufficient_history", symbol=symbol, n=len(closes))
                 continue
             price = float(closes[-1])
+            rows = []
             for f in fcs:
                 bias = "bullish" if f.p_up >= 0.5 else "bearish"
                 conf = max(f.p_up, 1 - f.p_up)
-                await db.insert("predictions", {
+                rows.append({
                     "symbol": symbol, "pool": "research", "source": SOURCE,
                     "predicted_at": now.isoformat(), "bias": bias, "confidence": round(conf, 4),
                     "price_at_prediction": price,
@@ -68,7 +77,8 @@ async def run(now: datetime | None = None) -> int:
                               f"(n={f.n}, episodios={f.episodes}) · P(sube)={f.p_up:.0%} · mediana x{f.median_mult:.2f} "
                               f"· 80% [x{f.p10_mult:.2f}, x{f.p90_mult:.2f}]. Acierto = termina del lado previsto."),
                 })
-                created += 1
+            await db.insert("predictions", rows)  # todos los horizontes juntos: nunca queda un día a medias
+            created += len(rows)
             log.info("horizon_forecast_registered", symbol=symbol, price=round(price, 2), regime=fcs[0].regime,
                      p_up={f.horizon_days: round(f.p_up, 2) for f in fcs})
         except Exception as e:
