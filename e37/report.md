@@ -1,13 +1,13 @@
-# E37 · auditoría prospectiva de canales · 2026-12-29T11:27:04+00:00
+# E37 · auditoría prospectiva de canales · 2026-12-29T15:22:14+00:00
 
-Inicio del registro: 2026-12-17T15:00:00+00:00 · corridas del recolector: 112 (última 2026-12-29T11:26:35+00:00) · cadenas de hash íntegras: True
+Inicio del registro: 2026-12-17T15:00:00+00:00 · corridas del recolector: 136 (última 2026-12-29T15:21:45+00:00) · cadenas de hash íntegras: True
 
 | canal | msgs | demora captura (min, mediana) | editados | borrados (señales) | señales ok / sin parsear / no operables / anuncios de resultado / señales ocultas VIP | prospectivas | sin datos |
 |---|---|---|---|---|---|---|---|
-| Binance Killers | 136 | 138 | 0 | 0 (0) | 35 / 0 / 7 / 32 / 9 | 13 | 0 |
+| Binance Killers | 138 | 135 | 0 | 0 (0) | 36 / 0 / 7 / 32 / 9 | 14 | 0 |
 | Wall Street Queen | 18 | 130 | 0 | 0 (0) | 0 / 0 / 0 / 2 / 0 | 0 | 0 |
 | Wolf of Trading | 15 | 213 | 0 | 0 (0) | 0 / 0 / 0 / 0 / 0 | 0 | 0 |
-| Crypto Classics | 114 | 130 | 0 | 3 (0) | 0 / 1 / 0 / 6 / 0 | 0 | 0 |
+| Crypto Classics | 116 | 126 | 0 | 3 (0) | 0 / 1 / 0 / 8 / 0 | 0 | 0 |
 | Coin Signals | 21 | 94 | 0 | 0 (0) | 1 / 0 / 0 / 4 / 0 | 1 | 0 |
 | MYC Signals | 0 | – | 0 | 0 (0) | 0 / 0 / 0 / 0 / 0 | 0 | 0 |
 
