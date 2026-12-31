@@ -1,8 +1,8 @@
 {
- "generated_at": "2026-12-31T08:22:41+00:00",
+ "generated_at": "2026-12-31T12:31:31+00:00",
  "start": "2026-12-17T15:00:00+00:00",
- "runs": 328,
- "last_run": "2026-12-31T08:22:12+00:00",
+ "runs": 352,
+ "last_run": "2026-12-31T12:31:05+00:00",
  "chains_ok": {
   "messages.jsonl": true,
   "signals.jsonl": true,
@@ -12,8 +12,8 @@
  "channels": {
   "binancekillers": {
    "name": "Binance Killers",
-   "messages": 163,
-   "capture_lag_median_min": 115.08333333333333,
+   "messages": 164,
+   "capture_lag_median_min": 114.78333333333333,
    "edits": 1,
    "deleted": 0,
    "deleted_signals": 0,
@@ -77,8 +77,8 @@
   },
   "CryptoClassics": {
    "name": "Crypto Classics",
-   "messages": 136,
-   "capture_lag_median_min": 106.28333333333333,
+   "messages": 137,
+   "capture_lag_median_min": 102.81666666666666,
    "edits": 0,
    "deleted": 6,
    "deleted_signals": 0,
@@ -93,8 +93,8 @@
   },
   "coin_signals": {
    "name": "Coin Signals",
-   "messages": 28,
-   "capture_lag_median_min": 117.04166666666667,
+   "messages": 29,
+   "capture_lag_median_min": 115.4,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
