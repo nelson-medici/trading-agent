@@ -1,8 +1,8 @@
 {
- "generated_at": "2027-01-02T11:37:47+00:00",
+ "generated_at": "2027-01-02T15:33:31+00:00",
  "start": "2026-12-17T15:00:00+00:00",
- "runs": 568,
- "last_run": "2027-01-02T11:37:18+00:00",
+ "runs": 592,
+ "last_run": "2027-01-02T15:33:09+00:00",
  "chains_ok": {
   "messages.jsonl": true,
   "signals.jsonl": true,
@@ -12,15 +12,15 @@
  "channels": {
   "binancekillers": {
    "name": "Binance Killers",
-   "messages": 181,
-   "capture_lag_median_min": 99.9,
+   "messages": 183,
+   "capture_lag_median_min": 97.83333333333333,
    "edits": 1,
    "deleted": 0,
    "deleted_signals": 0,
    "parse": {
     "ok": 42,
     "result_claim": 43,
-    "untradeable": 11,
+    "untradeable": 12,
     "hidden_signal": 11,
     "unparsed": 2
    },
@@ -65,8 +65,8 @@
   },
   "wolfoftrading": {
    "name": "Wolf of Trading",
-   "messages": 21,
-   "capture_lag_median_min": 187.78333333333333,
+   "messages": 22,
+   "capture_lag_median_min": 143.525,
    "edits": 0,
    "deleted": 0,
    "deleted_signals": 0,
@@ -78,13 +78,13 @@
   },
   "CryptoClassics": {
    "name": "Crypto Classics",
-   "messages": 154,
-   "capture_lag_median_min": 83.18333333333334,
+   "messages": 156,
+   "capture_lag_median_min": 81.24166666666667,
    "edits": 0,
    "deleted": 9,
    "deleted_signals": 0,
    "parse": {
-    "result_claim": 8,
+    "result_claim": 9,
     "unparsed": 1
    },
    "prospective_signals": 0,
@@ -94,9 +94,9 @@
   },
   "coin_signals": {
    "name": "Coin Signals",
-   "messages": 32,
-   "capture_lag_median_min": 98.90833333333333,
-   "edits": 0,
+   "messages": 35,
+   "capture_lag_median_min": 93.98333333333333,
+   "edits": 1,
    "deleted": 0,
    "deleted_signals": 0,
    "parse": {
